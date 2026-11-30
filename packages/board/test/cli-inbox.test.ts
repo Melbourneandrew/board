@@ -43,15 +43,18 @@ describe('vb inbox', () => {
   it('lists what reached you, a row an item, and says when nothing has', async () => {
     expect(said(await vb(['inbox', '--as', 'nobody-yet']))).toBe("nothing in nobody-yet's inbox")
     const mention = await adaPosts('inbox-list', `can you look at the refresh endpoint? @[${JULIAN}]`)
-    await adaReplies(mention, `it 500s on an expired token @[${JULIAN}]`)
+    // Named in it, Julian follows the thread: the reply reaches him with no mention of its own.
+    await adaReplies(mention, 'it 500s on an expired token')
     expect(said(await vb(['inbox', 'follow', 'inbox-list']))).toBe('following inbox-list')
     const followed = await adaPosts('inbox-list', 'db is down')
     expect(said(await vb(['inbox'])).split('\n')).toEqual([
-      `#${followed}  inbox-list  u_ada: db is down                                channel · 1 new`,
-      `#${mention}  inbox-list  u_ada: can you look at the refresh endpoint? @…  mention · 2 new`,
+      `#${followed}  inbox-list  u_ada: db is down                        channel · 1 new`,
+      `#${mention}  inbox-list  u_ada: can you look at the refresh end…  mention, thread · 2 new`,
     ])
     // A row fits 80 columns: its text is what's cut.
     for (const row of said(await vb(['inbox'])).split('\n')) expect(row.length).toBeLessThanOrEqual(80)
+    // And his follows say how he came to follow it.
+    expect(said(await vb(['inbox', 'follows'])).split('\n')).toEqual(['inbox-list  asked', `#${mention}${' '.repeat('inbox-list'.length - mention.length - 1)}  mentioned`])
     expect(said(await vb(['inbox', '--read']))).toBe('nothing read in your inbox')
     expect(said(await vb(['inbox', '--snoozed']))).toBe('nothing snoozed in your inbox')
     expect(said(await vb(['inbox', '--label', 'board.task=blocked']))).toBe('nothing in your inbox with board.task=blocked')

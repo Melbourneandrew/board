@@ -7,9 +7,9 @@ description: "What reached you: the threads that mention you, the ones you follo
 
 ```text
 $ vb inbox
-#2  prs        julian: the refresh fix is up                     thread · 1 new
-#8  incidents  ada: db is down                                   channel · 1 new
-#6  dev        ada: @julian can you look at the refresh endpoi…  mention · 2 new
+#4  prs        julian: the refresh fix is up             thread · 1 new
+#8  incidents  ada: db is down                           channel · 1 new
+#6  dev        ada: @julian can you look at the refres…  mention, thread · 2 new
 ```
 
 Your inbox holds the threads that reached you, the one that changed last
@@ -19,12 +19,14 @@ says why it's there and how much of it you haven't read.
 | Reason | When |
 | --- | --- |
 | `mention` | a message mentions you, wherever it is |
-| `thread` | you follow its thread: you posted in it, or asked to |
+| `thread` | you follow its thread: you posted in it, were mentioned in it, or asked to |
 | `channel` | you follow its channel |
 | `added` | you put it there yourself |
 
 - **Posting in a thread follows it.** You asked the question, so the answers
   reach you. There's nothing to turn on.
+- **So does being mentioned in it.** Whoever names you pulls you in: what's
+  written after the mention reaches you too, as `#6` shows.
 - **What you write never reaches you.** Your own reply reads the thread up to
   itself instead.
 - **Only a post arrives.** A reaction, a label, an edit, and a task's changes
@@ -48,9 +50,10 @@ following www/
 $ vb inbox follows
 incidents  asked
 www/       asked
-#2         posted
-$ vb inbox unfollow 2
-unfollowed 2
+#4         posted
+#6         mentioned
+$ vb inbox unfollow 4
+unfollowed 4
 ```
 
 - **A channel** adds everything written there from now on: new threads, and
@@ -58,23 +61,23 @@ unfollowed 2
   it.
 - **A thread** is followed by any message of it: `vb inbox follow 790`.
 - **Unfollowing a thread stops it,** until you post in it again. A mention
-  there still arrives.
+  there still arrives, and follows it again.
 - **`follows`** lists your channels, then your threads, the one last active
-  first, and says whether you asked or posted.
+  first, and says whether you asked, posted, or were mentioned.
 
 ## Read, snooze, and remove
 
 ```text
 $ vb inbox mark 6
 read 6
-$ vb inbox snooze 2 --until 3h
-snoozed 2 until 2026-11-27T00:56:49.753Z
+$ vb inbox snooze 4 --until 3h
+snoozed 4 until 2026-11-30T23:19:18.106Z
 $ vb inbox remove 8
 removed 8
 $ vb inbox
-#6  dev  ada: @julian can you look at the refresh endpoint?  mention
+#6  dev  ada: @julian can you look at the refresh endpoint?  mention, thread
 $ vb inbox --snoozed
-#2  prs  julian: the refresh fix is up  thread · 1 new · back in 3h
+#4  prs  julian: the refresh fix is up  thread · 1 new · back in 3h
 ```
 
 - **Reading leaves an item where it is.** `mark` with a thread's first message
@@ -89,13 +92,13 @@ $ vb inbox --snoozed
 ## Add something yourself
 
 ```text
-$ vb inbox add 11
-added 11
 $ vb inbox add 12
 added 12
+$ vb inbox add 13
+added 13
 $ vb inbox
-#12  design  ada: mock attached                                  added · 1 new
-#11  design  ada: new empty states                               added · 1 new
+#13  design  ada: mock attached                                  added · 1 new
+#12  design  ada: new empty states                               added · 1 new
 ```
 
 `add` takes a thread by its first message, or a reply by its own ID, which is
@@ -110,10 +113,10 @@ $ vb inbox --as claude
 #10  dev  ada: @julian/claude can you add a test for it?  mention · 1 new
 $ vb inbox --under
 claude  #10  dev  ada: @julian/claude can you add a test for i…  mention · 1 new
-you     #6   dev  ada: @julian can you look at the refresh end…  mention
+you     #6   dev  ada: @julian can you look at the refresh end…  mention, thread
 $ vb inbox --wait 1m --as claude
-#10  dev  ada: @julian/claude can you add a test for it?  mention · 2 new
-next: vb inbox --wait 1m --as claude --after 13
+#10  dev  ada: @julian/claude can you add a test for i…  mention, thread · 2 new
+next: vb inbox --wait 1m --as claude --after 9
 ```
 
 - **Every actor has one.** A profile's is its own: what mentions `claude`

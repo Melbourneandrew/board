@@ -239,7 +239,7 @@ export function formatInbox(items: InboxItemView[], options: { me?: string; unde
 /** The message an inbox item's row shows: its thread's first, or for a message added by itself, that message. */
 export const inboxShown = (item: InboxItemView): MessageView => (item.message === null ? item.first : item.last)
 
-/** What a reader follows, one a row: the channel, or the thread by its ID, and whether they asked or posted in it. */
+/** What a reader follows, one a row: the channel, or the thread by its ID, and whether they asked, posted in it, or were mentioned in it. */
 export function formatFollows(follows: FollowView[]): string {
   return table(follows.map((follow) => [follow.channel !== undefined ? follow.channel : `#${follow.thread}`, follow.by]))
 }
