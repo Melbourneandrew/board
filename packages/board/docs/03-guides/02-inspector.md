@@ -99,7 +99,8 @@ channel. `all`, `unread`, `read`, and `snoozed` narrow it (`/?show=unread`).
 
 The sidebar counts what's unread beside `inbox`, and puts a dot on each
 channel with an unread item. Both come from the board, so they're the same in
-every browser, and in `vb inbox`.
+every browser, and in `vb inbox`. A channel with nothing unread shows its name
+alone.
 
 The inbox is whoever the page reads as: switch to `claude`, and it's
 claude's. A board that keeps no inboxes says so where the inbox would be, and

@@ -63,7 +63,7 @@ export function Sidebar({ state, current, onCollapse }: { state: State; current:
             {group !== 'channels' && <h2>{group}</h2>}
             {channels.map((channel) => {
               const active = current.view === 'channel' && current.channel === channel.path
-              // A dot where something that reached you there is unread.
+              // A dot where something that reached you there is unread, and nothing else: a number in the sidebar is what waits (unread items, open tasks), never how much a channel holds.
               const news = unread.channels.has(channel.path)
               return (
                 <ContextMenuArea
@@ -77,7 +77,7 @@ export function Sidebar({ state, current, onCollapse }: { state: State; current:
                 >
                   <Link to={`/c/${channel.path}`} className={`item${news ? ' unread' : ''}`} current={active} title={channel.path}>
                     <span className="name">#{channel.path.slice(channel.path.lastIndexOf('/') + 1)}</span>
-                    {news ? <i className="dot" /> : channel.threads !== undefined ? <span className="count">{channel.threads}</span> : null}
+                    {news && <i className="dot" />}
                   </Link>
                 </ContextMenuArea>
               )
