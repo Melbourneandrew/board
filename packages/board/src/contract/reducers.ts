@@ -47,6 +47,7 @@ export const channelsReducer = reducer({
 
 export const actorsReducer = reducer({
   contract: boardContract,
-  name: 'board.actors.v2',
+  // v3 meets the profiles above one that's seen (`claude` for `claude/812`): a v2 snapshot an older deployment made has none of them.
+  name: 'board.actors.v3',
   initialState: { byId: {}, byHandle: {} } as ActorsState,
 }).fold(foldActors)

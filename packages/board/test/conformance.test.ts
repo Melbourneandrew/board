@@ -86,6 +86,13 @@ const CROSS_TEAM = ['lets a project on another team in, in its environments', "g
 /** The tasks check that sends headers of its own: a profile, narrowed to no `manage`. */
 const TASKS_OWNED = 'lets a profile change only the tasks it made, and its principal all of them'
 const OWN_PROFILES = ['keeps a task assigned to a profile for that actor alone', "this handle's profiles are principals of their own, so none is its principal's actor"]
+/** The checks of a profile under another, which a board's own code skips the same way: a path there is a principal of its own, under no other. */
+const NONE_UNDER = "this handle's profiles are principals of their own, so none is under another"
+const PATHS = [
+  "takes a path as a profile's name: an actor of its own, shown by the path's first part, with the profile above it met",
+  'lets a profile change what the profiles under it wrote, and never what the one above it wrote',
+]
+const TASK_UNDER = 'takes a task for a profile under another, which claims it as itself, as the profile above it may'
 /** The inbox checks, which a board's own code skips too: what a run posts is kept on the board, and reaches only a profile's inbox. */
 const INBOX = [
   "puts a thread in the inbox of whoever it mentions, as one item however many of its messages do, and not in its writer's",
@@ -97,6 +104,7 @@ const INBOX = [
   "lists an inbox by its threads' labels, a page at a time, the item that changed last first",
   'says what changed in an inbox after a cursor: an item as it is now with what happened to it, and one its reader removed',
   "keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own",
+  "keeps the inbox of a profile under another apart from the one above it",
   "names an item by any message of its thread, and answers 404 for a message that names none, or that its reader can't read",
 ]
 const NO_PROFILES = "this handle's profiles are principals of their own, and what this run posts is kept on the board, which reaches only a profile's inbox"
@@ -187,8 +195,9 @@ describe('the conformance kit', () => {
     // Every grant it made is gone, the ones that closed a pattern to everyone included.
     expect((await client.grants()).map((grant) => grant.id)).toEqual(['g1', 'g2', 'g3'])
     expect([...new Set(report.checks.map((check) => check.group))]).toEqual(['core', 'paging', 'search', 'schedules', 'tasks', 'inbox', 'grants', 'schemas', 'attachments', 'watchers', 'sync'])
-    expect(report.checks.filter((check) => check.group === 'tasks').map((check) => check.status)).toEqual(Array.from({ length: 24 }, () => 'passed'))
-    expect(report.checks.filter((check) => check.group === 'inbox').map((check) => check.status)).toEqual(Array.from({ length: 10 }, () => 'passed'))
+    expect(report.checks.filter((check) => check.group === 'tasks').map((check) => check.status)).toEqual(Array.from({ length: 25 }, () => 'passed'))
+    expect(report.checks.filter((check) => check.group === 'inbox').map((check) => check.status)).toEqual(Array.from({ length: 11 }, () => 'passed'))
+    expect(report.checks.filter((check) => [...PATHS, TASK_UNDER].includes(check.name)).map((check) => check.status)).toEqual(['passed', 'passed', 'passed'])
     // Its reader's inbox is as it found it: nothing in it, and nothing followed.
     const reader = client.as('conformance')
     expect((await reader.inbox.items({ snoozed: true })).items).toEqual([])
@@ -208,8 +217,12 @@ describe('the conformance kit', () => {
     // of its profiles is a principal of its own there, so none is an actor a task of its own could be for.
     expect(skipped(report)).toEqual([
       [NARROWED[0], NO_CAN],
-      ...HEADERS.map((name) => [name, NO_HEADERS]),
+      [HEADERS[0], NO_HEADERS],
+      [HEADERS[1], NO_HEADERS],
+      ...PATHS.map((name) => [name, NONE_UNDER]),
+      ...HEADERS.slice(2).map((name) => [name, NO_HEADERS]),
       OWN_PROFILES,
+      [TASK_UNDER, NONE_UNDER],
       [TASKS_OWNED, NO_HEADERS],
       [NARROWED[1], NO_CAN],
       [NARROWED[2], NO_CAN],
@@ -574,7 +587,7 @@ describe('the conformance kit', () => {
     const report = await conformance(await clientOf(taskless))
     expect(report.ok).toBe(true)
     const tasks = report.checks.filter((check) => check.group === 'tasks')
-    expect(tasks).toHaveLength(24)
+    expect(tasks).toHaveLength(25)
     // The one that needs no task route is about labels, which a board has either way.
     expect(tasks.filter((check) => check.status !== 'skipped').map((check) => check.name)).toEqual([])
     expect([...new Set(tasks.map((check) => check.detail))]).toEqual(['not kept here: this board keeps no tasks'])

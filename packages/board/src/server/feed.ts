@@ -10,7 +10,7 @@ import { channelsReducer } from '../contract/reducers.ts'
 import { foldActors, foldMessages, iso, type Actor, type ActorsState, type Message, type MessagesState, type Task } from '../contract/folds.ts'
 import { blocksIn } from '../contract/blocks.ts'
 import { authorView, type Author } from '../contract/schemas.ts'
-import { actorParts, type Via } from '../contract/profiles.ts'
+import { actorParts, underPrefix, type Via } from '../contract/profiles.ts'
 import { mentionsIn, mentionTerm, meTerms } from '../contract/mentions.ts'
 import { own } from '../contract/own.ts'
 import { concernedMessageId } from '../store/project.ts'
@@ -156,23 +156,34 @@ export function view(message: Message, actors: ActorsState, reader: Reader): Mes
 const actorSet = (value: string, actors: ActorsState): Set<string> =>
   own(actors.byId, value) ? new Set([value]) : new Set(own(actors.byHandle, value.toLowerCase()) ?? [])
 
+/** Who a `--by` value covers: these actors, every actor of these principals, and every actor whose ID starts with one of `under`. */
+export type Who = { actors: Set<string>; principals: Set<string>; under: string[] }
+
 /**
  * Who a `--by` value covers. A person (`julian`) is everyone they are: their own
- * actor, and their agents (`julian/claude`). An agent or a platform actor is just itself.
+ * actor, and their agents (`julian/claude`). An agent is itself and the profiles under it
+ * (`julian/claude` is `julian/claude/812` too), and a platform actor is just itself.
  */
-export function whoIs(value: string, actors: ActorsState): { actors: Set<string>; principals: Set<string> } {
+export function whoIs(value: string, actors: ActorsState): Who {
   const ids = actorSet(value, actors)
   const principals = new Set([...ids].filter((id) => own(actors.byId, id)?.kind === 'person'))
-  return { actors: ids, principals }
+  const under = [...ids].flatMap((id) => {
+    const prefix = actorParts(id).profile === null ? null : underPrefix(id)
+    return prefix === null ? [] : [prefix]
+  })
+  return { actors: ids, principals, under }
 }
+
+/** Whether `actor` is one `who` covers by its ID alone: one of its actors, or under one of them. */
+export const coversActor = (who: Pick<Who, 'actors' | 'under'>, actor: string): boolean => who.actors.has(actor) || who.under.some((prefix) => actor.startsWith(prefix))
 
 /**
  * Who a `--by` value names. `me` is the caller's own actor and nobody else, as on Vercel's board:
  * not a person's agents, which their handle covers. It needs no record of them, so it holds for
  * someone who has yet to post. Anyone else is `whoIs`.
  */
-function authorOf(value: string, context: { me: Me | null; actors: ActorsState }): { actors: Set<string>; principals: Set<string> } {
-  if (value === 'me' && context.me) return { actors: new Set([context.me.id]), principals: new Set() }
+function authorOf(value: string, context: { me: Me | null; actors: ActorsState }): Who {
+  if (value === 'me' && context.me) return { actors: new Set([context.me.id]), principals: new Set(), under: [] }
   return whoIs(value, context.actors)
 }
 
@@ -181,28 +192,35 @@ export type Me = { id: string; handle: string }
 
 /**
  * What a `--mentions` value matches in a message's text (`mentionTerms`): `me` is the caller's handle
- * and ID. Anyone else is the value as written, and what's under it: a person's agents
- * (`@julian/claude`), a project's imports (`@support/malte`), and their IDs. A reader of every
+ * and ID. Anyone else is the value as written, and what's under it at any depth: a person's agents
+ * (`@julian/claude`), an agent's own profiles (`@julian/claude/812`), a project's imports
+ * (`@support/malte`), and their IDs. A reader of every
  * channel also gets each actor the value names, by ID or by handle, through their other name: their
  * handle and ID. Anyone else doesn't, since that would say who goes by what where it can't read.
  */
 export function mentionFilter(value: string, context: { me: Me | null; actors: ActorsState; access: Access }): NonNullable<MessageFilter['mentions']> {
   if (value === 'me') return { terms: context.me === null ? [] : meTerms(context.me), prefixes: [] }
-  const under = (name: string) => (name.includes(':') ? `${name}+` : `${mentionTerm(name)}/`)
+  // An ID's are the IDs under it (a principal's profiles, a profile's own), and a handle's the handles it leads.
+  const under = (name: string) => (name.includes(':') ? underPrefix(name) : `${mentionTerm(name)}/`)
   const terms = new Set([mentionTerm(value)])
-  const prefixes = new Set([under(value)])
+  const prefixes = new Set<string>()
+  const add = (name: string) => {
+    const prefix = under(name)
+    if (prefix !== null) prefixes.add(prefix)
+  }
+  add(value)
   if (!context.access.readsAll) return { terms: [...terms], prefixes: [...prefixes] }
   for (const id of actorSet(value, context.actors)) {
     const actor = own(context.actors.byId, id)!
     terms.add(id).add(mentionTerm(actor.handle))
-    prefixes.add(under(actor.handle)).add(under(id))
+    add(actor.handle)
+    add(id)
   }
   return { terms: [...terms], prefixes: [...prefixes] }
 }
 
-/** Whether `author` is one of `who`: its actor, or an agent of one of its people. */
-const covers = (who: { actors: Set<string>; principals: Set<string> }, actor: string, principal?: string) =>
-  who.actors.has(actor) || (principal !== undefined && who.principals.has(principal))
+/** Whether `author` is one of `who`: its actor, a profile under it, or an agent of one of its people. */
+const covers = (who: Who, actor: string, principal?: string) => coversActor(who, actor) || (principal !== undefined && who.principals.has(principal))
 
 export { hasCriteria }
 
@@ -274,7 +292,7 @@ export function toMessageFilter(filters: ParsedFilters, context: { me: Me | null
   if (filters.re !== undefined) out.re = indexOf(filters.re) ?? -1
   if (filters.by !== undefined) {
     const who = authorOf(filters.by, context)
-    out.by = { actors: [...who.actors], principals: [...who.principals] }
+    out.by = { actors: [...who.actors], principals: [...who.principals], ...(who.under.length ? { under: who.under } : {}) }
   }
   if (filters.mentions !== undefined) out.mentions = mentionFilter(filters.mentions, context)
   if (filters.from !== undefined) out.from = filters.from

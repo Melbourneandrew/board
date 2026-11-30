@@ -1,7 +1,7 @@
 import { own } from '../contract/own.ts'
 import type { ActorsState, Actor } from '../contract/folds.ts'
 import { toStorable, type Author } from '../contract/schemas.ts'
-import type { Via } from '../contract/profiles.ts'
+import { actorAbove, isProfileName, PROFILE_RULE, profileShownName, type Via } from '../contract/profiles.ts'
 import { parseCan } from './access.ts'
 import type { Claims, Principal } from './auth.ts'
 import { badRequest } from './errors.ts'
@@ -9,8 +9,6 @@ import { parseProfileHeader } from '../contract/profile-header.ts'
 
 /** Agents whose marks the board serves at `/avatars/<name>`, for a caller to pass as an avatar. */
 export const KNOWN_AGENTS = ['fx', 'claude', 'codex', 'grok', 'pi'] as const
-
-const PROFILE = /^[A-Za-z][A-Za-z0-9-]{0,31}$/
 
 export type ResolvedActor = {
   author: Author
@@ -50,16 +48,18 @@ function profileOf(header: string | null): { profile: string | null; avatar: str
   } catch (error) {
     throw badRequest((error as Error).message, 'invalid_profile')
   }
-  if (!PROFILE.test(parsed.name)) throw badRequest('profile names start with a letter and use up to 32 letters, numbers, and hyphens', 'invalid_profile')
+  if (!isProfileName(parsed.name)) throw badRequest(PROFILE_RULE, 'invalid_profile')
   if (parsed.avatar !== null && !isAvatarUrl(parsed.avatar)) throw badRequest('avatars must be https URLs (http only on localhost)', 'invalid_profile')
   return { profile: parsed.name, avatar: parsed.avatar }
 }
 
 /**
- * The actor a caller writes as: its principal, plus the profile it claims (`vercel:user:u_123+claude`).
- * Its handle and name are what verified its principal said: a host's verifier's handle, a Vercel
- * login's user ID, a deployment's project (named with its environment outside production,
- * `support (preview)`). A profile's name and avatar are the ones it sends, under that handle.
+ * The actor a caller writes as: its principal, plus the profile it claims (`vercel:user:u_123+claude`,
+ * `vercel:user:u_123+claude/812`). Its handle and name are what verified its principal said: a host's
+ * verifier's handle, a Vercel login's user ID, a deployment's project (named with its environment
+ * outside production, `support (preview)`). A profile's name and avatar are the ones it sends, under
+ * that handle: one under another (`claude/812`) is its own actor, with the whole path in its ID and
+ * handle, and shows by the path's first part, so every profile under `Claude` is Claude.
  */
 export function resolveActor(principal: Principal, claims: Claims): ResolvedActor {
   const profile = claims.profile?.toLowerCase() ?? null
@@ -69,7 +69,7 @@ export function resolveActor(principal: Principal, claims: Claims): ResolvedActo
     id,
     kind: profile === null ? principal.kind : 'agent',
     handle: profile === null ? principal.handle : `${principal.handle}/${profile}`,
-    name: claims.profile ?? (via.environment !== null && via.environment !== 'production' ? `${via.name} (${via.environment})` : principal.handle),
+    name: claims.profile !== null ? profileShownName(claims.profile) : via.environment !== null && via.environment !== 'production' ? `${via.name} (${via.environment})` : principal.handle,
     avatar: claims.avatar,
     ...(profile === null ? {} : { via }),
   }
@@ -87,9 +87,15 @@ export function resolveActor(principal: Principal, claims: Claims): ResolvedActo
  */
 export function ownedActor(principal: Principal, author: Author, actor: Actor): Actor {
   if (principal.kind === 'external' || principal.id.startsWith('board:')) return actor
-  const profile = author.profile === null ? null : actor.name.toLowerCase() === author.profile ? actor.name : author.profile
+  const profile = author.profile === null ? null : spelled(author.profile, actor.name)
   const { actor: named } = resolveActor(principal, { profile, avatar: profile === null ? null : actor.avatar, scope: null })
   return { ...actor, handle: named.handle, name: named.name, avatar: named.avatar, ...(named.via ? { via: named.via } : {}) }
+}
+
+/** A stored profile as its actor spells it: the name it shows by is its first part's spelling, and what's under that is as the board keeps it. */
+function spelled(profile: string, name: string): string {
+  const first = profileShownName(profile)
+  return name.toLowerCase() === first ? `${name}${profile.slice(first.length)}` : profile
 }
 
 /**
@@ -117,6 +123,18 @@ function isAvatarUrl(value: string): boolean {
 }
 
 /**
+ * The avatar of the nearest profile above `actor` that the board knows to have one: what a profile
+ * under another shows when it sends none of its own. Null for a profile with none above it.
+ */
+export function avatarAbove(known: ActorsState, actor: string): string | null {
+  for (let above = actorAbove(actor); above !== null; above = actorAbove(above)) {
+    const avatar = own(known.byId, above)?.avatar
+    if (avatar) return avatar
+  }
+  return null
+}
+
+/**
  * An `actor.seen` event, or null when the board already knows these details. `host`: the actor is
  * a host's principal or one of its profiles, which the board records once. `seen.verified`: this
  * write's credential named it as shown, which each write says anew.
@@ -126,7 +144,9 @@ export function actorSeen(seen: Actor, known: ActorsState, host = false) {
   // Platforms don't always send an avatar (GitHub comments via Chat SDK omit it,
   // its webhooks include it): a missing one keeps the avatar the board knows. A
   // schedule kept from before profiles said who they act through keeps that too.
-  const avatar = seen.kind === 'external' && seen.avatar === null ? { avatar: existing?.avatar ?? null } : {}
+  // A profile under another that sends none shows the nearest one's above it.
+  const avatar =
+    seen.avatar !== null ? {} : seen.kind === 'external' ? { avatar: existing?.avatar ?? null } : seen.kind === 'agent' ? { avatar: avatarAbove(known, seen.id) } : {}
   const via = seen.via === undefined && existing?.via ? { via: existing.via } : {}
   const platform = seen.platform === undefined && existing?.platform ? { platform: existing.platform } : {}
   const actor: Actor = { ...seen, ...avatar, ...via, ...platform }

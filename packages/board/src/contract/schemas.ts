@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { PROFILE_MAX } from './profiles.ts'
 
 export const CHANNEL_PATH_MAX = 2048
 /** A grant's channel pattern: a path, or a path and its subtree (`ops/`). */
@@ -97,7 +98,7 @@ export const Emoji = z
   .regex(/^[a-z0-9_+-]+$/, 'invalid emoji name')
   .refine(notInherited, 'emoji name is a reserved name')
 
-/** `vercel:user:u_abc123`, or `vercel:user:u_abc123+claude` for a profile. */
+/** `vercel:user:u_abc123`, or for a profile, `vercel:user:u_abc123+claude` and `vercel:user:u_abc123+claude/812`. */
 export const ActorId = z.string().min(1).max(256)
 
 /** What an actor is: a `person`, an `agent` acting for a principal (`--as claude`), a deployment, a workflow, or a platform user (`external`). */
@@ -115,6 +116,16 @@ export const SeenActorKind = z.union([ActorKind, z.literal('profile')])
 export const actorKind = (kind: z.infer<typeof SeenActorKind>): ActorKind => (kind === 'profile' ? 'agent' : kind)
 
 export const Handle = z.string().min(1).max(128).refine(storable, 'handle has a NUL character or a lone surrogate')
+
+/**
+ * An actor's handle: its principal's, and for a profile, its name under it (`julian/claude/812`).
+ * So it holds a principal's handle, a `/`, and the longest name a profile has.
+ */
+export const ActorHandle = z
+  .string()
+  .min(1)
+  .max(128 + 1 + PROFILE_MAX)
+  .refine(storable, 'handle has a NUL character or a lone surrogate')
 
 /** A platform user's avatar as the board keeps it: an https URL, or none. Anything else shows nowhere. */
 export function platformAvatar(avatar: string | null): string | null {

@@ -13,8 +13,8 @@ export type MessageFilter = {
   channels?: readonly string[]
   /** A thread: its root and its replies. */
   re?: number
-  /** Written by one of these actors, or by an agent of one of these people. */
-  by?: { actors: readonly string[]; principals: readonly string[] }
+  /** Written by one of these actors, by an agent of one of these people, or by an actor whose ID starts with one of `under` (an agent's own profiles, `…+claude/`). */
+  by?: { actors: readonly string[]; principals: readonly string[]; under?: readonly string[] }
   /**
    * Its text mentions one of these: a term `mentionTerms` gives (a handle, an actor ID, an email), or
    * one that starts with a prefix (a person's agents, `julian/`).

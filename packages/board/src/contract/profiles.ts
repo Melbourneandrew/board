@@ -62,6 +62,65 @@ export function actorParts(actor: string): { principal: string; profile: string 
   return plus === -1 ? { principal: actor, profile: null } : { principal: actor.slice(0, plus), profile: actor.slice(plus + 1) }
 }
 
+/** The most characters a profile's name has, all its parts and the `/` between them counted. */
+export const PROFILE_MAX = 128
+
+/**
+ * A profile's name as an agent picks one: a path, its parts with `/` between them. The first is a
+ * name, a letter and then letters, numbers, and hyphens; a part after it may start with a number
+ * and hold an underscore, so an ID fits: `claude`, `claude/812`, `ink/w-7k3p2q/msg_0e6d3fc9_1`.
+ */
+const PROFILE_NAME = /^[a-z][a-z0-9-]*(?:\/[a-z0-9][a-z0-9_-]*)*$/i
+
+/** Whether `name` is one a profile can have. */
+export const isProfileName = (name: string): boolean => name.length <= PROFILE_MAX && PROFILE_NAME.test(name)
+
+/** The rule `isProfileName` holds a name to, as a refusal says it. */
+export const PROFILE_RULE = `profile names are up to ${PROFILE_MAX} characters, parts joined by /: letters, numbers, and hyphens, starting with a letter; after a /, _ and a leading number too`
+
+/**
+ * The profile above one: `claude` above `claude/812`. Null for a profile with none above it, and for
+ * a platform user's (`slack:user:U0456`), which is no path whatever its ID holds.
+ */
+export function profileAbove(profile: string): string | null {
+  const slash = profile.lastIndexOf('/')
+  return slash === -1 || profile.includes(':') ? null : profile.slice(0, slash)
+}
+
+/** The actor whose profile is the one above `actor`'s: `…+claude` above `…+claude/812`. Null for a principal, and for a profile with none above it. */
+export function actorAbove(actor: string): string | null {
+  const { principal, profile } = actorParts(actor)
+  const above = profile === null ? null : profileAbove(profile)
+  return above === null ? null : `${principal}+${above}`
+}
+
+/**
+ * What every actor under `actor` starts with: a principal's profiles are under it (`…+`), and under
+ * a profile are the profiles its name leads (`…+claude/`). Null for a platform user's profile, which
+ * has nothing under it.
+ */
+export function underPrefix(actor: string): string | null {
+  const { profile } = actorParts(actor)
+  if (profile === null) return `${actor}+`
+  return profile.includes(':') ? null : `${actor}/`
+}
+
+/** Whether `actor` is `above`, or under it at any depth. */
+export function isOrUnder(above: string, actor: string): boolean {
+  if (actor === above) return true
+  const prefix = underPrefix(above)
+  return prefix !== null && actor.startsWith(prefix)
+}
+
+/**
+ * The name a profile shows by: its first part, as spelled, so every profile under `Claude` is
+ * Claude. A platform user's is whatever its sync says, never this.
+ */
+export function profileShownName(profile: string): string {
+  const slash = profile.indexOf('/')
+  return slash === -1 || profile.includes(':') ? profile : profile.slice(0, slash)
+}
+
 /** Who an actor with a profile acts through: its principal's name, and a deployment's environment. */
 export type Via = { name: string; environment: string | null }
 

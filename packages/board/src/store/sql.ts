@@ -157,10 +157,15 @@ function clauses(filter: MessageFilter, p: Params): string[] {
     out.push(`(m.id = ${re} or m.re = ${re})`)
   }
   if (filter.by) {
-    const { actors, principals } = filter.by
+    const { actors, principals, under = [] } = filter.by
     const either = [
       ...(actors.length ? [`m.by_actor in (${p.list(actors)})`] : []),
       ...(principals.length ? [`m.by_principal in (${p.list(principals)})`] : []),
+      // Compared, not matched with `like`: a profile's name may hold `_`.
+      ...under.map((prefix) => {
+        const at = `cast(${p.add(prefix)} as text)`
+        return `substr(m.by_actor, 1, length(${at})) = ${at}`
+      }),
     ]
     out.push(either.length ? `(${either.join(' or ')})` : '1 = 0')
   }

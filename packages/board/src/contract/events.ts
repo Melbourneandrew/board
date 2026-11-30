@@ -9,6 +9,7 @@ import {
   Author,
   ChannelPath,
   Emoji,
+  ActorHandle,
   Handle,
   LabelKey,
   Labels,
@@ -180,7 +181,7 @@ export const boardEvents = {
     'actor.seen': z.object({
       actor: ActorId,
       kind: SeenActorKind,
-      handle: Handle,
+      handle: ActorHandle,
       name: z.string().min(1).max(128).refine(storable, 'name has a NUL character or a lone surrogate'),
       avatar: z.string().url().nullable(),
       /**

@@ -11,6 +11,7 @@ import { deployedOnVercel } from './registrant.ts'
 import { tailWatchers } from './tails.ts'
 import { PROTOCOL_ROUTES, withoutToken, type SandboxInput, type SandboxReach } from './sandbox.ts'
 import { formatProfileHeader } from '../contract/profile-header.ts'
+import { isProfileName, PROFILE_RULE } from '../contract/profiles.ts'
 
 export type HttpOptions = {
   /**
@@ -37,9 +38,9 @@ export type Environment = {
   sandbox(url: string, token: string | undefined): Promise<Record<string, string>>
 }
 
-/** A watcher's or client's name is the profile its writes are by. */
-const PROFILE = /^[A-Za-z][A-Za-z0-9-]{0,31}$/
-const PROFILE_RULE = 'ids start with a letter and use up to 32 letters, numbers, and hyphens'
+/** A watcher's ID is the profile its writes are by: one part, as a registration takes it. */
+const WATCHER_ID = /^[A-Za-z][A-Za-z0-9-]{0,31}$/
+const WATCHER_ID_RULE = 'ids start with a letter and use up to 32 letters, numbers, and hyphens'
 
 const describe = (error: unknown) => ((error instanceof Error ? error.message : String(error)) || 'unknown error').slice(0, 500)
 
@@ -125,7 +126,7 @@ export function createHttp(url: string | undefined, options: HttpOptions, enviro
   const profiles = new Map<string, BoardClient>()
   /** This deployment as `profile`: a watcher's ID, or the middleware. */
   function asProfile(profile: string): BoardClient {
-    if (!PROFILE.test(profile)) throw new HttpError(400, 'invalid_profile', `as: ${profile}: profiles start with a letter and use up to 32 letters, numbers, and hyphens`)
+    if (!isProfileName(profile)) throw new HttpError(400, 'invalid_profile', `as: ${profile}: ${PROFILE_RULE}`)
     let client = profiles.get(profile)
     if (!client) profiles.set(profile, (client = sdk(profile)))
     return client
@@ -288,7 +289,7 @@ export function createHttp(url: string | undefined, options: HttpOptions, enviro
       for (const [id, spec] of Object.entries(next.subscriptions)) {
         // Sync runs where the board keeps its log: the board it uses' own config, or Vercel's board.
         if (spec.kind === 'sync') throw new Error(`http: sync doesn't run on a board that uses ${remote}: sync from that board's own config`)
-        if (!PROFILE.test(id)) throw new Error(`watch ${id}: ${PROFILE_RULE}`)
+        if (!WATCHER_ID.test(id)) throw new Error(`watch ${id}: ${WATCHER_ID_RULE}`)
         const { filters, all } = compileWatcher(id, spec)
         tails[id] = { filters, all }
       }

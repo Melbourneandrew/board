@@ -516,6 +516,28 @@ async function leaveInbox(reader: Board, items: readonly string[], posts: readon
   for (const id of [...posts].reverse()) await reader.delete(id).catch(() => {})
 }
 
+/**
+ * The checks of a profile under another: this run's credential as its profile `conformance`, and as
+ * one of this run's own under it (`conformance/<run>`), each an actor under the run's principal. A
+ * board that takes no path as a profile's name yet says so with a 501, which is reported as not
+ * kept here.
+ */
+async function profileUnder(ctx: Context): Promise<{ above: Board; under: Board; name: string; actor: string; aboveActor: string } | string> {
+  const name = `conformance/${ctx.labels.conformance}`
+  const above = ctx.board.as('conformance')
+  const under = ctx.board.as(name)
+  let who: Me
+  try {
+    who = await under.me()
+  } catch (error) {
+    if (error instanceof BoardError && error.status === 501 && error.code === 'not_supported') return `not kept here: ${error.message}`
+    throw error
+  }
+  if (who.principal !== ctx.me.principal) return "this handle's profiles are principals of their own, so none is under another"
+  if (who.actor === ctx.me.actor) return 'this credential writes as one actor only, so no profile is under another'
+  return { above, under, name, actor: who.actor, aboveActor: (await above.me()).actor }
+}
+
 /** That each claim that lost a race was told the task is claimed. */
 function lostRace(racing: PromiseSettledResult<unknown>[]) {
   for (const result of racing) {
@@ -1032,6 +1054,57 @@ const CHECKS: Check[] = [
         check((await ctx.board.thread(message.id)).message.deleted, "a profile's message, once its principal deletes it, should be deleted")
       }
       await profile.delete((await by(profile, "conformance: a profile's own, to delete")).id)
+    },
+  },
+  {
+    group: 'core',
+    name: "takes a path as a profile's name: an actor of its own, shown by the path's first part, with the profile above it met",
+    run: async (ctx) => {
+      const found = await profileUnder(ctx)
+      if (typeof found === 'string') return found
+      const { under, name, actor, aboveActor } = found
+      same(actor, `${ctx.me.principal}+${name}`, "the actor of a profile under another: its principal's ID, a +, and the whole path")
+      const posted = await under.post(ctx.channel, { text: 'conformance: as a profile under another', labels: ctx.labels, noSync: true })
+      ctx.posted.push(posted.id)
+      // Posting follows a thread: the profile leaves it, so its inbox is as the run found it.
+      await leaveInbox(under, [posted.id])
+      const { message } = await ctx.board.thread(posted.id)
+      same(message.by.actor, actor, 'who a post as a profile under another is by')
+      same(message.by.principal, ctx.me.principal, "its principal, this run's")
+      same(message.by.profile, name, 'its profile, the whole path')
+      same(message.author?.kind, 'agent', 'its kind')
+      same(message.author?.name, 'conformance', "its name, the path's first part")
+      // The profile above it is someone from then on, whether or not it ever wrote: it has a handle to be mentioned by.
+      const met = (await ctx.board.actors({ id: [aboveActor] })).find((known) => known.id === aboveActor)
+      check(met, `the actors should have ${aboveActor}, the profile above one that wrote`)
+      same(message.author?.handle, `${met.handle}/${ctx.labels.conformance}`, 'its handle: the one above it, a /, and its last part')
+    },
+  },
+  {
+    group: 'core',
+    name: 'lets a profile change what the profiles under it wrote, and never what the one above it wrote',
+    run: async (ctx) => {
+      const found = await profileUnder(ctx)
+      if (typeof found === 'string') return found
+      const { above, under } = found
+      const by = async (poster: Board, text: string) => {
+        const message = await poster.post(ctx.channel, { text, labels: ctx.labels, noSync: true })
+        ctx.posted.push(message.id)
+        return message
+      }
+      const upper = await by(above, 'conformance: by a profile, above another')
+      const lower = await by(under, 'conformance: by a profile under another')
+      // Posting follows a thread: each leaves its own, so its inbox is as the run found it.
+      await leaveInbox(above, [upper.id])
+      await leaveInbox(under, [lower.id])
+      await refused(under.edit(upper.id, 'conformance: not its own'), 403, 'an edit, by a profile, of what the one above it wrote')
+      await refused(under.delete(upper.id), 403, 'a delete, by a profile, of what the one above it wrote')
+      await above.edit(lower.id, 'conformance: by a profile under another, edited by the one above it')
+      const edited = (await ctx.board.thread(lower.id)).message
+      same(edited.text, 'conformance: by a profile under another, edited by the one above it', "a profile's message, once the one above it edits it")
+      same(edited.by.actor, lower.by.actor, "who a profile's message is by, once the one above it edits it")
+      await above.delete(lower.id)
+      check((await ctx.board.thread(lower.id)).message.deleted, "a profile's message, once the one above it deletes it, should be deleted")
     },
   },
   {
@@ -1590,6 +1663,25 @@ const CHECKS: Check[] = [
   },
   {
     group: 'tasks',
+    name: 'takes a task for a profile under another, which claims it as itself, as the profile above it may',
+    run: async (ctx) => {
+      // A board that keeps no tasks says so first, whatever it takes as a profile's name.
+      const { task: pooled } = await task(ctx, 'conformance: a task to give a profile under another')
+      const found = await profileUnder(ctx)
+      if (typeof found === 'string') return found
+      const { above, under, actor, aboveActor } = found
+      same((await ctx.board.tasks.assign(pooled.id, actor)).task?.for, actor, 'who the task is for')
+      if (ctx.me.actor !== aboveActor) await rejects(ctx.board.tasks.claim(pooled.id), 409, 'task_assigned', 'claiming a task assigned to a profile under another, by neither it nor one above it')
+      const claim = await under.tasks.claim(pooled.id, { lease: 60 })
+      same(claim.task.task?.claim?.actor, actor, 'who holds it: the profile itself, and not the one above it')
+      await claim.release()
+      const upper = await above.tasks.claim(pooled.id, { lease: 60 })
+      same(upper.task.task?.claim?.actor, aboveActor, 'who holds it, claimed by the profile above the one it is for')
+      await upper.release()
+    },
+  },
+  {
+    group: 'tasks',
     name: 'lets a profile change only the tasks it made, and its principal all of them',
     run: async (ctx) => {
       // A board that keeps no tasks says so first, whatever the run can send.
@@ -2096,6 +2188,28 @@ const CHECKS: Check[] = [
         check(!events.some((event) => (event.type === 'inbox.item' ? event.item.thread : event.thread) === root.id), "what reaches a profile's inbox shouldn't be told in its principal's")
       } finally {
         await leaveInbox(reader, [root.id], [root.id])
+      }
+    },
+  },
+  {
+    group: 'inbox',
+    name: 'keeps the inbox of a profile under another apart from the one above it',
+    run: async (ctx) => {
+      const inbox = await inboxOf(ctx)
+      if (typeof inbox === 'string') return inbox
+      const found = await profileUnder(ctx)
+      if (typeof found === 'string') return found
+      const { above, under, actor } = found
+      // A mention reaches an actor the board has met: the profile writes once, so it has.
+      const hello = await under.post(ctx.channel, { text: 'conformance: a profile under the reader of its inbox checks', labels: ctx.labels, noSync: true })
+      ctx.posted.push(hello.id)
+      const root = await post(ctx, `conformance: one for @[${actor}], a profile under another`)
+      try {
+        const item = await arrives(ctx, under, root.id, () => true, `#${root.id} should be in the inbox of the profile it mentions`)
+        same(item.reader, actor, 'whose inbox the item is in')
+        check(!(await inboxItem(above, root.id)), "a mention of a profile under another shouldn't be in the inbox of the one above it")
+      } finally {
+        await leaveInbox(under, [root.id, hello.id])
       }
     },
   },

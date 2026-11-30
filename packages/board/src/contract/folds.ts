@@ -5,7 +5,7 @@ import { own, setOwn } from './own.ts'
 import { actorKind, TASK_LABEL, type ActorKind, type Attachment, type Author, type Labels, type TaskState } from './schemas.ts'
 import type { BoardEvent } from './events.ts'
 import { externalMessageKey, isThreadTarget, type Link, type Origin } from './external.ts'
-import type { Via } from './profiles.ts'
+import { actorAbove, actorParts, type Via } from './profiles.ts'
 
 // A2 clones state at every read and snapshot boundary, so these folds mutate
 // in place: an event costs O(1) instead of a copy of every message. A key a
@@ -370,7 +370,30 @@ export function foldActors(state: ActorsState, event: BoardEvent): ActorsState {
   const key = handle.toLowerCase()
   const ids = own(state.byHandle, key) ?? setOwn(state.byHandle, key, [])
   if (!ids.includes(actor)) ids.push(actor)
+  meetAbove(state, state.byId[actor]!)
   return state
+}
+
+/**
+ * A profile under another says there's one above it: the board meets `claude` when `claude/812`
+ * first writes, so the agent has a handle to be mentioned by and an inbox to be reached in before
+ * it has written as itself. Each profile above one the board hasn't met is recorded as the profile
+ * under it shows, by the same name through the same principal, with no avatar: that's its own to
+ * say. One the board has met keeps its record.
+ */
+function meetAbove(state: ActorsState, under: Actor): void {
+  const { profile } = actorParts(under.id)
+  // Only for a handle that's a principal's with the profile's name under it, as board() makes one: each handle above is then that one, a part shorter.
+  if (under.kind !== 'agent' || profile === null || !under.handle.toLowerCase().endsWith(`/${profile}`)) return
+  let handle = under.handle
+  for (let id = actorAbove(under.id); id !== null; id = actorAbove(id)) {
+    handle = handle.slice(0, handle.lastIndexOf('/'))
+    if (own(state.byId, id)) continue
+    setOwn(state.byId, id, { id, kind: 'agent', handle, name: under.name, avatar: null, ...(under.via ? { via: { ...under.via } } : {}), ...(under.host ? { host: true as const } : {}) })
+    const key = handle.toLowerCase()
+    const ids = own(state.byHandle, key) ?? setOwn(state.byHandle, key, [])
+    if (!ids.includes(id)) ids.push(id)
+  }
 }
 
 /** A copy of a board message on a platform. */

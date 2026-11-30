@@ -10,14 +10,14 @@ import { createSchemas } from './schemas.ts'
 import type { ExternalAuthor, Link, Origin } from '../contract/external.ts'
 import { actorsReducer, channelsReducer } from '../contract/reducers.ts'
 import { type Actor, type ExternalCopy, type Message } from '../contract/folds.ts'
-import { importedHandle, shownName, userIdOf } from '../contract/profiles.ts'
+import { actorAbove, importedHandle, isProfileName, shownName, userIdOf } from '../contract/profiles.ts'
 import { extractMentions, isEmail, replaceMentions } from '../contract/mentions.ts'
 import { ATTACHMENT_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX, IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, platformAvatar, RemoteWatcherId, type Labels } from '../contract/schemas.ts'
 import { CHANNELS_LIMIT_DEFAULT, INBOX_EVENT_ID_MAX, REGISTERED_WATCHERS_MAX, type Discovery, type SourceEvent, type Me, type ScheduleView } from '../api/routes.ts'
 import type { Protocol } from '../api/protocol.ts'
 import { FULL_ACCESS, parseCan, type Access, type Permission } from './access.ts'
 import { authenticates, type Granted } from './auth.ts'
-import { viaOf } from './actors.ts'
+import { avatarAbove, viaOf } from './actors.ts'
 import { SYNC, type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods, type SelfCaller, type Trust } from './backend.ts'
 import { BoardError } from '../client/client.ts'
 import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
@@ -150,7 +150,8 @@ function ownIdentity(caller: SelfCaller): Identity {
   if (origin.via?.kind === 'middleware') return deploymentIdentity(MIDDLEWARE_ACTOR, 'middleware')
   if (origin.via?.kind === 'engine') return deploymentIdentity(SYNC_ACTOR, 'sync')
   if (self === null) return deploymentIdentity(CLIENT_ACTOR, 'client')
-  if (!ID.test(self)) throw badRequest(`as: profiles use lowercase letters, numbers, - and _, got: ${self}`)
+  // A name, or a path of them (`claude/812`): each is a principal of its own here, and none is under another.
+  if (!ID.test(self) && !(self === self.toLowerCase() && isProfileName(self))) throw badRequest(`as: profiles use lowercase letters, numbers, - and _, with / between parts, got: ${self}`)
   return deploymentIdentity(`${CLIENT_ACTOR}:${self}`, self)
 }
 
@@ -482,13 +483,15 @@ function build(options: A2Options, binding: BoardBinding) {
     },
     async me(caller) {
       const { principal, author, actor } = (await identityOf(caller))
+      // A profile under another that sends no avatar shows the nearest one above it, as its writes do.
+      const inherits = actor.avatar === null && actorAbove(actor.id) !== null
       const body: Me = {
         actor: actor.id,
         principal: principal.id,
         kind: actor.kind,
         handle: actor.handle,
         name: actor.name,
-        avatar: actor.avatar,
+        avatar: inherits ? avatarAbove((await session.state(actorsReducer)).state, actor.id) : actor.avatar,
         profile: author.profile,
         ...(actor.via ? { via: { ...actor.via } } : {}),
         expiresAt: principal.expiresAt?.toISOString() ?? null,

@@ -49,11 +49,11 @@ describe("vb tasks, with the claim it keeps", () => {
 
   it("says a profile the board won't take is the problem, with the board's rule under it and invalid_profile to branch on", async () => {
     const id = await create('profile', 'a long name')
-    const long = 'a'.repeat(33)
+    const long = 'a'.repeat(129)
     expect(await vb(['tasks', 'claim', id, '--as', long])).toMatchObject({
       code: 2,
       stdout: '',
-      stderr: `error: Can't claim task #${id}. The board doesn't take that profile.\n  as: ${long}: profiles start with a letter and use up to 32 letters, numbers, and hyphens\n`,
+      stderr: `error: Can't claim task #${id}. The board doesn't take that profile.\n  as: ${long}: profile names are up to 128 characters, parts joined by /: letters, numbers, and hyphens, starting with a letter; after a /, _ and a leading number too\n`,
     })
     expect(failure(await vb(['tasks', 'claim', id, '--as', long, '--json']))).toMatchObject({
       reason: 'invalid_profile',

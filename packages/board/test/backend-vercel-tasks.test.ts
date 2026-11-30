@@ -96,6 +96,8 @@ describe("vercel()'s tasks", () => {
       'makes none of a batch when one of its tasks can not be made, wherever it comes in it': 'passed',
       'holds a task for a person, by its owner or its claim, and gives it back when unblocked': 'passed',
       'keeps a task assigned to a profile for that actor alone': 'passed',
+      // Vercel's API takes a profile's name as one part, and vercel() says so before it asks.
+      'takes a task for a profile under another, which claims it as itself, as the profile above it may': expect.stringMatching(/^skipped: not kept here: as: conformance\/[0-9a-f]+: Vercel's board takes no profile under another yet/),
       // This run sends no headers of its own: the kit's run with them, in backend-vercel.test.ts, checks it.
       'lets a profile change only the tasks it made, and its principal all of them': "skipped: this run can't call the board with headers of its own",
       // This run sends no x-board-can: the kit's run with headers, in backend-vercel.test.ts, checks it.

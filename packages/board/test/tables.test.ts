@@ -33,12 +33,17 @@ function random(seed: number) {
 const AUTHORS = [
   { actor: 'vercel:user:u_ada', principal: 'vercel:user:u_ada', profile: null },
   { actor: 'vercel:user:u_ada+claude', principal: 'vercel:user:u_ada', profile: 'claude', session: 's1' },
+  // A profile under claude, and one whose name only starts like it.
+  { actor: 'vercel:user:u_ada+claude/8_12', principal: 'vercel:user:u_ada', profile: 'claude/8_12' },
+  { actor: 'vercel:user:u_ada+claude-2', principal: 'vercel:user:u_ada', profile: 'claude-2' },
   { actor: 'vercel:user:u_bo', principal: 'vercel:user:u_bo', profile: null },
   { actor: 'slack:user:U1', principal: 'slack:user:U1', profile: null },
 ] as const
 const SEEN = [
   { actor: 'vercel:user:u_ada', kind: 'person', handle: 'ada', name: 'Ada', avatar: null },
   { actor: 'vercel:user:u_ada+claude', kind: 'agent', handle: 'ada/claude', name: 'Claude', avatar: null },
+  { actor: 'vercel:user:u_ada+claude/8_12', kind: 'agent', handle: 'ada/claude/8_12', name: 'Claude', avatar: null },
+  { actor: 'vercel:user:u_ada+claude-2', kind: 'agent', handle: 'ada/claude-2', name: 'claude-2', avatar: null },
   { actor: 'vercel:user:u_bo', kind: 'person', handle: 'bo', name: 'Bo', avatar: null },
   { actor: 'slack:user:U1', kind: 'person', handle: 'sam', name: 'Sam', avatar: null },
   // Names every object has are handles, channels, and older logs' emoji and label keys like any other.
@@ -260,6 +265,8 @@ const FILTERS: ParsedFilters[] = [
   { channel: 'constructor' },
   { by: 'ada' },
   { by: 'ada/claude' },
+  { by: 'ada/claude/8_12' },
+  { by: 'vercel:user:u_ada+claude' },
   { by: 'sam' },
   { mentions: 'bo' },
   { mentions: 'me' },

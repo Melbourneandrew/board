@@ -197,7 +197,7 @@ describe('a board on http()', () => {
     await deploys.post('deploys', { text: 'a1b2c3 is live', id: 'd1' })
     await project.as('deploys').post('deploys', { text: 'd4e5f6 is live', id: 'd2' })
     expect((await deploys.posted('d2')).text).toBe('d4e5f6 is live')
-    await expect(project.as('deploy_bot').post('deploys', 'x')).rejects.toThrow('start with a letter and use up to 32 letters, numbers, and hyphens')
+    await expect(project.as('deploy_bot').post('deploys', 'x')).rejects.toMatchObject({ status: 400, code: 'invalid_profile' })
 
     const { body } = await (await julianOn(remote.fetch))('GET', '/messages?channel=deploys')
     expect(body.messages.map((message: { text: string; by: { actor: string } }) => [message.text, message.by.actor])).toEqual([

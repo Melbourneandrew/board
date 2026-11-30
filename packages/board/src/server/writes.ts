@@ -409,9 +409,14 @@ async function commitPost(
   return shownTo(view(message, knownWith(actors, identity, seen), await readerFor(ctx, identity.principal.access, message)), identity.principal.access, sent)
 }
 
-/** The actors with a write's author as the board now records them: a host's principal stays the host's. */
+/**
+ * The actors with a write's author as the board now records them: a host's principal stays the
+ * host's, and a profile under another that sent no avatar has the one above it.
+ */
 const knownWith = (actors: ActorsState, identity: Identity, seen: ReturnType<typeof seenFor>): ActorsState =>
-  seen ? { ...actors, byId: { ...actors.byId, [identity.actor.id]: { ...identity.actor, ...(seen.payload.host ? { host: true as const } : {}), ...(seen.payload.verified ? { verified: true as const } : {}) } } } : actors
+  seen
+    ? { ...actors, byId: { ...actors.byId, [identity.actor.id]: { ...identity.actor, avatar: seen.payload.avatar, ...(seen.payload.host ? { host: true as const } : {}), ...(seen.payload.verified ? { verified: true as const } : {}) } } }
+    : actors
 
 /** One of several new threads' roots, as a post's: `id` is its event's, and its thread's key. */
 export type RootInput = { id: string; text: string; labels?: Labels | undefined; noSync?: boolean | undefined; attachments?: Attachment[] | undefined }

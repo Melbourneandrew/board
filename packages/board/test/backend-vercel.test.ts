@@ -106,6 +106,9 @@ describe('vercel()', () => {
       // It reads x-board-profile as a name alone, and an avatar from x-board-avatar.
       [IDENTITY[0]!]: 'failed',
       'core: lets a profile change only its own messages, and its principal all of them': 'passed',
+      // Vercel's API takes a profile's name as one part, so vercel() says a path isn't kept there yet.
+      "core: takes a path as a profile's name: an actor of its own, shown by the path's first part, with the profile above it met": 'skipped',
+      'core: lets a profile change what the profiles under it wrote, and never what the one above it wrote': 'skipped',
       [IDENTITY[1]!]: 'failed',
       // It keeps a session on actors, which vercel() maps no view of.
       [IDENTITY[2]!]: 'passed',
@@ -137,6 +140,7 @@ describe('vercel()', () => {
       'tasks: makes none of a batch when one of its tasks can not be made, wherever it comes in it': 'passed',
       'tasks: holds a task for a person, by its owner or its claim, and gives it back when unblocked': 'passed',
       'tasks: keeps a task assigned to a profile for that actor alone': 'passed',
+      'tasks: takes a task for a profile under another, which claims it as itself, as the profile above it may': 'skipped',
       'tasks: lets a profile change only the tasks it made, and its principal all of them': 'passed',
       'tasks: takes label in its channel to claim a task: a caller narrowed to reading and posting claims none': 'passed',
       "tasks: takes read in a prerequisite's channel to wait for it: a caller narrowed out of it makes no task that needs it": 'passed',
@@ -155,6 +159,7 @@ describe('vercel()', () => {
       "inbox: lists an inbox by its threads' labels, a page at a time, the item that changed last first": 'skipped',
       "inbox: says what changed in an inbox after a cursor: an item as it is now with what happened to it, and one its reader removed": 'skipped',
       "inbox: keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own": 'skipped',
+      "inbox: keeps the inbox of a profile under another apart from the one above it": 'skipped',
       "inbox: names an item by any message of its thread, and answers 404 for a message that names none, or that its reader can't read": 'skipped',
       'grants: grants a principal, lists it, and revokes it': 'passed',
       'grants: makes another grant for the same principals, and changes one by its ID': 'passed',

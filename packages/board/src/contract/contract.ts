@@ -9,6 +9,7 @@ import {
   Author,
   ChannelPath,
   Emoji,
+  ActorHandle,
   Handle,
   LabelKey,
   Labels,
@@ -192,7 +193,7 @@ export const ScheduleIdentity = z.object({
   actor: z.object({
     id: ActorId,
     kind: SeenActorKind,
-    handle: Handle,
+    handle: ActorHandle,
     name: z.string().min(1).max(128),
     avatar: z.string().nullable(),
     via: z.object({ name: Handle, environment: z.string().min(1).max(128).nullable() }).optional(),

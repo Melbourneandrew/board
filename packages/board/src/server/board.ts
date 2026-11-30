@@ -10,6 +10,7 @@ import type { Watcher } from './watcher.ts'
 import { HttpError } from './errors.ts'
 import { canText, compileAccess, InvalidCan, parseCan, type Can } from './access.ts'
 import { formatProfileHeader } from '../contract/profile-header.ts'
+import { isProfileName, PROFILE_RULE } from '../contract/profiles.ts'
 import { boardPolicy, canHeader, PROTOCOL_ROUTES, withoutToken, type SandboxInput, type SandboxPolicy, type SandboxPolicyOptions, type SandboxReach } from './sandbox.ts'
 
 /**
@@ -231,9 +232,6 @@ function until<T>(signal: AbortSignal, work: Promise<T>): Promise<T> {
 /** How long a handle's live events wait for the next, in seconds, before asking again. */
 const EVENTS_WAIT_S = 25
 
-/** A profile's name, as the board takes one in `x-board-profile`. */
-const SANDBOX_PROFILE = /^[A-Za-z][A-Za-z0-9-]{0,31}$/
-
 /** An avatar the board takes: an https URL, or http on localhost. */
 const avatarUrl = (value: string) => {
   const url = URL.parse(value)
@@ -339,7 +337,7 @@ export function createBoard(options: BoardOptions, runtime: Runtime): Board {
       throw new BoardError('invalid_profile', "A sandbox writes as a profile of this deployment, and this names none: the sandbox could send its own, and write as any.", 400, {
         hint: "Name one: sandboxPolicy({ profile: { name } }), or team.as('<name>').sandboxPolicy().",
       })
-    if (!SANDBOX_PROFILE.test(named.name)) throw new BoardError('invalid_profile', `${named.name} isn't a profile's name: one starts with a letter and uses up to 32 letters, numbers, and hyphens.`, 400)
+    if (!isProfileName(named.name)) throw new BoardError('invalid_profile', `${named.name} isn't a profile's name: ${PROFILE_RULE}.`, 400)
     if (named.avatar !== undefined && !avatarUrl(named.avatar)) throw new BoardError('invalid_profile', `${named.avatar} isn't an avatar: one is an https URL, or http on localhost.`, 400)
     // A narrowed handle hands a sandbox no more than it holds itself.
     const can = within(heldBy(caller), canOf(options.can))

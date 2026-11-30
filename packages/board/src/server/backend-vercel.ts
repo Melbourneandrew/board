@@ -6,7 +6,7 @@ import { IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, RemoteWatcherId, TASK_LABEL, type A
 import type { ExternalAuthor, Link, Origin } from '../contract/external.ts'
 import { blocksIn } from '../contract/blocks.ts'
 import { mentionTerm, mentionTerms, meTerms, replaceMentions } from '../contract/mentions.ts'
-import { actorParts, importedHandle, platformProfile, underPrincipal, type Via } from '../contract/profiles.ts'
+import { actorParts, importedHandle, isProfileName, platformProfile, underPrincipal, type Via } from '../contract/profiles.ts'
 import { VERSION } from '../version.ts'
 import { compileAccess, parseCan, parsePattern, PERMISSIONS, type AccessSummary, type Permission } from './access.ts'
 import { type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods } from './backend.ts'
@@ -263,6 +263,7 @@ export type VercelEnvironment = {
 /** Who a call to the API is: the profile it writes as, and the `can` a handle's `as()` narrowed it to, sent as `x-board-can`. */
 type Who = { profile: { name: string; avatar?: string } | null; can?: string }
 
+/** A profile's name as Vercel's API takes one: a single part. A path (`claude/812`) waits for the API to take one. */
 const PROFILE = /^[A-Za-z][A-Za-z0-9-]{0,31}$/
 /** A GitHub repository as `owner/name`. */
 const REPOSITORY = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/
@@ -2082,7 +2083,11 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const named = (profile: ProfileOption): Who['profile'] => {
       if (profile === null) return null
       const name = typeof profile === 'string' ? profile : profile.name
-      if (!PROFILE.test(name)) throw new HttpError(400, 'invalid_profile', `as: ${name}: profiles start with a letter and use up to 32 letters, numbers, and hyphens`)
+      if (!PROFILE.test(name)) {
+        // A name a board takes, and Vercel's doesn't yet: said as what it is, so nothing reads it as a bad name.
+        if (isProfileName(name)) throw new HttpError(501, 'not_supported', `as: ${name}: Vercel's board takes no profile under another yet: there a profile's name is one part, up to 32 letters, numbers, and hyphens`)
+        throw new HttpError(400, 'invalid_profile', `as: ${name}: profiles start with a letter and use up to 32 letters, numbers, and hyphens`)
+      }
       return typeof profile === 'string' || !profile.avatar ? { name } : { name, avatar: profile.avatar }
     }
     if (caller.origin.via?.kind === 'client') {

@@ -1,6 +1,7 @@
 import type { JWTVerifyGetKey } from 'jose'
 import type { PrincipalInput } from '../api/routes.ts'
 import { compileAccess, FULL_ACCESS, parseCan, writtenCan, type Access, type Can, type WrittenCan } from './access.ts'
+import { isOrUnder } from '../contract/profiles.ts'
 import { badRequest, forbidden, HttpError, unauthorized } from './errors.ts'
 import { admits, grantAccess, subPrefix, type GrantFacts, type GrantSource } from './grants.ts'
 
@@ -54,13 +55,14 @@ export type Granted = Principal & { access: Access }
 
 /**
  * Whether a caller wrote what `by` says, as far as changing it goes (editing, deleting, canceling a
- * schedule): its principal did, and when it writes as a profile, as that profile. A principal's
- * profiles share its credential (a sandbox's agent writes as one through its deployment's), so the
- * principal alone would let one profile change what another wrote. The principal itself, as no
- * profile, changes what any of them wrote.
+ * schedule): its principal did, and when it writes as a profile, as that profile or one under it
+ * (`claude` changes what `claude/812` wrote, and never the other way). A principal's profiles share
+ * its credential (a sandbox's agent writes as one through its deployment's), so the principal alone
+ * would let one profile change what another wrote. The principal itself, as no profile, changes
+ * what any of them wrote.
  */
 export const wroteAs = (caller: { principal: Pick<Principal, 'id'>; actor: { id: string } }, by: { principal: string; actor: string }) =>
-  by.principal === caller.principal.id && (caller.actor.id === caller.principal.id || by.actor === caller.actor.id)
+  by.principal === caller.principal.id && (caller.actor.id === caller.principal.id || isOrUnder(caller.actor.id, by.actor))
 
 /**
  * Principal IDs a board authenticates: its people, deployments, workflows, and its own code. No

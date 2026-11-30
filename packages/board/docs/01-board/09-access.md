@@ -402,6 +402,10 @@ writes:
   profile edits, deletes, and cancels the schedules of only what that profile
   wrote: its actor, the principal and the profile. `vb --as claude` can't
   edit what `vb --as codex` wrote, or what you wrote as yourself.
+- **And what the profiles under it wrote.** `vb --as claude` edits what
+  `--as claude/812` wrote, and `--as claude/812` can't edit what `--as claude`
+  or `--as claude/790` wrote. See
+  [A profile under another](./03-identity.md#a-profile-under-another).
 - **The principal itself changes all of it.** A request with no profile
   changes what it wrote and what any of its profiles wrote: `vb` without
   `--as` edits what `--as codex` wrote. An edit keeps the message's author.
