@@ -724,10 +724,10 @@ function fakeBoard(shared: Shared, boardId: string) {
   // ── Readers' inboxes, as Vercel's API keeps them: a principal's own and its profiles' in one order. ──
   type InboxItem = { actor: string; threadId: string; messageId?: string; reasons: string[]; read: number; unread: number[]; snoozedUntil?: number; at: number; order: number }
   type InboxChange = { sequence: number; actor: string; threadId: string; messageId?: string; channelId: string; removed?: true }
-  type Toggle = { at: number; on: boolean; posted?: true }
+  type Toggle = { at: number; on: boolean; posted?: true; mentioned?: true }
   const INBOX_REASONS = ['mention', 'thread', 'channel', 'added']
   const readers = new Map<string, { sequence: number; items: Map<string, InboxItem>; changes: InboxChange[] }>()
-  /** Who follows each thread: every time they posted their way in, asked, or left, at the thread's sequence then. */
+  /** Who follows each thread: every time they posted their way in, were mentioned in it, asked, or left, at the thread's sequence then. */
   const threadFollows = new Map<string, Map<string, { toggles: Toggle[]; listedAt?: number }>>()
   /** Who follows each channel by a name, `www/` for a subtree, and since when. */
   const channelFollows = new Map<string, Map<string, number>>()
@@ -747,7 +747,7 @@ function fakeBoard(shared: Shared, boardId: string) {
   }
   const followsThread = (toggles: Toggle[], sequence = Number.POSITIVE_INFINITY) => {
     const last = toggles.findLast((toggle) => toggle.at < sequence)
-    return !last?.on ? undefined : last.posted ? ('posted' as const) : ('asked' as const)
+    return !last?.on ? undefined : last.posted ? ('posted' as const) : last.mentioned ? ('mentioned' as const) : ('asked' as const)
   }
   /** The reader an ID names, as the grants match one: a person, a deployment, or an app. A workload's grants match claims only its token carries. */
   const readerNamed = (actorId: string): Who | null => {
@@ -767,7 +767,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     const pattern = [channelName, ...parts.map((_, i) => `${parts.slice(0, parts.length - i).join('/')}/`), '*'].find((candidate) => Object.hasOwn(can, candidate))
     return pattern !== undefined && can[pattern]!.includes('read')
   }
-  /** What `subscriber-messageboard-changes` asks for each posted message: its author follows the thread, and it reaches who it mentions and who follows its thread or its channel. */
+  /** What `subscriber-messageboard-changes` asks for each posted message: its author follows the thread, it reaches who it mentions and who follows its thread or its channel, and whoever it mentions follows the thread from it on. */
   function arrived(thread: Thread, message: Message) {
     const author = message.createdBy.id
     const hasInbox = (actorId: string) => !actorId.slice(principalOfId(actorId).length + 1).includes(':')
@@ -811,6 +811,17 @@ function fakeBoard(shared: Shared, boardId: string) {
       delete item.snoozedUntil
       item.at = message.createdAt
       item.order = inboxChanged(item)
+      // A mention that reached its reader follows the thread for them, as their own post would.
+      if (reasons.has('mention')) {
+        const followers = threadFollows.get(thread.id) ?? new Map<string, { toggles: Toggle[]; listedAt?: number }>()
+        threadFollows.set(thread.id, followers)
+        const follow = followers.get(actorId) ?? { toggles: [] }
+        followers.set(actorId, follow)
+        if (!followsThread(follow.toggles, message.sequence + 1)) {
+          follow.toggles.push({ at: message.sequence, on: true, mentioned: true })
+          follow.listedAt ??= now()
+        }
+      }
     }
   }
 
