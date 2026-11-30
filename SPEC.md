@@ -1146,7 +1146,13 @@ type By = { actor: string; principal: string; profile: string | null }
   at a time, so a page that completes a mention asks by what's typed. By
   `id`, an actor is named at any depth. board() settles a typed handle from
   the list with no prefix, every page of it, and asks by the handle itself
-  for one long enough to be a profile under another (two `/` or more).
+  for one long enough to be a profile under another (two `/` or more), read
+  only as far as those who have it. One in the list is asked for too: a
+  profile under another can share its handle, and a handle several have stays
+  as typed. A text's first 20 such handles are asked for, so what a write
+  reads is bounded whatever it says: the rest name whoever the list has.
+  `vercel()` cuts each page and prefix from one read of the API's list, kept
+  a few seconds.
 - **Nothing written before changes.** A profile's name was one part of up to
   32 characters, which every name still is. `@julian/claude/812` written
   before named no one, and stays text.

@@ -3,7 +3,7 @@ import { createBoardClient, type BoardClient } from '../src/client/client.ts'
 import { everyActor } from '../src/client/actors.ts'
 import { a2 } from '../src/server/a2.ts'
 import { memory } from '../src/store/memory.ts'
-import { board, BOARD_URL, caller, personToken, testAuth, testBoard } from './harness.ts'
+import { board, BOARD_URL, caller, personToken, testAuth, testBoard, workflowToken } from './harness.ts'
 import { oidcTokens } from '../src/access/index.ts'
 
 type Team = { fetch: (request: Request) => Promise<Response> }
@@ -109,6 +109,32 @@ describe('a handle written in a text', () => {
       ['@u_julian/claude/812/sub', `${JULIAN}+claude/812/sub`],
       ['@u_julian/claude/999', null],
     ])
+  })
+
+  it('leaves a handle as typed when a profile under another shares it with one the list has', async () => {
+    const team = testBoard()
+    await team.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { '*': ['read', 'post'] } })
+    // A workflow of acme/web as its profile claude, and a person acme as web/claude: both go by acme/web/claude.
+    const workflow = caller(team.fetch, await workflowToken(), { 'x-board-profile': 'claude' })
+    expect((await workflow('POST', '/messages', { channel: 'dev', text: 'from the workflow' })).status).toBe(201)
+    const julian = await as(team, 'u_julian')
+    const alone = await julian.post('dev', '@acme/web/claude can you look?')
+    expect(alone.text).toBe('@[github:repo:123456+claude] can you look?')
+    await (await as(team, 'acme', 'web/claude')).post('dev', 'from the person')
+    const shared = await julian.post('dev', '@acme/web/claude can you look?')
+    expect(shared.text).toBe('@acme/web/claude can you look?')
+    expect(shared.mentions).toMatchObject([{ written: '@acme/web/claude', actor: null }])
+    expect(shared.mentions![0]!.candidates.map((actor) => actor.id).sort()).toEqual(['github:repo:123456+claude', 'vercel:user:acme+web/claude'])
+  })
+
+  it('asks for no more than twenty of the handles one text has', async () => {
+    const backend = a2({ store: memory() })
+    const asked: (string | undefined)[] = []
+    const counting: typeof backend = { ...backend, actors: (asker, query, signal) => (asked.push(query.prefix), backend.actors(asker, query, signal)) }
+    const julian = await as(board({ backend: counting, url: BOARD_URL, authenticate: oidcTokens(testAuth) }), 'u_julian')
+    const posted = await julian.post('dev', Array.from({ length: 30 }, (_, n) => `@a/b/c${n}`).join(' '))
+    expect(posted.text).toContain('@a/b/c29')
+    expect(asked.filter((prefix) => prefix !== undefined)).toHaveLength(20)
   })
 
   it('reads the list a handle leads only as far as those who have it', async () => {

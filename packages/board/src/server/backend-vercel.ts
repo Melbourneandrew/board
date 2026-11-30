@@ -2078,6 +2078,11 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     if ('self' in caller && caller.can !== undefined) throw new HttpError(403, 'forbidden', `this handle is narrowed with a can, so it can't ${what}: that's its project's sync's job`)
   }
 
+  /** How long the API's list of actors is kept for the pages and prefixes cut from it. */
+  const ACTORS_KEPT_MS = 5000
+  /** The API's whole list of actors as the last call read it, and for whom. */
+  let actorsRead: { who: string; at: number; views: Promise<ApiActorView[]> } | null = null
+
   /** Who a caller acts as there: its profile, beside this deployment's credentials. */
   function whoOf(caller: Caller): Who {
     if ('identity' in caller) throw servesNone()
@@ -3204,6 +3209,20 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
     async actors(caller, { id: only, prefix, after, limit = ACTORS_LIMIT_DEFAULT }, signal) {
       const who = whoOf(caller)
+      // The API lists its actors whole, so a page after the first, and a list by a prefix, are cut from the list the
+      // call just before read, for a few seconds: a write that settles its handles reads the API's list once.
+      const whole = async () => {
+        const key = JSON.stringify(who)
+        const kept = actorsRead
+        if ((prefix !== undefined || after !== undefined) && kept?.who === key && Date.now() - kept.at < ACTORS_KEPT_MS) return kept.views
+        const read = { who: key, at: Date.now(), views: all<ApiActorView>(who, await onBoard(who, '/actors'), 'actors', {}, signal) }
+        actorsRead = read
+        // A read that failed is no one's to reuse.
+        read.views.catch(() => {
+          if (actorsRead === read) actorsRead = null
+        })
+        return read.views
+      }
       // A few by ID, asked for with everyone else named in this turn, or kept from a read that named them: never the
       // whole list, a request a page of it, for them. An API that doesn't answer by ID gives its list, kept to them.
       const wanted = only ? [...new Set(only)] : null
@@ -3211,7 +3230,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const views =
         named && !named.includes(null)
           ? named.filter((view) => view !== undefined && view !== null)
-          : (await all<ApiActorView>(who, await onBoard(who, '/actors'), 'actors', {}, signal)).filter((view) => !wanted || wanted.includes(view.id))
+          : (await whole()).filter((view) => !wanted || wanted.includes(view.id))
       const names = projectNamesOf(views.map((view) => [view.id, view] as const))
       const listed = views.map((actor) => {
         const { profile } = actorParts(actor.id)

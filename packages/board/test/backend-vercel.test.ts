@@ -3722,6 +3722,17 @@ describe('naming the authors on a page', () => {
     expect(lists).toEqual([])
   })
 
+  it("reads the API's list of actors once for a write that settles its handles, however many it has", async () => {
+    const { julian, lists } = await reading()
+    const posted = await julian.post('dev', { text: '@ada see @acme/web/claude and @vercel/board/sync-slack' })
+    expect(posted.text).toBe('@[vercel:user:u_ada] see @acme/web/claude and @vercel/board/sync-slack')
+    expect(lists).toHaveLength(1)
+    // A page of the list, and the one after it, are one read too.
+    const first = await julian.actors({ limit: 1 })
+    await julian.actors({ limit: 1, after: first.next! })
+    expect(lists).toHaveLength(2)
+  })
+
   it('names the actors asked for by ID in one request, or from the whole list on an API that answers no actors by ID', async () => {
     for (const actorsById of [true, false]) {
       const { julian, asked, lists } = await reading({ actorsById })

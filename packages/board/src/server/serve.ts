@@ -525,6 +525,12 @@ export async function createServe(context: BoardContext): Promise<Serve> {
    * settling would take a text past what a message holds, it stays as typed, each handle's actor a
    * candidate: the writer is never refused for a length they didn't type.
    */
+  /**
+   * How many handles of one text are looked up among the profiles under another, each a read of its own: a text
+   * with more names the rest only where the list has them. It bounds what a write costs, whatever it says.
+   */
+  const DEEPER_HANDLES_MAX = 20
+
   function settler(caller: Caller, signal: AbortSignal) {
     let listed: Promise<MentionedActor[]> | null = null
     const under = new Map<string, Promise<MentionedActor[]>>()
@@ -561,12 +567,18 @@ export async function createServe(context: BoardContext): Promise<Serve> {
       if (!read) under.set(handle, (read = allowed(pages({ prefix: handle }, (page) => page.every(has))).then((found) => found.filter(has))))
       return read
     }
-    /** Who the handles of `text` could name: the list, and for each handle long enough to be a profile under another that isn't in it, whoever has it. */
+    /**
+     * Who the handles of `text` could name: the list, and for each handle long enough to be a profile under another,
+     * whoever has it, each actor once. One in the list is asked for too, since a profile under another can share its
+     * handle. No more than `DEEPER_HANDLES_MAX` of a text's are asked for: the rest name whoever the list has.
+     */
     const actors = async (text: string) => {
       const known = await listing()
-      const have = new Set(known.map((actor) => actor.handle.toLowerCase()))
-      const deeper = extractMentions(text).flatMap((token) => (token.kind === 'handle' && token.handle.split('/').length > 2 && !have.has(token.handle) ? [token.handle] : []))
-      return deeper.length === 0 ? known : [...known, ...(await Promise.all(deeper.map(having))).flat()]
+      const deeper = extractMentions(text).flatMap((token) => (token.kind === 'handle' && token.handle.split('/').length > 2 ? [token.handle] : [])).slice(0, DEEPER_HANDLES_MAX)
+      if (deeper.length === 0) return known
+      const found = new Map(known.map((actor) => [actor.id, actor]))
+      for (const actor of (await Promise.all(deeper.map(having))).flat()) if (!found.has(actor.id)) found.set(actor.id, actor)
+      return [...found.values()]
     }
     return async (text: string, thread: () => Promise<string | undefined>): Promise<{ text: string; mentions: Mentioned[] }> => {
       if (backend.settlesMentions || caller.origin.via?.kind === 'schedule' || !extractMentions(text).some((token) => token.kind === 'handle')) return { text, mentions: [] }
