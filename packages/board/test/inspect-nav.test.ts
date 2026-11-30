@@ -58,3 +58,12 @@ describe("the inspector's page, pointing at a message", () => {
     expect(heard).toHaveBeenCalledTimes(2)
   })
 })
+
+describe("the inspector's page, at a path", () => {
+  it('opens on your inbox, with the activity view at a path of its own', () => {
+    expect(nav.route('/')).toEqual({ view: 'inbox' })
+    expect(nav.route('/activity')).toEqual({ view: 'activity' })
+    // A channel named like a view is still a channel.
+    expect(nav.route('/c/activity')).toEqual({ view: 'channel', channel: 'activity' })
+  })
+})

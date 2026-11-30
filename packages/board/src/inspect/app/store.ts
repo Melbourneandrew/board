@@ -1,4 +1,4 @@
-import type { ActorView, BlockView, BoardEventView, ChannelView, Discovery, GrantView, Me, MessageView, RegistrationView, ScheduleView, SchemaView, TaskView, ThreadsPage } from '../../api/routes.ts'
+import type { ActorView, BlockView, BoardEventView, ChannelView, Discovery, FollowView, GrantView, InboxEventView, InboxItemView, InboxPage, Me, MessageView, RegistrationView, ScheduleView, SchemaView, TaskView, ThreadsPage } from '../../api/routes.ts'
 // `@vercel/board/schemas`, in an app of yours.
 import { findBlocks } from '../../contract/blocks.ts'
 import { canonicalEmoji } from '../../contract/emoji.ts'
@@ -51,6 +51,23 @@ export const listingOf = (state: State, channel: string): Listing | null | undef
 
 const rowOf = (listing: Listing, root: string): Row | undefined => (Object.hasOwn(listing.rows, root) ? listing.rows[root] : undefined)
 
+/** The lists of an inbox: everything in it, what's unread, what's read, and what's snoozed. */
+export type InboxList = 'all' | 'unread' | 'read' | 'snoozed'
+
+/** An inbox as the page knows it: one reader's items as its feed and its reads left them (`Heard`), what they follow, and how far each list is read. */
+export type Inbox = Heard & {
+  /** Whose it is: the actor the page reads as. */
+  reader: string | null
+  /** Where each list ends: the `older` of its last page, null at its end, unset until its first page is in. */
+  older: Partial<Record<InboxList, string | null>>
+  /** What the board answered instead of the inbox, when it refused. */
+  refused: string | null
+  /** What its reader follows, by `followKey`: null until it's read. */
+  follows: Record<string, FollowView> | null
+}
+
+export const emptyInbox: Inbox = { reader: null, items: {}, events: 0, heard: {}, cursor: null, older: {}, refused: null, follows: null }
+
 export type State = {
   me: Me | null
   discovery: Discovery | null
@@ -82,6 +99,8 @@ export type State = {
   everySchedule: boolean
   /** The watchers boards elsewhere registered here. */
   watchers: Listed<RegistrationView>
+  /** The inbox of whoever the page reads as. */
+  inbox: Inbox
 }
 
 export const initialState: State = {
@@ -104,6 +123,7 @@ export const initialState: State = {
   schedules: { is: 'unasked' },
   everySchedule: false,
   watchers: { is: 'unasked' },
+  inbox: emptyInbox,
 }
 
 /**
@@ -297,6 +317,7 @@ export function applyEvent(state: State, event: BoardEventView): State {
     // One to send later isn't on its way as a message: nothing that lands now stands for it.
     const post = landed(next.pending.filter((pending) => pending.later === undefined), event.message, next.me?.actor ?? '')
     if (post) next = { ...next, pending: next.pending.filter((p) => p !== post) }
+    next = postFollows(next, event.message)
     const { channel, re } = event.message
     const known = next.channels[channel]
     // A board that counts nothing in its channels (Vercel's API) gets no counts made up here,
@@ -822,4 +843,114 @@ export function canFromLines(text: string): { can: Record<string, 'all' | 'none'
 export function threadSchedules(state: State, root: string): ScheduleView[] {
   if (state.schedules.is !== 'here') return []
   return state.schedules.items.filter((schedule) => schedule.re === root && schedule.state === 'pending').sort((a, b) => (a.next ?? '').localeCompare(b.next ?? ''))
+}
+
+// --- your inbox: what reached you, and what you follow --------------------------------------
+
+// #region guide inspector/inbox-state.ts
+/** What a page keeps of an inbox: its items by key, where its feed is, and how many of the feed's events it has folded, in all and when each item was last in one. */
+export type Heard = { items: Record<string, InboxItemView>; cursor: string | null; events: number; heard: Record<string, number> }
+
+/** What an item is known by: whose inbox it's in, its thread, and the one message it is when it was added by itself. */
+export const itemKey = (item: Pick<InboxItemView, 'reader' | 'thread' | 'message'>) => `${item.reader} ${item.thread} ${item.message ?? ''}`
+
+/**
+ * Folds in one event of the inbox's feed: an item as it is now, or one its reader removed. The
+ * feed comes in order, so each event replaces what's known of its item, and is counted.
+ */
+export function heardOf<Kept extends Heard>(inbox: Kept, event: InboxEventView): Kept {
+  const key = itemKey(event.type === 'inbox.item' ? event.item : event)
+  const items = { ...inbox.items }
+  if (event.type === 'inbox.item') items[key] = event.item
+  else delete items[key]
+  const events = inbox.events + 1
+  return { ...inbox, items, events, heard: { ...inbox.heard, [key]: events }, cursor: event.cursor }
+}
+
+/**
+ * Takes in items a read or a write answered. An item carries no version, so nothing in it says
+ * whether it's newer than what the feed brought: the page says when it asked, as how many events
+ * it had folded by then (`asOf`), and an item the feed has spoken of since stays as the feed left it.
+ */
+export function answered<Kept extends Heard>(inbox: Kept, views: InboxItemView[], asOf: number): Kept {
+  const items = { ...inbox.items }
+  for (const view of views) if ((inbox.heard[itemKey(view)] ?? 0) <= asOf) items[itemKey(view)] = view
+  return { ...inbox, items }
+}
+// #endregion
+
+/** An item gone by its reader's own write, asked at `asOf`: unless the feed has brought it back since. */
+export function removed(inbox: Inbox, item: Pick<InboxItemView, 'reader' | 'thread' | 'message'>, asOf: number): Inbox {
+  const key = itemKey(item)
+  if ((inbox.heard[key] ?? 0) > asOf || !inbox.items[key]) return inbox
+  const items = { ...inbox.items }
+  delete items[key]
+  return { ...inbox, items }
+}
+
+/** The messages an item shows: its thread's first, and its newest, or the message it is. */
+const shownBy = (items: InboxItemView[]) => items.flatMap((item) => (item.last.id === item.first.id ? [item.first] : [item.first, item.last]))
+
+/** Folds one event of the inbox's feed into the page: the item, and the messages it shows. */
+export function applyInboxEvent(state: State, event: InboxEventView): State {
+  const next = event.type === 'inbox.item' ? merge(state, shownBy([event.item])) : state
+  return { ...next, inbox: heardOf(next.inbox, event) }
+}
+
+/** Takes in what a read or a write of the inbox answered, asked at `asOf`: its items, and the messages they show. */
+export function takeInbox(state: State, items: InboxItemView[], asOf: number): State {
+  const next = merge(state, shownBy(items))
+  return { ...next, inbox: answered(next.inbox, items, asOf) }
+}
+
+/** Takes in a page of one of the inbox's lists, asked at `asOf`, and where the list goes on from. A list's first page says where the inbox is. */
+export function takeInboxPage(state: State, list: InboxList, page: InboxPage, asOf: number): State {
+  const next = takeInbox(state, page.items, asOf)
+  return { ...next, inbox: { ...next.inbox, older: { ...next.inbox.older, [list]: page.older }, cursor: next.inbox.cursor ?? page.cursor } }
+}
+
+/** Whether an item is snoozed at `now`: hidden until its time comes, which the page's clock says, on any board. */
+export const snoozedAt = (item: InboxItemView, now: number) => item.snoozed !== null && Date.parse(item.snoozed) > now
+
+/** One of the inbox's lists as the board orders it: the item something last arrived in first. */
+export function inboxRows(state: State, list: InboxList, now: number): InboxItemView[] {
+  const { reader, items } = state.inbox
+  return Object.values(items)
+    .filter((item) => item.reader === reader && snoozedAt(item, now) === (list === 'snoozed'))
+    .filter((item) => (list === 'unread' ? item.unread > 0 : list === 'read' ? item.unread === 0 : true))
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.thread < b.thread ? 1 : -1))
+}
+
+/** How many of the reader's items are unread now, and in which channels: where the sidebar puts a dot. */
+export function unreadIn(state: State, now: number): { total: number; channels: Set<string> } {
+  const rows = inboxRows(state, 'unread', now)
+  return { total: rows.length, channels: new Set(rows.map((item) => item.first.channel)) }
+}
+
+/** The reader's item for a thread, as a thread: not a message of it added by itself. */
+export const threadItem = (state: State, thread: string): InboxItemView | undefined =>
+  state.inbox.reader === null ? undefined : state.inbox.items[itemKey({ reader: state.inbox.reader, thread, message: null })]
+
+/** What a follow is known by: a channel's name behind `#` (`#www/` for a subtree), or a thread's root. */
+export const followKey = (follow: { channel: string } | { thread: string } | FollowView) => ('channel' in follow && follow.channel !== undefined ? `#${follow.channel}` : (follow as { thread: string }).thread)
+
+/** Takes in follows the board listed, or one a write answered. */
+export function following(state: State, follows: FollowView[]): State {
+  return { ...state, inbox: { ...state.inbox, follows: { ...state.inbox.follows, ...Object.fromEntries(follows.map((follow) => [followKey(follow), follow])) } } }
+}
+
+/** A follow its reader left. */
+export function unfollowed(state: State, key: string): State {
+  if (!state.inbox.follows?.[key]) return state
+  const follows = { ...state.inbox.follows }
+  delete follows[key]
+  return { ...state, inbox: { ...state.inbox, follows } }
+}
+
+/** Posting in a thread follows it: a post by the inbox's reader, as the feed brings it, says so without asking the board. */
+function postFollows(state: State, message: MessageView): State {
+  const { reader, follows } = state.inbox
+  const thread = message.re ?? message.id
+  if (follows === null || message.by.actor !== reader || follows[thread]) return state
+  return following(state, [{ thread, by: 'posted', at: message.createdAt }])
 }

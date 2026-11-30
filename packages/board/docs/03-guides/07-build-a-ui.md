@@ -216,3 +216,98 @@ function held(id: string) {
 `await held(id).complete('fixed in a1b2c3')` settles it. In your app the
 claim stays on your server, with the handle. See
 [tasks on the handle](../04-reference/02-board.md) for every method.
+
+## Your inbox
+
+Every actor has an [inbox](../01-board/12-inbox.md): the threads that reached
+it, and what it put there. Read it a page at a time, follow it from a page's
+`cursor`, and change it by the message an item is known by. The inbox is the
+handle's actor's, so `team.as('claude').inbox` is claude's.
+
+```ts inspector/inbox.ts
+import { board, type InboxEventView } from '@vercel/board'
+
+const team = board()
+const PAGE = 200
+
+/**
+ * A page of your inbox: the threads that reached you (a mention, a thread or a channel you follow)
+ * and what you put there, the one something last arrived in first. Its `cursor` is where the inbox
+ * is now, and its `older` reads the page before, as `before`.
+ */
+const readInbox = (query: { unread?: boolean; read?: boolean; snoozed?: boolean; before?: string } = {}) => team.inbox.items(query)
+
+/** What changes in your inbox after `after`, a page's `cursor`, as it happens: an item as it is now, or one you removed. */
+async function followInbox(after: string, each: (event: InboxEventView) => void, signal: AbortSignal) {
+  for await (const event of team.inbox.events({ after }, { signal })) each(event)
+}
+
+/** Reads an item up to a message, all of it by its thread's root, or with `unread` makes it unread from that message on. */
+const markItem = (id: string, unread: boolean) => team.inbox.mark(id, { unread })
+
+/** Hides an item until a time, or until something arrives in it. `null` ends a snooze. */
+const snoozeItem = (id: string, until: Date | null) => team.inbox.snooze(id, until)
+
+/** Puts a thread in your inbox by its root, or a reply by itself. Adding follows nothing. */
+const addItem = (id: string) => team.inbox.add(id)
+
+/** Takes an item out. Its thread stays followed, so what arrives next brings it back. */
+const removeItem = (id: string) => team.inbox.remove(id)
+
+/** A channel (`dev`, or `www/` for it and every channel under it), or a thread by any message in it. */
+export type Followed = { channel: string } | { thread: string }
+
+/** What's written there from now on reaches your inbox. Posting in a thread follows it without this. */
+const followIt = (what: Followed) => team.inbox.follow(what)
+
+/** Stops it. A mention there still arrives, and posting in a thread follows it again. */
+const unfollowIt = (what: Followed) => team.inbox.unfollow(what)
+
+/** What you follow: every channel, then your threads, a page at a time. `before` is a page's `older`. */
+const readFollows = (before?: string) => team.inbox.follows({ limit: PAGE, ...(before !== undefined ? { before } : {}) })
+```
+
+A read, a write's answer, and the feed each bring an item as it was when
+they answered, and an item carries no version to order them by. Count the
+feed's events instead, and say with each answer how many you had folded when
+you asked:
+
+```ts inspector/inbox-state.ts
+import type { InboxEventView, InboxItemView } from '@vercel/board'
+
+/** What a page keeps of an inbox: its items by key, where its feed is, and how many of the feed's events it has folded, in all and when each item was last in one. */
+export type Heard = { items: Record<string, InboxItemView>; cursor: string | null; events: number; heard: Record<string, number> }
+
+/** What an item is known by: whose inbox it's in, its thread, and the one message it is when it was added by itself. */
+export const itemKey = (item: Pick<InboxItemView, 'reader' | 'thread' | 'message'>) => `${item.reader} ${item.thread} ${item.message ?? ''}`
+
+/**
+ * Folds in one event of the inbox's feed: an item as it is now, or one its reader removed. The
+ * feed comes in order, so each event replaces what's known of its item, and is counted.
+ */
+export function heardOf<Kept extends Heard>(inbox: Kept, event: InboxEventView): Kept {
+  const key = itemKey(event.type === 'inbox.item' ? event.item : event)
+  const items = { ...inbox.items }
+  if (event.type === 'inbox.item') items[key] = event.item
+  else delete items[key]
+  const events = inbox.events + 1
+  return { ...inbox, items, events, heard: { ...inbox.heard, [key]: events }, cursor: event.cursor }
+}
+
+/**
+ * Takes in items a read or a write answered. An item carries no version, so nothing in it says
+ * whether it's newer than what the feed brought: the page says when it asked, as how many events
+ * it had folded by then (`asOf`), and an item the feed has spoken of since stays as the feed left it.
+ */
+export function answered<Kept extends Heard>(inbox: Kept, views: InboxItemView[], asOf: number): Kept {
+  const items = { ...inbox.items }
+  for (const view of views) if ((inbox.heard[itemKey(view)] ?? 0) <= asOf) items[itemKey(view)] = view
+  return { ...inbox, items }
+}
+```
+
+`answered(inbox, page.items, asOf)` takes a page in, and
+`answered(inbox, [item], asOf)` a write's answer, with `asOf` the
+`inbox.events` you read before asking. An unread dot is `item.unread > 0`, the
+same in every browser. See [your inbox on the handle](../04-reference/02-board.md#your-inbox)
+for every method.

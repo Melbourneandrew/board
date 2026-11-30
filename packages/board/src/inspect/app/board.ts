@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { BoardEventView, Explanation, GrantInput, GrantWriteOptions, SourceEvent, Me, MessageView, SchemaInput, SyncedView, TaskView } from '../../api/routes.ts'
+import type { BoardEventView, Explanation, FollowView, GrantInput, GrantWriteOptions, InboxEventView, InboxItemView, Me, MessageView, SchemaInput, SourceEvent, SyncedView, TaskView } from '../../api/routes.ts'
 // `@vercel/board/access`, in an app of yours.
 import { compileAccess } from '../../server/access.ts'
 import { board, BoardError, type Attachment, type EventsState, type ExplainPrincipal, type PostOptions, type ScheduleTiming } from '../../server/index.default.ts'
@@ -98,6 +98,8 @@ export async function setProfile(next: Profile | null | undefined): Promise<bool
     team = handle
     profile = next
     set((s) => ({ ...s, me }))
+    // The inbox shown is that actor's.
+    void openInbox()
   } catch (error) {
     toast(`couldn't switch: ${said(error)}`)
     return false
@@ -184,6 +186,7 @@ export async function boot() {
   ])
   set((s) => ({ ...s, me, discovery, channels: Object.fromEntries(channels.map((c) => [c.path, c])) }))
   person = named ? null : (unprofiled ?? me)
+  void openInbox()
   const latest = await recent
   // Folded as live events are, oldest first, so an edit or a delete among them leaves its message as it is now.
   if ('page' in latest) {
@@ -322,6 +325,193 @@ export const loadFiltered = (channel: string | undefined, filter: store.Filter) 
     set((s) => store.merge(s, page.threads.flatMap((thread) => (thread.last ? [thread.message, thread.last] : [thread.message]))))
     await Promise.all(page.threads.filter((thread) => thread.replies > 1).slice(0, FILTERED_WHOLE).map((thread) => loadThread(thread.message.id)))
   })
+}
+
+// --- your inbox: what reached you, and what you follow ----------------------------------------
+
+// #region guide inspector/inbox.ts
+/**
+ * A page of your inbox: the threads that reached you (a mention, a thread or a channel you follow)
+ * and what you put there, the one something last arrived in first. Its `cursor` is where the inbox
+ * is now, and its `older` reads the page before, as `before`.
+ */
+const readInbox = (query: { unread?: boolean; read?: boolean; snoozed?: boolean; before?: string } = {}) => team.inbox.items(query)
+
+/** What changes in your inbox after `after`, a page's `cursor`, as it happens: an item as it is now, or one you removed. */
+async function followInbox(after: string, each: (event: InboxEventView) => void, signal: AbortSignal) {
+  for await (const event of team.inbox.events({ after }, { signal })) each(event)
+}
+
+/** Reads an item up to a message, all of it by its thread's root, or with `unread` makes it unread from that message on. */
+const markItem = (id: string, unread: boolean) => team.inbox.mark(id, { unread })
+
+/** Hides an item until a time, or until something arrives in it. `null` ends a snooze. */
+const snoozeItem = (id: string, until: Date | null) => team.inbox.snooze(id, until)
+
+/** Puts a thread in your inbox by its root, or a reply by itself. Adding follows nothing. */
+const addItem = (id: string) => team.inbox.add(id)
+
+/** Takes an item out. Its thread stays followed, so what arrives next brings it back. */
+const removeItem = (id: string) => team.inbox.remove(id)
+
+/** A channel (`dev`, or `www/` for it and every channel under it), or a thread by any message in it. */
+export type Followed = { channel: string } | { thread: string }
+
+/** What's written there from now on reaches your inbox. Posting in a thread follows it without this. */
+const followIt = (what: Followed) => team.inbox.follow(what)
+
+/** Stops it. A mention there still arrives, and posting in a thread follows it again. */
+const unfollowIt = (what: Followed) => team.inbox.unfollow(what)
+
+/** What you follow: every channel, then your threads, a page at a time. `before` is a page's `older`. */
+const readFollows = (before?: string) => team.inbox.follows({ limit: PAGE, ...(before !== undefined ? { before } : {}) })
+// #endregion
+
+/** What each of the inbox's lists asks the board for. */
+const LISTS: Record<store.InboxList, { unread?: boolean; read?: boolean; snoozed?: boolean }> = { all: {}, unread: { unread: true }, read: { read: true }, snoozed: { snoozed: true } }
+
+/** The inbox being followed: stopped when the page reads as someone else, and what it asked is no longer wanted. */
+let reading: AbortController | null = null
+
+const noop = () => {}
+
+/** The lists read of the inbox being followed, each once: `all` is the read that opens it. */
+let lists = new Map<store.InboxList, Promise<void>>()
+
+/**
+ * Reads the inbox of whoever the page reads as, and follows it from that read's cursor: again from
+ * scratch when the page reads as someone else. A board that keeps no inboxes says so, and its words
+ * show where the inbox would be.
+ */
+export async function openInbox() {
+  reading?.abort()
+  const run = (reading = new AbortController())
+  const reader = state.me?.actor ?? null
+  set((s) => ({ ...s, inbox: { ...store.emptyInbox, reader } }))
+  const first = readInbox()
+  lists = new Map([['all', first.then(noop, noop)]])
+  let cursor: string
+  try {
+    const page = await first
+    if (run !== reading) return
+    set((s) => store.takeInboxPage(s, 'all', page, 0))
+    cursor = page.cursor
+  } catch (error) {
+    if (run === reading) set((s) => ({ ...s, inbox: { ...s.inbox, refused: refusal(error) } }))
+    return
+  }
+  followInbox(cursor, (event) => set((s) => store.applyInboxEvent(s, event)), run.signal).catch((error) => {
+    if (run === reading) toast(`inbox updates stopped: ${said(error)}`)
+  })
+  // What's unread past the first page, for the sidebar's dots; and what's followed, for each channel's and thread's toggle.
+  void loadInboxList('unread')
+  void loadFollows(run)
+}
+
+/** One of the inbox's lists, its first page, once for the inbox the page shows: nothing, where the board refused the inbox itself. */
+export async function loadInboxList(list: store.InboxList): Promise<void> {
+  const run = reading
+  await lists.get('all')
+  if (run === null || run !== reading || state.inbox.refused !== null) return
+  let read = lists.get(list)
+  if (!read) {
+    const asOf = state.inbox.events
+    read = readInbox(LISTS[list]).then(
+      (page) => {
+        if (run === reading) set((s) => store.takeInboxPage(s, list, page, asOf))
+      },
+      (error) => {
+        if (run !== reading) return
+        // A failure can be retried.
+        lists.delete(list)
+        toast(said(error))
+      },
+    )
+    lists.set(list, read)
+  }
+  return read
+}
+
+/** The page before a list's last one. */
+export async function olderInbox(list: store.InboxList) {
+  const run = reading
+  const { events: asOf, older } = state.inbox
+  const before = older[list]
+  if (!before) return
+  try {
+    const page = await readInbox({ ...LISTS[list], before })
+    if (run === reading) set((s) => store.takeInboxPage(s, list, page, asOf))
+  } catch (error) {
+    toast(said(error))
+  }
+}
+
+/** How many follows the page reads at most: enough to say of any channel or thread whether it's followed. */
+const FOLLOWS = 2000
+
+async function loadFollows(run: AbortController) {
+  try {
+    const all: FollowView[] = []
+    let before: string | undefined
+    do {
+      const page = await readFollows(before)
+      all.push(...page.follows)
+      before = page.older ?? undefined
+    } while (before !== undefined && all.length < FOLLOWS && run === reading)
+    // What a post of theirs followed while this read was on its way stays.
+    if (run === reading) set((s) => store.following({ ...s, inbox: { ...s.inbox, follows: s.inbox.follows ?? {} } }, all))
+  } catch {
+    // The inbox's own read said what the board refuses.
+  }
+}
+
+/** A write to the inbox: the item it answers goes in the store, unless the inbox's feed has said newer of it since, and a refusal is said. */
+async function inboxWrite(write: () => Promise<InboxItemView>): Promise<boolean> {
+  const run = reading
+  const asOf = state.inbox.events
+  try {
+    const item = await write()
+    if (run === reading) set((s) => store.takeInbox(s, [item], asOf))
+    return true
+  } catch (error) {
+    toast(refusal(error))
+    return false
+  }
+}
+
+export const markRead = (id: string) => inboxWrite(() => markItem(id, false))
+export const markUnread = (id: string) => inboxWrite(() => markItem(id, true))
+export const snooze = (id: string, until: Date | null) => inboxWrite(() => snoozeItem(id, until))
+export async function addToInbox(id: string) {
+  if (await inboxWrite(() => addItem(id))) toast('added to your inbox')
+}
+
+/** Takes an item out, by the message it is or by its thread. */
+export async function removeFromInbox(item: InboxItemView) {
+  const run = reading
+  const asOf = state.inbox.events
+  try {
+    await removeItem(item.message ?? item.thread)
+    if (run === reading) set((s) => ({ ...s, inbox: store.removed(s.inbox, item, asOf) }))
+  } catch (error) {
+    toast(refusal(error))
+  }
+}
+
+/** Follows a channel or a thread, or stops: a thread by its root. */
+export async function setFollowing(what: Followed, on: boolean) {
+  const run = reading
+  try {
+    if (on) {
+      const follow = await followIt(what)
+      if (run === reading) set((s) => store.following(s, [follow]))
+    } else {
+      await unfollowIt(what)
+      if (run === reading) set((s) => store.unfollowed(s, store.followKey(what)))
+    }
+  } catch (error) {
+    toast(refusal(error))
+  }
 }
 
 // --- writing -----------------------------------------------------------------------

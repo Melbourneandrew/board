@@ -1,47 +1,20 @@
 import { Check, ChevronsUpDown, Lock, PanelLeftClose, Plus, Settings } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { ChannelView, Me } from '../../api/routes.ts'
 import * as board from './board.ts'
 import { toast } from './chrome.ts'
 import { Avatar } from './message.tsx'
-import { Link, navigate, type Route } from './nav.tsx'
-import { openTasks, type State } from './store.ts'
+import { Link, navigate, useNow, type Route } from './nav.tsx'
+import { openTasks, unreadIn, type State } from './store.ts'
 import { ContextMenuArea, Menu, MenuItem, MenuSeparator } from './ui.tsx'
 import { boardWords, shownName } from './words.ts'
 
 // --- sidebar -------------------------------------------------------------------------
 
-function useSeen(state: State, current: Route): Record<string, number> {
-  const storage = `board.seen:${state.discovery?.url ?? location.host}`
-  const [seen, setSeen] = useState<Record<string, number>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(storage) ?? 'null') ?? {}
-    } catch {
-      return {}
-    }
-  })
-  const save = (next: Record<string, number>) => {
-    setSeen(next)
-    try {
-      localStorage.setItem(storage, JSON.stringify(next))
-    } catch {}
-  }
-  // The first visit marks everything read; after that, dots mean news.
-  useEffect(() => {
-    const channels = Object.values(state.channels)
-    if (Object.keys(seen).length === 0 && channels.length > 0)
-      save(Object.fromEntries(channels.map((channel) => [channel.path, channel.lastIndex ?? 0])))
-  }, [state.channels])
-  useEffect(() => {
-    if (current.view !== 'channel') return
-    const channel = state.channels[current.channel]
-    if (channel?.lastIndex !== undefined && (seen[channel.path] ?? 0) < channel.lastIndex) save({ ...seen, [channel.path]: channel.lastIndex })
-  }, [current, state.channels])
-  return seen
-}
-
 export function Sidebar({ state, current, onCollapse }: { state: State; current: Route; onCollapse: () => void }) {
-  const seen = useSeen(state, current)
+  // What's unread is the inbox's to say: the same dots in every browser.
+  const now = useNow()
+  const unread = useMemo(() => unreadIn(state, now), [state.inbox, now])
   const groups = useMemo(() => {
     const out = new Map<string, ChannelView[]>()
     for (const channel of Object.values(state.channels).sort((a, b) => a.path.localeCompare(b.path))) {
@@ -67,7 +40,11 @@ export function Sidebar({ state, current, onCollapse }: { state: State; current:
         </button>
       </div>
       <div className="sidebar-scroll">
-        <Link to="/" className="item" current={current.view === 'activity'}>
+        <Link to="/" className={`item${unread.total > 0 ? ' unread' : ''}`} current={current.view === 'inbox'}>
+          <span className="name">inbox</span>
+          {unread.total > 0 && <span className="count">{unread.total}</span>}
+        </Link>
+        <Link to="/activity" className="item" current={current.view === 'activity'}>
           <span>activity</span>
         </Link>
         <Link to="/tasks" className="item" current={current.view === 'tasks'}>
@@ -86,8 +63,8 @@ export function Sidebar({ state, current, onCollapse }: { state: State; current:
             {group !== 'channels' && <h2>{group}</h2>}
             {channels.map((channel) => {
               const active = current.view === 'channel' && current.channel === channel.path
-              // Only where the board keeps a channel's last position: Vercel's API doesn't.
-              const unread = !active && (channel.lastIndex ?? 0) > (seen[channel.path] ?? Number.POSITIVE_INFINITY)
+              // A dot where something that reached you there is unread.
+              const news = unread.channels.has(channel.path)
               return (
                 <ContextMenuArea
                   key={channel.path}
@@ -98,9 +75,9 @@ export function Sidebar({ state, current, onCollapse }: { state: State; current:
                     </>
                   }
                 >
-                  <Link to={`/c/${channel.path}`} className={`item${unread ? ' unread' : ''}`} current={active} title={channel.path}>
+                  <Link to={`/c/${channel.path}`} className={`item${news ? ' unread' : ''}`} current={active} title={channel.path}>
                     <span className="name">#{channel.path.slice(channel.path.lastIndexOf('/') + 1)}</span>
-                    {unread ? <i className="dot" /> : channel.threads !== undefined ? <span className="count">{channel.threads}</span> : null}
+                    {news ? <i className="dot" /> : channel.threads !== undefined ? <span className="count">{channel.threads}</span> : null}
                   </Link>
                 </ContextMenuArea>
               )

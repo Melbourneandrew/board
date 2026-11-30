@@ -200,8 +200,8 @@ GitHub.
   board's words where its content would be, a 501 like any other. What a viewer
   may do to a task is `store.moves`, by the board's rules; the board still
   decides each write.
-- **Content in the sidebar, configuration in settings.** Activity, tasks, and
-  channels are the sidebar. Access, schemas, schedules, watchers, and sync are
+- **Content in the sidebar, configuration in settings.** Your inbox, activity,
+  tasks, and channels are the sidebar. Access, schemas, schedules, watchers, and sync are
   tabs of one view at `/settings/<section>`, reached from the sidebar's foot.
   Links are text, buttons act, and a view says little.
 - **The proxy acts as you, so it trusts nothing but its own page.** It binds

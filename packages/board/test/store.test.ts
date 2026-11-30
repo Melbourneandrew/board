@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { BoardEventView, MessageView, ScheduleView, SchemaView, TaskView } from '../src/api/routes.ts'
+import type { BoardEventView, InboxEventView, InboxItemView, MessageView, ScheduleView, SchemaView, TaskView } from '../src/api/routes.ts'
 import { block } from '../src/contract/blocks.ts'
 import * as store from '../src/inspect/app/store.ts'
 import { continues } from '../src/inspect/app/store.ts'
@@ -599,5 +599,130 @@ describe('the inspector store', () => {
     ])
     // A tree written without its slash is the same tree.
     expect(store.placesUnder(channels, 'v0')).toEqual(store.placesUnder(channels, 'v0/'))
+  })
+})
+
+describe("the inspector's inbox", () => {
+  const CLAUDE = `${ME}+claude`
+  /** An item for a thread, as the board answers one: its thread's first and newest messages, and what's unread. */
+  const item = (thread: number, overrides: Partial<InboxItemView> = {}): InboxItemView => ({
+    thread: String(thread),
+    message: null,
+    reader: ME,
+    first: message(thread),
+    last: message(thread),
+    unread: 1,
+    reasons: ['mention'],
+    snoozed: null,
+    at: `2026-10-01T00:00:${String(thread).padStart(2, '0')}.000Z`,
+    ...overrides,
+  })
+  const changed = (cursor: number, view: InboxItemView): InboxEventView => ({ type: 'inbox.item', cursor: String(cursor), item: view })
+  const gone = (cursor: number, view: InboxItemView): InboxEventView => ({ type: 'inbox.removed', cursor: String(cursor), thread: view.thread, message: view.message, reader: view.reader })
+  const mine: store.State = { ...start, inbox: { ...store.emptyInbox, reader: ME } }
+  const NOW = Date.parse('2026-10-02T00:00:00.000Z')
+  const threads = (state: store.State, list: store.InboxList = 'all', now = NOW) => store.inboxRows(state, list, now).map((row) => row.message ?? row.thread)
+
+  it('folds its feed in order: an item as it is now, one that is gone, and where the feed is', () => {
+    let state = store.applyInboxEvent(mine, changed(1, item(1)))
+    state = store.applyInboxEvent(state, changed(2, item(2)))
+    state = store.applyInboxEvent(state, changed(3, item(1, { unread: 0 })))
+    expect(store.inboxRows(state, 'all', NOW).map((row) => [row.thread, row.unread])).toEqual([
+      ['2', 1],
+      ['1', 0],
+    ])
+    state = store.applyInboxEvent(state, gone(4, item(2)))
+    expect(threads(state)).toEqual(['1'])
+    expect(state.inbox.cursor).toBe('4')
+    // The messages an item shows are the page's messages, like any the board showed it.
+    expect(state.messages['1']?.text).toBe('message 1')
+  })
+
+  it("leaves an item as its feed left it when a read's or a write's answer is older news, since an item carries no version", () => {
+    // Marked read: the write was sent when the page had folded no events, and a message arrived before its answer did.
+    const asked = mine.inbox.events
+    let state = store.applyInboxEvent(mine, changed(1, item(1, { unread: 2 })))
+    state = store.takeInbox(state, [item(1, { unread: 0 })], asked)
+    expect(store.threadItem(state, '1')?.unread).toBe(2)
+    // An answer to a write sent since is news.
+    state = store.takeInbox(state, [item(1, { unread: 0 })], state.inbox.events)
+    expect(store.threadItem(state, '1')?.unread).toBe(0)
+    // And an item the feed took out isn't put back by a page read before it was.
+    const before = state.inbox.events
+    state = store.applyInboxEvent(state, gone(2, item(1)))
+    state = store.takeInboxPage(state, 'all', { items: [item(1)], cursor: '1', older: null }, before)
+    expect(threads(state)).toEqual([])
+    // Its reader's own removal goes at once, unless the feed has brought the item back since it was asked.
+    state = store.takeInbox(state, [item(3)], state.inbox.events)
+    const sent = state.inbox.events
+    expect(threads({ ...state, inbox: store.removed(state.inbox, item(3), sent) })).toEqual([])
+    state = store.applyInboxEvent(state, changed(3, item(3, { unread: 4 })))
+    expect(threads({ ...state, inbox: store.removed(state.inbox, item(3), sent) })).toEqual(['3'])
+  })
+
+  it('takes a page of a list: its items, where the list goes on, and where the inbox is, which the feed then moves', () => {
+    let state = store.takeInboxPage(mine, 'all', { items: [item(2), item(1)], cursor: '7', older: 'o1' }, 0)
+    expect([threads(state), state.inbox.older, state.inbox.cursor]).toEqual([['2', '1'], { all: 'o1' }, '7'])
+    // Another list's page leaves the first one's end, and the inbox's place.
+    state = store.takeInboxPage(state, 'snoozed', { items: [item(3, { snoozed: '2026-10-03T00:00:00.000Z' })], cursor: '9', older: null }, 0)
+    expect([state.inbox.older, state.inbox.cursor]).toEqual([{ all: 'o1', snoozed: null }, '7'])
+    expect(store.applyInboxEvent(state, changed(8, item(4))).inbox.cursor).toBe('8')
+  })
+
+  it('lists what is unread, read, or snoozed, the item something last arrived in first, and a snoozed one again once its time comes', () => {
+    let state = store.takeInbox(mine, [item(1), item(2, { unread: 0 }), item(3, { snoozed: '2026-10-03T00:00:00.000Z' }), item(4, { message: '5' })], 0)
+    expect(threads(state)).toEqual(['5', '2', '1'])
+    expect(threads(state, 'unread')).toEqual(['5', '1'])
+    expect(threads(state, 'read')).toEqual(['2'])
+    expect(threads(state, 'snoozed')).toEqual(['3'])
+    // No event says a snooze ran out: the page's clock does, on any board.
+    const later = Date.parse('2026-10-03T00:00:00.000Z')
+    expect(threads(state, 'snoozed', later)).toEqual([])
+    expect(threads(state, 'all', later)).toEqual(['5', '3', '2', '1'])
+    // A message added by itself isn't its thread's item.
+    expect(store.threadItem(state, '4')).toBeUndefined()
+    state = store.takeInbox(state, [item(4)], 0)
+    expect(store.threadItem(state, '4')?.message).toBeNull()
+  })
+
+  it("is one reader's: another's items, an agent's under a person say, are kept out of its lists and its dots", () => {
+    const state = store.takeInbox(mine, [item(1), item(2, { reader: CLAUDE })], 0)
+    expect(threads(state)).toEqual(['1'])
+    expect(store.threadItem(state, '2')).toBeUndefined()
+    expect(store.unreadIn(state, NOW).total).toBe(1)
+  })
+
+  it('says how much is unread and in which channels, snoozed ones aside', () => {
+    const state = store.takeInbox(
+      mine,
+      [
+        item(1, { first: message(1, { channel: 'dev' }) }),
+        item(2, { first: message(2, { channel: 'dev' }) }),
+        item(3, { first: message(3, { channel: 'ops' }), unread: 0 }),
+        item(4, { first: message(4, { channel: 'incidents' }), snoozed: '2026-10-03T00:00:00.000Z' }),
+      ],
+      0,
+    )
+    const unread = store.unreadIn(state, NOW)
+    expect([unread.total, [...unread.channels]]).toEqual([2, ['dev']])
+  })
+
+  it('knows what its reader follows: what the board listed, what a write answered, and a thread they post in', () => {
+    let state = store.following(mine, [
+      { channel: 'www/', by: 'asked', at: '2026-10-01T00:00:00.000Z' },
+      { thread: '7', by: 'asked', at: '2026-10-01T00:00:00.000Z' },
+    ])
+    expect(Object.keys(state.inbox.follows ?? {}).sort()).toEqual(['#www/', '7'])
+    // Posting in a thread follows it, and the feed brings the post: a reply follows its thread, by its root.
+    state = store.applyEvent(state, postedEvent(message(9, { re: '8' })))
+    expect(state.inbox.follows?.['8']).toMatchObject({ thread: '8', by: 'posted' })
+    // Someone else's post follows nothing for this reader, and one in a thread followed already changes nothing.
+    state = store.applyEvent(state, postedEvent(message(10, { by: { actor: 'vercel:user:u_ada', principal: 'vercel:user:u_ada', profile: null } })))
+    state = store.applyEvent(state, postedEvent(message(11, { re: '7' })))
+    expect(Object.keys(state.inbox.follows ?? {}).sort()).toEqual(['#www/', '7', '8'])
+    expect(state.inbox.follows?.['7']?.by).toBe('asked')
+    expect(Object.keys(store.unfollowed(state, '#www/').inbox.follows ?? {}).sort()).toEqual(['7', '8'])
+    // Before the board has listed them, a post is no news of what's followed: the list is still to come.
+    expect(store.applyEvent(mine, postedEvent(message(12))).inbox.follows).toBeNull()
   })
 })

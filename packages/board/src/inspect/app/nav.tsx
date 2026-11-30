@@ -195,6 +195,7 @@ export type Section = (typeof SECTIONS)[number]
 
 /** The view a path names. Settings is one view: its section, and what's open in it (a schema, a sync entry). */
 export type Route =
+  | { view: 'inbox' }
   | { view: 'activity' }
   | { view: 'tasks' }
   | { view: 'channel'; channel: string }
@@ -208,7 +209,8 @@ export function route(path: string): Route {
   } catch {
     return { view: 'missing' }
   }
-  if (decoded === '/') return { view: 'activity' }
+  if (decoded === '/') return { view: 'inbox' }
+  if (decoded === '/activity') return { view: 'activity' }
   if (decoded === '/tasks') return { view: 'tasks' }
   if (decoded.startsWith('/c/') && decoded.length > 3) return { view: 'channel', channel: decoded.slice(3) }
   const [, settings, section, ...rest] = decoded.split('/')

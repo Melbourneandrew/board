@@ -504,6 +504,22 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .task-now .need + .need { margin-left: 8px; }
 .task-where { color: var(--faint); font-size: 12px; white-space: nowrap; }
 .task-row .time { text-align: right; }
+.inbox-items { display: grid; }
+.inbox-item { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto auto 30px 24px; align-items: center; gap: 12px; padding: 5px 14px 5px 20px; outline: none; }
+.inbox-item:hover, .inbox-item[aria-current] { background: var(--shade); }
+.inbox-item:focus-visible { outline: 2px dashed var(--accent); outline-offset: -2px; }
+.inbox-item .dot { width: 6px; height: 6px; border-radius: 50%; }
+.inbox-item.unread .dot { background: var(--accent); }
+.inbox-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.inbox-title .who { color: var(--dim); }
+.inbox-item.unread .inbox-title { color: var(--bright); }
+.inbox-item.unread .inbox-title .who { color: var(--bright); font-weight: 600; }
+.inbox-title .latest { color: var(--faint); }
+.inbox-why, .inbox-where { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.inbox-item.unread .inbox-why { color: var(--muted); }
+.inbox-item .time { text-align: right; }
+.inbox-item .tool { visibility: hidden; }
+.inbox-item:hover .tool, .inbox-item:focus-within .tool, .inbox-item .tool[data-popup-open] { visibility: visible; }
 .task-places { display: grid; padding: 0 12px; }
 .task-place { display: flex; align-items: center; gap: 12px; padding: 5px 8px; color: var(--dim); }
 .task-place:hover { background: var(--shade); color: var(--bright); }
@@ -512,6 +528,8 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 @media (max-width: 700px) {
   .task-row { grid-template-columns: 88px minmax(0, 1fr) 30px; row-gap: 0; }
   .task-where { display: none; }
+  .inbox-item { grid-template-columns: 6px minmax(0, 1fr) 30px 24px; }
+  .inbox-why, .inbox-where { display: none; }
   .task-now { grid-column: 2 / -1; grid-row: 2; max-width: none; }
   .task-now:empty { display: none; }
 }

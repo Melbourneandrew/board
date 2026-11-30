@@ -328,6 +328,8 @@ export function MessageRow({ m, options, continued = false }: { m: MessageView; 
       <MenuSeparator />
       {options.openThread && <MenuItem onClick={() => options.openThread!(thread)}>{m.re === null ? 'reply in thread' : 'open thread'}</MenuItem>}
       <MenuItem onClick={() => setLabelsOpen(true)}>labels…</MenuItem>
+      {/* A thread by its first message, or a reply by itself. */}
+      <MenuItem onClick={() => void board.addToInbox(m.id)}>{m.re === null ? 'add thread to inbox' : 'add to inbox'}</MenuItem>
       {m.text && <MenuItem onClick={() => void copy(m.text, 'text')}>copy text</MenuItem>}
       <MenuItem onClick={() => void copy(String(m.id), `#${m.id}`)} hint={`#${m.id}`}>
         copy id
