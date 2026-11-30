@@ -89,6 +89,7 @@ const OWN_PROFILES = ['keeps a task assigned to a profile for that actor alone',
 /** The inbox checks, which a board's own code skips too: what a run posts is kept on the board, and reaches only a profile's inbox. */
 const INBOX = [
   "puts a thread in the inbox of whoever it mentions, as one item however many of its messages do, and not in its writer's",
+  'follows a thread for whoever a message in it mentions, from that message on, until they unfollow it',
   "adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote",
   'keeps an item until its reader removes it: reading leaves it, what arrives next brings a removed one back, and after unfollowing only a mention does',
   'adds a thread, or one message by itself, by hand: each is an item of its own, and adding follows nothing',
@@ -187,7 +188,7 @@ describe('the conformance kit', () => {
     expect((await client.grants()).map((grant) => grant.id)).toEqual(['g1', 'g2', 'g3'])
     expect([...new Set(report.checks.map((check) => check.group))]).toEqual(['core', 'paging', 'search', 'schedules', 'tasks', 'inbox', 'grants', 'schemas', 'attachments', 'watchers', 'sync'])
     expect(report.checks.filter((check) => check.group === 'tasks').map((check) => check.status)).toEqual(Array.from({ length: 24 }, () => 'passed'))
-    expect(report.checks.filter((check) => check.group === 'inbox').map((check) => check.status)).toEqual(Array.from({ length: 9 }, () => 'passed'))
+    expect(report.checks.filter((check) => check.group === 'inbox').map((check) => check.status)).toEqual(Array.from({ length: 10 }, () => 'passed'))
     // Its reader's inbox is as it found it: nothing in it, and nothing followed.
     const reader = client.as('conformance')
     expect((await reader.inbox.items({ snoozed: true })).items).toEqual([])

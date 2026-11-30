@@ -4247,7 +4247,7 @@ A message reaches an inbox when it's posted, for each of these that holds:
 | Reason | When |
 | --- | --- |
 | `mention` | its text mentions the reader, as `@[actor-id]` (see [Handles and mentions](#handles-and-mentions)) |
-| `thread` | the reader follows its thread: they posted in it, or asked to |
+| `thread` | the reader follows its thread: they posted in it, were mentioned in it, or asked to |
 | `channel` | the reader follows its channel, or a subtree it's in |
 | `added` | the reader added the thread, or the message, by hand |
 
@@ -4255,6 +4255,12 @@ A message reaches an inbox when it's posted, for each of these that holds:
   It reads their item for the thread up to itself, when they have one.
 - **Posting in a thread follows it.** No call is needed, and unfollowing is the
   way out. Posting in it again follows it again.
+- **So does being mentioned in it.** A mention that reaches its reader follows
+  its thread for them from that message on: what's written next is the answer
+  to them. Unfollowing is the way out, and a later mention follows it again.
+  One that never reaches them (a `noSync` message naming a principal, a
+  channel they can't read) follows nothing. What a mention followed counts
+  toward no limit on follows.
 - **A mention always arrives,** in a thread its reader left, and in a channel
   they don't follow.
 - **A followed channel adds everything written there** from the follow on: new
@@ -4286,7 +4292,7 @@ A message reaches an inbox when it's posted, for each of these that holds:
 ```text
 remove #812, then someone replies in it     → #812 is back, unread: removing isn't unfollowing
 unfollow #812, then someone replies in it   → nothing
-…then someone mentions you in it            → #812 is back: a mention always arrives
+…then someone mentions you in it            → #812 is back: a mention always arrives, and follows it again
 reply in #812                               → you follow it again, and it's read up to your reply
 add #950, then someone replies in it        → nothing new: adding isn't following
 snooze #790, then someone replies in it     → #790 is back: anything new ends a snooze
@@ -4323,7 +4329,7 @@ mark #812                                   → still listed, as read
 | POST | `/me/inbox/snooze` | `{ id, until }`: an ISO time later than now, or null to end one. Answers `{ item }` |
 | POST | `/me/inbox/follow` | `{ channel }` (a channel, or `www/` for it and its subtree) or `{ thread }` (any message in it). Answers `{ follow }`, as it is when it was followed already |
 | POST | `/me/inbox/unfollow` | The same body. Answers `{ unfollowed }`, false when the caller didn't follow it |
-| GET | `/me/inbox/follows` | `{ follows, older }`: every channel, then the caller's threads, the one last active first, a page at a time (`limit`, `before`). A page counts the threads posted in, and the ones only asked for come with the page they're active in. Each is `{ channel }` or `{ thread }`, with `by` (`asked` or `posted`) and `at` |
+| GET | `/me/inbox/follows` | `{ follows, older }`: every channel, then the caller's threads, the one last active first, a page at a time (`limit`, `before`). A page counts the threads posted in, and the ones only asked for or mentioned in come with the page they're active in. Each is `{ channel }` or `{ thread }`, with `by` (`asked`, `posted`, or `mentioned`) and `at` |
 
 An inbox's events are `{ type: 'inbox.item', cursor, item }`, for an item
 that's new or changed, as it is now, and `{ type: 'inbox.removed', cursor,
@@ -4346,8 +4352,8 @@ under `/me`, and on the handle `inbox.items()` and what's beside it.
 
 - **`local()`** keeps inboxes in sessions of their own, in the `board-readers`
   contract, so reading never adds to the board log. Session `follows` holds
-  what readers asked to follow and what they left, for every reader, each with
-  the board index it holds from. Session `reader:<principal>` holds the
+  what readers asked to follow, the threads a mention followed for them, and
+  what they left, for every reader, each with the board index it holds from. Session `reader:<principal>` holds the
   inboxes of a principal and each of its profiles, in one order, which is what
   `under` reads and what an inbox's cursor counts. A consumer of the board's
   log, `board-arrivals`, takes each post in order on one lane, works out who
@@ -4388,6 +4394,8 @@ and writes to it as itself. Everything a run posts is kept on the board
   of its messages do, and not in its writer's.
 - What's written in a followed channel arrives, and in a thread its reader
   posted in, but nothing its reader wrote.
+- A mention follows its thread for whoever it names, from that message on,
+  until they unfollow it, and a later mention follows it again.
 - An item stays until it's removed: reading leaves it, what arrives next
   brings a removed one back, and after unfollowing only a mention does.
   Posting again follows again, and reads up to the post.

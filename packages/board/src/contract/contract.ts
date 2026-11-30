@@ -394,8 +394,8 @@ export const readersContract = contract({
     /** `reader` follows `channel` from board index `at` on. */
     'channel.followed': z.object({ reader: Reader, channel: Followed, at: At }),
     'channel.unfollowed': z.object({ reader: Reader, channel: Followed, at: At }),
-    /** `reader` asked to follow the thread rooted at `thread`, from board index `at` on. */
-    'thread.followed': z.object({ reader: Reader, thread: MessageId, at: At }),
+    /** `reader` follows the thread rooted at `thread`, from board index `at` on: they asked to, or with `by`, (server) the message at `at` mentioned them. */
+    'thread.followed': z.object({ reader: Reader, thread: MessageId, at: At, by: z.literal('mentioned').optional() }),
     /** `reader` left it at `at`: a post of theirs after that follows it again. */
     'thread.unfollowed': z.object({ reader: Reader, thread: MessageId, at: At }),
     /**

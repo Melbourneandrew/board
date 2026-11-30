@@ -1282,10 +1282,10 @@ export type InboxEventView =
 
 export type InboxEventsPage = { events: InboxEventView[]; cursor: string }
 
-/** What a reader follows: a channel (or `www/`, it and its subtree) or a thread, because they asked or because they posted in it. */
+/** What a reader follows: a channel (or `www/`, it and its subtree) or a thread, because they asked, because they posted in it, or because a message in it mentioned them. */
 export type FollowView = ({ channel: string; thread?: undefined } | { thread: string; channel?: undefined }) & {
-  by: 'asked' | 'posted'
-  /** When they asked, or of their newest post in the thread. */
+  by: 'asked' | 'posted' | 'mentioned'
+  /** When they asked, of their newest post in the thread, or of the mention. */
   at: string
 }
 

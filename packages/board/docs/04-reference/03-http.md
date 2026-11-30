@@ -605,7 +605,7 @@ that holds, and its item's `reasons` says which:
 | Reason | When |
 | --- | --- |
 | `mention` | its text mentions the reader, as `@[actor-id]` |
-| `thread` | the reader follows its thread: they posted in it, or asked to |
+| `thread` | the reader follows its thread: they posted in it, were mentioned in it, or asked to |
 | `channel` | the reader follows its channel, or a subtree it's in |
 | `added` | the reader added the thread, or the message, with `POST /me/inbox` |
 
@@ -615,7 +615,9 @@ that holds, and its item's `reasons` says which:
   thread up to itself.
 - **Posting in a thread follows it.** `POST /me/inbox/unfollow` is the way
   out, and posting again follows again.
-- **A mention always arrives,** in a thread the reader left too.
+- **A mention always arrives,** in a thread the reader left too, and follows
+  its thread for them from that message on. One that doesn't reach them
+  follows nothing.
 - **Only a post arrives.** A reaction, a label, an edit, a delete, and a
   task's changes add nothing.
 - **A message kept on the board (`noSync`) reaches profiles only:** an actor
@@ -652,9 +654,9 @@ and its thread's otherwise. One that names none of the caller's is 404
 
 `GET /me/inbox/follows` answers every channel the caller follows, then their
 threads, the one last active first: `{ channel }` or `{ thread }`, each with
-`by` (`asked` or `posted`) and `at`. `limit` and `before` page the threads:
-a page counts the ones posted in, and the ones only asked for come with the
-page they're active in.
+`by` (`asked`, `posted`, or `mentioned`) and `at`. `limit` and `before` page
+the threads: a page counts the ones posted in, and the ones only asked for or
+mentioned in come with the page they're active in.
 
 **Changes.** `GET /me/inbox/events` answers what changed after `after`, a
 `cursor` any inbox read answered, or from now. It's a long-poll with

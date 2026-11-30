@@ -76,6 +76,85 @@ describe('what reaches an inbox', () => {
     expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['thread'], unread: 1 }])
   })
 
+  it('a mention follows its thread for whoever it names, until they unfollow, and a later mention follows it again', async () => {
+    const { julian, ada } = await people()
+    const root = await ada.post('dev', 'who owns the refresh endpoint?')
+    await ada.reply(root.id, 'anyone?')
+    // Nothing of it is Julian's until he's named.
+    expect(await glance(julian)).toEqual([])
+    await ada.reply(root.id, `@[${JULIAN}] can you look?`)
+    // The mention arrives as a mention: he follows from it on, not before.
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'mentioned' }])
+    await ada.reply(root.id, 'it 500s on an expired token')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
+    // Asking to follow what a mention followed says how it's followed, and changes nothing.
+    expect(await julian.inbox.follow({ thread: root.id })).toMatchObject({ thread: root.id, by: 'mentioned' })
+    // Unfollowing is the way out.
+    expect(await julian.inbox.unfollow({ thread: root.id })).toBe(true)
+    await ada.reply(root.id, 'never mind')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
+    expect((await julian.inbox.follows()).follows).toEqual([])
+    // A later mention follows it again.
+    await ada.reply(root.id, `@[${JULIAN}] actually, yes`)
+    await ada.reply(root.id, 'thanks')
+    expect((await glance(julian))[0]).toMatchObject({ unread: 4 })
+    // Once he posts in it, he follows it as anyone who posted does.
+    await julian.reply(root.id, 'on it')
+    expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'posted' }])
+  })
+
+  it('a mention that reaches no one follows nothing: a note for a person, and one written where its reader can’t read', async () => {
+    const board = testBoard()
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
+    const outsider = createBoardClient({ url: BOARD_URL, token: await workflowToken(), fetch, profile: null })
+    const { julian, ada } = await people(board)
+    // A note kept on the board is for profiles: it names Julian, reaches no inbox of his, and follows nothing for him.
+    const noted = await ada.post('dev', 'a thread with a note in it')
+    await ada.reply(noted.id, { text: `@[${JULIAN}] between agents`, noSync: true })
+    await ada.reply(noted.id, 'and what came after')
+    expect(await glance(julian)).toEqual([])
+    expect((await julian.inbox.follows()).follows).toEqual([])
+    // Named where it can't read: no item, and no follow it could list.
+    const me = (await outsider.me()).actor
+    const secret = await ada.post('secret', `@[${me}] one`)
+    await ada.reply(secret.id, 'two')
+    expect(await glance(outsider)).toEqual([])
+    expect((await outsider.inbox.follows()).follows).toEqual([])
+    // Let in later, it follows nothing it was kept out of: the next reply there is no one's.
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { secret: ['read'] } })
+    await ada.reply(secret.id, 'three')
+    expect(await glance(outsider)).toEqual([])
+    expect((await outsider.inbox.follows()).follows).toEqual([])
+    // A mention it can read follows from there.
+    await ada.reply(secret.id, `@[${me}] four`)
+    await ada.reply(secret.id, 'five')
+    expect(await glance(outsider)).toEqual([{ thread: secret.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
+  })
+
+  it('keeps a follow its reader asked for through a mention they couldn’t read', async () => {
+    const board = testBoard()
+    // On the board either way, by one grant; in `secret` by another, which comes and goes.
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
+    const workflows = { principals: [{ kind: 'github' as const, repository: 'acme/web' }], can: { secret: ['read' as const] } }
+    const let1 = await board.createGrant(workflows)
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
+    const outsider = createBoardClient({ url: BOARD_URL, token: await workflowToken(), fetch, profile: null })
+    const { ada } = await people(board)
+    const me = (await outsider.me()).actor
+    const root = await ada.post('secret', 'a thread it follows')
+    expect(await outsider.inbox.follow({ thread: root.id })).toMatchObject({ by: 'asked' })
+    // Kept out for a while, and named meanwhile: the mention isn't its to read, and ends nothing it asked for.
+    expect((await board.revokeGrant(let1.grant.id)).revoked).toBe(true)
+    await ada.reply(root.id, `@[${me}] while it was out`)
+    expect(await glance(outsider)).toEqual([])
+    await board.createGrant(workflows)
+    await ada.reply(root.id, 'once it was back')
+    expect(await glance(outsider)).toEqual([{ thread: root.id, message: null, reasons: ['thread'], unread: 1 }])
+    expect((await outsider.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'asked' }])
+  })
+
   it('nothing its reader wrote reaches them: not in a thread or a channel they follow, nor by mentioning themselves', async () => {
     const { julian, ada } = await people()
     await julian.inbox.follow({ channel: 'dev' })
@@ -219,10 +298,10 @@ describe('what a reader does to their inbox', () => {
     const root = await ada.post('dev', `@[${JULIAN}] one`)
     const second = await ada.reply(root.id, 'two')
     await ada.reply(root.id, `three @[${JULIAN}]`)
-    // The mention made the item, and Julian doesn't follow the thread: only what mentions him arrives.
-    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 2 }])
+    // The mention made the item, and follows the thread: what's written after it arrives too.
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 3 }])
     expect(await julian.inbox.mark(root.id)).toMatchObject({ thread: root.id, unread: 0 })
-    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 0 }])
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 0 }])
     expect(await glance(julian, { unread: true })).toEqual([])
     expect((await glance(julian, { read: true })).map((item) => item.thread)).toEqual([root.id])
     await expect(julian.inbox.items({ read: true, unread: true })).rejects.toMatchObject({ status: 400 })
@@ -367,7 +446,7 @@ describe('what a reader does to their inbox', () => {
 })
 
 describe('what a reader follows', () => {
-  it('lists the channels asked for and the threads posted in or asked for, less what was left', async () => {
+  it('lists the channels asked for and the threads posted in, mentioned in, or asked for, less what was left', async () => {
     const { julian, ada } = await people()
     await julian.inbox.follow({ channel: 'www/' })
     await julian.inbox.follow({ channel: 'ops' })
@@ -378,6 +457,7 @@ describe('what a reader follows', () => {
     const left = await ada.post('dev', 'three')
     await julian.reply(left.id, 'here too')
     await julian.inbox.unfollow({ thread: left.id })
+    const named = await ada.post('dev', `four, for @[${JULIAN}]`)
     // Following what's followed says how it is.
     expect(await julian.inbox.follow({ thread: posted.id })).toMatchObject({ thread: posted.id, by: 'posted' })
     expect(await julian.inbox.follow({ channel: 'ops' })).toMatchObject({ channel: 'ops', by: 'asked' })
@@ -385,6 +465,7 @@ describe('what a reader follows', () => {
     expect(follows.map(({ at: _at, ...follow }) => follow)).toEqual([
       { channel: 'ops', by: 'asked' },
       { channel: 'www/', by: 'asked' },
+      { thread: named.id, by: 'mentioned' },
       { thread: asked.id, by: 'asked' },
       { thread: posted.id, by: 'posted' },
     ])
@@ -392,7 +473,10 @@ describe('what a reader follows', () => {
     // A thread asked for arrives like one posted in.
     await ada.reply(asked.id, 'for whoever follows')
     await ada.reply(left.id, 'for nobody')
-    expect(await glance(julian)).toEqual([{ thread: asked.id, message: null, reasons: ['thread'], unread: 1 }])
+    expect(await glance(julian)).toEqual([
+      { thread: asked.id, message: null, reasons: ['thread'], unread: 1 },
+      { thread: named.id, message: null, reasons: ['mention'], unread: 1 },
+    ])
   })
 
   it('pages its threads by activity, the ones only asked for among the ones posted in, each once', async () => {

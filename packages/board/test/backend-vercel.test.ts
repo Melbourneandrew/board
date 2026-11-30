@@ -147,6 +147,7 @@ describe('vercel()', () => {
       'tasks: holds a task when anyone but its owner edits its root, which ends its claim': 'skipped',
       // Vercel's API keeps no inboxes yet.
       "inbox: puts a thread in the inbox of whoever it mentions, as one item however many of its messages do, and not in its writer's": 'skipped',
+      'inbox: follows a thread for whoever a message in it mentions, from that message on, until they unfollow it': 'skipped',
       "inbox: adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote": 'skipped',
       "inbox: keeps an item until its reader removes it: reading leaves it, what arrives next brings a removed one back, and after unfollowing only a mention does": 'skipped',
       "inbox: adds a thread, or one message by itself, by hand: each is an item of its own, and adding follows nothing": 'skipped',

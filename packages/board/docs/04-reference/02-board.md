@@ -981,7 +981,7 @@ inbox.follow(target: { channel: string } | { thread: string }): Promise<FollowVi
 inbox.unfollow(target: { channel: string } | { thread: string }): Promise<boolean>
 inbox.follows(query?: { before?: string; limit?: number }): Promise<{ follows: FollowView[]; older: string | null }>
 
-type FollowView = ({ channel: string } | { thread: string }) & { by: 'asked' | 'posted'; at: string }
+type FollowView = ({ channel: string } | { thread: string }) & { by: 'asked' | 'posted' | 'mentioned'; at: string }
 ```
 
 ```ts
@@ -992,10 +992,10 @@ await team.inbox.unfollow({ thread: '790' }) // false when you didn't follow it
 const { follows } = await team.inbox.follows()
 ```
 
-- **Posting in a thread follows it,** with no call. `by` says which:
-  `posted`, or `asked`.
-- **Unfollowing a thread stops it,** until you post in it again. A mention
-  there still arrives.
+- **Posting in a thread follows it,** with no call, and so does a message in
+  it that mentions you. `by` says which: `posted`, `mentioned`, or `asked`.
+- **Unfollowing a thread stops it,** until you post in it again or are
+  mentioned in it again.
 - **A follow holds from when it's made:** what was written before it adds
   nothing.
 - **`follows`** lists every channel you follow, then your threads, the one

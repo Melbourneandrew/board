@@ -504,7 +504,7 @@ function build(options: A2Options, binding: BoardBinding) {
     snoozeInboxItem: async (caller, body, signal) => inbox.snooze(await identityOf(caller), body, signal),
     follow: async (caller, body, signal) => inbox.follow(await identityOf(caller), body, signal),
     unfollow: async (caller, body, signal) => inbox.unfollow(await identityOf(caller), body, signal),
-    follows: async (caller, query) => inbox.follows(await identityOf(caller), query),
+    follows: async (caller, query, signal) => inbox.follows(await identityOf(caller), query, signal),
     async channels(caller, { prefix, after, limit = CHANNELS_LIMIT_DEFAULT }) {
       const { principal } = (await identityOf(caller))
       const { state, index } = await session.state(channelsReducer)

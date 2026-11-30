@@ -1818,6 +1818,37 @@ const CHECKS: Check[] = [
   },
   {
     group: 'inbox',
+    name: 'follows a thread for whoever a message in it mentions, from that message on, until they unfollow it',
+    run: async (ctx) => {
+      const inbox = await inboxOf(ctx)
+      if (typeof inbox === 'string') return inbox
+      const { reader, actor } = inbox
+      const root = await post(ctx, 'conformance: a thread its reader is named in')
+      try {
+        await reply(ctx, root.id, 'conformance: before the mention, for no one')
+        await reply(ctx, root.id, `conformance: can @[${actor}] look?`)
+        const named = await arrives(ctx, reader, root.id, () => true, `#${root.id} should be in the inbox of who a reply in it mentions`)
+        same(named.unread, 1, 'its unread: the mention, and not the reply written before it')
+        same((await reader.inbox.follows()).follows.find((follow) => follow.thread === root.id)?.by, 'mentioned', 'how a thread its reader was mentioned in is followed')
+        same((await reader.inbox.follow({ thread: root.id })).by, 'mentioned', 'how asking to follow it says it is followed')
+        await reply(ctx, root.id, 'conformance: after the mention, for who it named')
+        const next = await arrives(ctx, reader, root.id, (found) => found.unread === 2, `what's written in #${root.id} after a mention should reach who it mentioned`)
+        check(next.reasons.includes('mention') && next.reasons.includes('thread'), `its reasons should be the mention and the thread, got ${show(next.reasons)}`)
+        // Unfollowing is the way out, and a later mention follows it again.
+        same(await reader.inbox.unfollow({ thread: root.id }), true, 'unfollowing a thread a mention followed')
+        check(!(await reader.inbox.follows()).follows.some((follow) => follow.thread === root.id), "a thread its reader left shouldn't be among its follows")
+        await reply(ctx, root.id, 'conformance: after its reader left, for no one')
+        await reply(ctx, root.id, `conformance: and @[${actor}] again`)
+        await arrives(ctx, reader, root.id, (found) => found.unread === 3, `a later mention in #${root.id} should arrive, and not the reply written while its reader had left`)
+        await reply(ctx, root.id, 'conformance: after the second mention')
+        await arrives(ctx, reader, root.id, (found) => found.unread === 4, `a later mention should follow #${root.id} again`)
+      } finally {
+        await leaveInbox(reader, [root.id])
+      }
+    },
+  },
+  {
+    group: 'inbox',
     name: "adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote",
     run: async (ctx) => {
       const inbox = await inboxOf(ctx)
