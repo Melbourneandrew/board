@@ -140,6 +140,12 @@ The whole protocol, on every board:
   refused another profile's and its principal's with 403. The run's principal,
   as no profile, edits and deletes any of its profiles' messages, and an edit
   keeps who wrote it. Skipped for a run that writes as a profile itself.
+- **Actors:** a page of one actor has one, its `next` reads the page after
+  it, which holds another, in handle order; a list by the run's own handle
+  has the run and only handles that start with it; and a page after an actor
+  the board has none of is 400 `invalid_cursor`. A profile under another is
+  in the list by its handle's prefix past the one above it
+  (`<handle>/`), not in the list by that one's handle, and named by its ID.
 - **A profile under another:** a post as `conformance/<id>` is by an actor of
   its own, `<principal>+conformance/<id>`, whose profile is the whole path,
   whose name is `conformance`, and whose handle is its last part under the

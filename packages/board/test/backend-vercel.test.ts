@@ -102,6 +102,9 @@ describe('vercel()', () => {
       'core: holds a long-poll open until the next event': 'passed',
       'core: deletes a message, leaving a tombstone': 'passed',
       'core: lists the channel and you in it': 'passed',
+      // vercel() cuts a page from the API's list, and says a profile under another isn't kept there yet.
+      'core: lists actors a page at a time, by handle, and the ones a prefix reaches': 'passed',
+      'core: lists a profile under another only by a prefix that runs past the one above it, or by its ID': 'skipped',
       'core: narrows a caller to what its x-board-can says': 'passed',
       // It reads x-board-profile as a name alone, and an avatar from x-board-avatar.
       [IDENTITY[0]!]: 'failed',
@@ -394,7 +397,7 @@ describe('vercel()', () => {
         { id: reply.id, re: id, labels: { kind: 'task' }, by: { actor: 'vercel:project:prj_pong:production+claude', profile: 'claude' }, author: { kind: 'agent', handle: 'claude', via: { name: production.handle, environment: 'production' } } },
         { text: 'from a preview', author: { kind: 'deployment', ...preview } },
       ])
-      const actors = await handleOn(api).actors()
+      const { actors } = await handleOn(api).actors()
       expect(['vercel:project:prj_pong:production', 'vercel:project:prj_pong:preview'].map((at) => actors.find((actor) => actor.id === at))).toMatchObject([production, preview])
       // `me` is who the handle writes as, its profile included: the feed, from before the channel had anything, by each.
       const mine = async (handle: typeof pong) => (await handle.poll({ channel: 'pings', by: 'me', after: start })).events.filter((event) => event.type === 'message.posted').map((event) => event.message?.id)
@@ -2472,7 +2475,7 @@ describe('vercel()', () => {
       ],
       ['on the board', { actor: 'vercel:user:u_jb', principal: 'vercel:user:u_jb', profile: null }, expect.not.objectContaining({ via: expect.anything() })],
     ])
-    expect((await julian.actors()).find((actor) => actor.id.endsWith('+slack-eu:user:U_MALTE'))).toMatchObject({ name: 'Malte', via: { name: 'pong', environment: 'preview' }, platform: 'slack' })
+    expect((await julian.actors()).actors.find((actor) => actor.id.endsWith('+slack-eu:user:U_MALTE'))).toMatchObject({ name: 'Malte', via: { name: 'pong', environment: 'preview' }, platform: 'slack' })
     // A profile name covers that agent of anyone's, but a platform user is only ever themselves: the feed, from its start, by a bare one.
     const { cursor: beginning } = await julian.channel('nowhere').messages()
     expect((await julian.poll({ channel: 'general', by: 'slack-eu:user:U_MALTE', after: beginning })).events).toEqual([])
@@ -2559,7 +2562,7 @@ describe('vercel()', () => {
     await pong.syncImport({ op: 'post', author: ada, from: 'slack', re: asked!.id, text: 'cc @[slack:user:U_G1]', mentioned: [cc], origin: { thread: 'slack:C1:300', subthread: null, message: '301', context: null } })
     const grace = 'vercel:project:prj_pong:production+slack:user:U_G1'
     expect((await agent.thread(asked!.id)).replies.map((reply) => reply.text)).toEqual([`cc @[${grace}]`])
-    expect((await agent.actors()).find((actor) => actor.id === grace)).toMatchObject({ handle: 'pong/grace', name: 'Grace Hopper' })
+    expect((await agent.actors()).actors.find((actor) => actor.id === grace)).toMatchObject({ handle: 'pong/grace', name: 'Grace Hopper' })
     // The agent answers him by the handle it read, and Slack gets its own user as a mention.
     const reply = await agent.reply(asked!.id, '@pong/grace, over to you')
     expect(reply.mentions).toEqual([{ written: '@pong/grace', actor: { id: grace, handle: 'pong/grace', name: 'Grace Hopper' }, candidates: [] }])
@@ -2643,7 +2646,7 @@ describe('vercel()', () => {
     const julian = handleOn(api)
     const handles = (await julian.channel('general').messages()).messages.map((message) => message.author?.handle)
     expect(handles).toEqual(['pong/malte-ubl', 'prj_unnamed/malte-ubl'])
-    expect((await julian.actors()).filter((actor) => actor.id.includes('+slack')).map((actor) => actor.handle).sort()).toEqual(['pong/malte-ubl', 'prj_unnamed/malte-ubl'])
+    expect((await julian.actors()).actors.filter((actor) => actor.id.includes('+slack')).map((actor) => actor.handle).sort()).toEqual(['pong/malte-ubl', 'prj_unnamed/malte-ubl'])
   })
 
   it('fits a handle from the API in the 128 characters a handle holds, however long the API named it', async () => {
@@ -2693,7 +2696,7 @@ describe('vercel()', () => {
     await pong.fetch(new Request(`${PONG_URL}/webhooks/slack`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: 'message', threadId: 'slack:C1:300', id: '300', text: 'hi', user: 'U_ADA', name: 'Ada' }) }))
     const julian = handleOn(api)
     await vi.waitFor(async () => expect((await julian.channel('general').messages()).messages).toHaveLength(1))
-    expect((await julian.actors()).map((actor) => actor.id).filter((id) => id.endsWith('+slack:user:U_ADA')).sort()).toEqual([
+    expect((await julian.actors()).actors.map((actor) => actor.id).filter((id) => id.endsWith('+slack:user:U_ADA')).sort()).toEqual([
       'vercel:project:prj_pong:preview+slack:user:U_ADA',
       'vercel:project:prj_pong:production+slack:user:U_ADA',
     ])
@@ -3723,7 +3726,7 @@ describe('naming the authors on a page', () => {
     for (const actorsById of [true, false]) {
       const { julian, asked, lists } = await reading({ actorsById })
       const found = await julian.actors({ id: ['vercel:user:u_ada', 'vercel:user:u_nobody'] })
-      expect(found.map((actor) => [actor.id, actor.handle])).toEqual([['vercel:user:u_ada', 'ada']])
+      expect(found.actors.map((actor) => [actor.id, actor.handle])).toEqual([['vercel:user:u_ada', 'ada']])
       expect([asked.length, lists.length]).toEqual(actorsById ? [1, 0] : [1, 1])
     }
   })

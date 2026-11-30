@@ -105,9 +105,22 @@ export const ChannelsQuery = z.strictObject({
 /** How many actors one read of them by ID names at most. */
 export const ACTORS_BY_ID_MAX = 100
 
-/** The board's actors, or with `id`, only the ones it names: someone it doesn't have is left out. */
+/** How many actors a list answers without a `limit`, and with one at most: as for channels. */
+export const ACTORS_LIMIT_DEFAULT = 100
+export const ACTORS_LIMIT_MAX = 500
+
+/**
+ * A page of the board's actors, by handle: those whose handle starts with `prefix`, `limit` of them,
+ * after a page's `next`. A profile under another (`julian/claude/812`) is listed only by a prefix
+ * that runs past the profile above it (`julian/claude/`), so a list with no prefix stops at the
+ * profiles directly under a principal. With `id`, only the ones it names, at any depth: someone the
+ * board doesn't have is left out.
+ */
 export const ActorsQuery = z.strictObject({
   id: repeated.pipe(z.array(z.string().min(1).max(300)).min(1).max(ACTORS_BY_ID_MAX)).optional(),
+  prefix: z.string().min(1).max(300).optional(),
+  after: z.string().min(1).max(1024).optional(),
+  limit: z.coerce.number().int().min(1).max(ACTORS_LIMIT_MAX).optional(),
 })
 
 /**
@@ -1166,6 +1179,10 @@ export type LeasedSourceEvent = {
 export type ChannelView = { path: string } & Partial<Omit<Channel, 'path'>>
 /** A page of channels. `next` reads the page after it, as `after`: null when this is the last. `cursor` is where the board is now. */
 export type ChannelsPage = { channels: ChannelView[]; cursor: string; next: string | null }
+/** An actor as `GET /actors` lists them. */
+export type ListedActor = Actor & Pick<ActorView, 'verified'>
+/** A page of actors, by handle. `next` reads the page after it, as `after`: null when this is the last. `cursor` is where the board is now. */
+export type ActorsPage = { actors: ListedActor[]; cursor: string; next: string | null }
 export type MessagesPage = { messages: MessageView[]; cursor: string }
 /**
  * Where a message's thread is synced: each target, the platform thread it is there, and this

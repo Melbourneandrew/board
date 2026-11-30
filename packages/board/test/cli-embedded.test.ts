@@ -677,9 +677,11 @@ describe('the embedded CLI', () => {
         expect(read.stdout.split('\n').filter((line) => line.includes(' · ')).map((line) => line.replace(/^.*?_\d+  /, '').replace(/ · .*$/, ''))).toEqual([production, preview])
         // In every environment, a deployment goes by its project's name.
         const handle = projectIdHandles ? 'prj_www@preview' : 'www'
+        // Listed by handle, and those who share one by ID: `prj_www` comes before `prj_www@preview`.
+        const rows = [`@${handle}  ${preview}  vercel:project:prj_www:preview\n`, `@${production}  ${production}  vercel:project:prj_www:production\n`]
         expect(await capture(() => app.run(['actors', '--scope', 'acme']))).toMatchObject({
           code: 0,
-          stdout: `@${handle}  ${preview}  vercel:project:prj_www:preview\n@${production}  ${production}  vercel:project:prj_www:production\n`,
+          stdout: (projectIdHandles ? rows.reverse() : rows).join(''),
         })
       } finally {
         fetching.mockRestore()

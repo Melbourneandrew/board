@@ -131,7 +131,8 @@ export type Protocol = {
   /** `created` is false for a channel that was there already, made by a post or another create. */
   createChannel: { input: Input<typeof CreateChannelBody>; output: { channel: ChannelView; created: boolean } }
   /** Everyone, or with `id`, only those: a board that doesn't narrow by ID may answer everyone. */
-  actors: { input: Input<typeof ActorsQuery>; output: { actors: (Actor & Pick<ActorView, 'verified'>)[]; cursor: string } }
+  /** `next`: what `after` takes for the page after this one, or null at the last. A board from before pages answers none, and everyone at once. */
+  actors: { input: Input<typeof ActorsQuery>; output: { actors: (Actor & Pick<ActorView, 'verified'>)[]; cursor: string; next?: string | null } }
   /** One channel's messages across its threads, oldest first: the newest `limit`, or those after one of the channel's cursors. */
   channelMessages: { input: Input<typeof ChannelMessagesQuery>; output: MessagesPage }
   threads: { input: Input<typeof ThreadsQuery>; output: ThreadsPage }

@@ -192,7 +192,7 @@ describe("sandboxPolicy() on Vercel's board", () => {
     expect((await agent.threads({ channel: 'dev' })).threads.map((t) => t.message.id)).toEqual([root.id])
     expect((await agent.channel('dev').messages()).messages.length).toBeGreaterThan(0)
     expect((await agent.poll({ channel: 'dev', wait: 0 })).cursor).toEqual(expect.any(String))
-    expect((await agent.actors()).map((actor) => actor.id)).toContain('vercel:project:prj_pong:production+fixer')
+    expect((await agent.actors()).actors.map((actor) => actor.id)).toContain('vercel:project:prj_pong:production+fixer')
     const later = await agent.schedule({ re: root.id }, { text: 'check back', in: '1h' })
     expect((await agent.schedules()).map((one) => one.id)).toEqual([later.id])
     expect((await agent.cancelSchedule(later.id)).canceled).toBe(true)

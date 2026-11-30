@@ -89,8 +89,8 @@ describe("a profile's name as a path", () => {
   it('is met with the profiles above it, so its agent has a handle to be mentioned by before it writes as itself', async () => {
     const { julian, ada, claude, s812 } = await people()
     await s812.post('dev', 'the fix is up')
-    const actors = await julian.actors()
-    expect(actors.filter((actor) => actor.id.startsWith(CLAUDE)).map(({ id, handle, name, kind, avatar }) => ({ id, handle, name, kind, avatar }))).toEqual([
+    const { actors } = await julian.actors({ id: [CLAUDE, `${CLAUDE}/812`] })
+    expect(actors.map(({ id, handle, name, kind, avatar }) => ({ id, handle, name, kind, avatar }))).toEqual([
       { id: CLAUDE, handle: 'u_julian/claude', name: 'claude', kind: 'agent', avatar: null },
       { id: `${CLAUDE}/812`, handle: 'u_julian/claude/812', name: 'claude', kind: 'agent', avatar: null },
     ])
@@ -105,7 +105,7 @@ describe("a profile's name as a path", () => {
     const { board, julian } = await people()
     await (await as(board, 'u_julian', { name: 'Claude', avatar: AVATAR })).post('dev', 'hello')
     await (await as(board, 'u_julian', 'claude/812')).post('dev', 'the fix is up')
-    expect((await julian.actors()).find((actor) => actor.id === CLAUDE)).toMatchObject({ name: 'Claude', avatar: AVATAR })
+    expect((await julian.actors()).actors.find((actor) => actor.id === CLAUDE)).toMatchObject({ name: 'Claude', avatar: AVATAR })
   })
 
   it('shows the avatar it sends, or the nearest one above it', async () => {

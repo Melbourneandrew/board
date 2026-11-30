@@ -13,11 +13,12 @@ import { type Actor, type ExternalCopy, type Message } from '../contract/folds.t
 import { actorAbove, importedHandle, isProfileName, shownName, userIdOf } from '../contract/profiles.ts'
 import { extractMentions, isEmail, replaceMentions } from '../contract/mentions.ts'
 import { ATTACHMENT_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX, IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, platformAvatar, RemoteWatcherId, type Labels } from '../contract/schemas.ts'
-import { CHANNELS_LIMIT_DEFAULT, INBOX_EVENT_ID_MAX, REGISTERED_WATCHERS_MAX, type Discovery, type SourceEvent, type Me, type ScheduleView } from '../api/routes.ts'
+import { ACTORS_LIMIT_DEFAULT, CHANNELS_LIMIT_DEFAULT, INBOX_EVENT_ID_MAX, REGISTERED_WATCHERS_MAX, type Discovery, type SourceEvent, type Me, type ScheduleView } from '../api/routes.ts'
 import type { Protocol } from '../api/protocol.ts'
 import { FULL_ACCESS, parseCan, type Access, type Permission } from './access.ts'
 import { authenticates, type Granted } from './auth.ts'
 import { avatarAbove, viaOf } from './actors.ts'
+import { actorsPage } from './actors-page.ts'
 import { SYNC, type Backend, type BackendRoute, type BoardBinding, type Caller, type ProtocolMethods, type SelfCaller, type Trust } from './backend.ts'
 import { BoardError } from '../client/client.ts'
 import { attachmentBody, attachmentNotFound, finishUpload, ownUpload, readUpload, startUpload, writeUpload, type BlobStore, type Uploader } from './blob.ts'
@@ -521,7 +522,7 @@ function build(options: A2Options, binding: BoardBinding) {
     async createChannel(caller, { path }) {
       return writeChannel(writes, { identity: await identityOf(caller), path })
     },
-    async actors(caller, { id: only }) {
+    async actors(caller, { id: only, prefix, after, limit = ACTORS_LIMIT_DEFAULT }) {
       const { principal, actor } = (await identityOf(caller))
       const { state, index } = await session.state(actorsReducer)
       // A reader of every channel sees everyone; anyone else, who wrote, was mentioned by ID, or reacted where they read, and themselves.
@@ -532,15 +533,15 @@ function build(options: A2Options, binding: BoardBinding) {
         seen = (id) => ids.has(id)
       }
       const wanted = only ? new Set(only) : null
-      const actors = (wanted ? [...wanted].flatMap((id) => (Object.hasOwn(state.byId, id) ? [state.byId[id]!] : [])) : Object.values(state.byId))
-        .filter((a) => seen === null || seen(a.id))
-        .sort((a, b) => a.handle.localeCompare(b.handle))
-        .map((found) => {
-          const { host: _host, via: _via, ...a } = found
-          const via = viaOfRecord(found)
-          return { ...a, ...(via ? { via } : {}), ...(verifiedRecord(found) ? { verified: true as const } : {}) }
-        })
-      return { actors, cursor: ref(index) }
+      const visible = (wanted ? [...wanted].flatMap((id) => (Object.hasOwn(state.byId, id) ? [state.byId[id]!] : [])) : Object.values(state.byId)).filter((a) => seen === null || seen(a.id))
+      // By handle, a page at a time: what's under a profile only by a prefix that reaches it, or by ID.
+      const page = actorsPage(visible, { prefix, after, limit, named: wanted !== null })
+      const actors = page.actors.map((found) => {
+        const { host: _host, via: _via, ...a } = found
+        const via = viaOfRecord(found)
+        return { ...a, ...(via ? { via } : {}), ...(verifiedRecord(found) ? { verified: true as const } : {}) }
+      })
+      return { actors, cursor: ref(index), next: page.next }
     },
     async channelMessages(caller, query) {
       const { principal } = (await identityOf(caller))

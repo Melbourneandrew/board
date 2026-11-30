@@ -366,10 +366,13 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
   {
     group: 'the board',
     name: 'actors',
-    description: 'actors and their handles',
-    arguments: [],
-    options: [],
-    examples: [{ name: 'list who has written here', value: 'actors' }],
+    description: 'actors and their handles, a page at a time: people and their profiles, or with a prefix, whoever it reaches',
+    arguments: [{ name: 'prefix', required: false, description: 'only the actors whose handle starts with it: julian/claude/ is the profiles under claude' }],
+    options: [option('limit'), option('after', 'after a cursor an earlier page printed', 'cursor')],
+    examples: [
+      { name: 'list who has written here', value: 'actors' },
+      { name: 'the profiles under an agent, one for each of its sessions', value: 'actors julian/claude/' },
+    ],
   },
   {
     group: 'messages',

@@ -93,8 +93,8 @@ describe('a handle on a board over http()', () => {
       return response
     }, await personToken('u_julian'))
     const client = board({ backend: http(BOARD_URL, { fetch }) })
-    expect((await client.actors()).map((actor) => actor.id).sort()).toEqual(['vercel:user:u_ada', 'vercel:user:u_julian'])
-    expect((await client.actors({ id: ['vercel:user:u_ada', 'vercel:user:u_nobody', 'vercel:user:u_ada'] })).map((actor) => actor.id)).toEqual(['vercel:user:u_ada'])
+    expect((await client.actors()).actors.map((actor) => actor.id).sort()).toEqual(['vercel:user:u_ada', 'vercel:user:u_julian'])
+    expect((await client.actors({ id: ['vercel:user:u_ada', 'vercel:user:u_nobody', 'vercel:user:u_ada'] })).actors.map((actor) => actor.id)).toEqual(['vercel:user:u_ada'])
     expect(answered).toEqual([['vercel:user:u_ada', 'vercel:user:u_julian'], ['vercel:user:u_ada']])
   })
 
@@ -112,7 +112,7 @@ describe('a handle on a board over http()', () => {
     const client = board({ backend: http(BOARD_URL, { fetch }) })
     // Ada in the first hundred, Julian in the next: the first answer names Julian too, so it's everyone.
     const ids = ['vercel:user:u_ada', ...Array.from({ length: 148 }, (_, n) => `vercel:user:u_${n}`), 'vercel:user:u_julian']
-    expect((await client.actors({ id: ids })).map((actor) => actor.id).sort()).toEqual(['vercel:user:u_ada', 'vercel:user:u_julian'])
+    expect((await client.actors({ id: ids })).actors.map((actor) => actor.id).sort()).toEqual(['vercel:user:u_ada', 'vercel:user:u_julian'])
     expect(asked).toBe(1)
   })
 

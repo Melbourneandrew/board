@@ -588,6 +588,33 @@ describe('cli', () => {
     expect((await vb(['channels'])).stdout).not.toContain('Made Early')
   })
 
+  it('lists actors a page at a time, and the profiles under one by a prefix', async () => {
+    // Someone of this test's own: the file's other tests write as others.
+    const lister = { BOARD_TOKEN: await personToken('u_lister', url) }
+    for (const as of [[], ['--as', 'claude'], ['--as', 'claude/812'], ['--as', 'claude/790']]) await vb(['post', 'listed', 'hello', ...as], lister)
+    const session = (id: string) => `@u_lister/claude/${id}  claude via u_lister  vercel:user:u_lister+claude/${id}\n`
+    // With no prefix, down to the profiles directly under someone.
+    expect((await vb(['actors'], lister)).stdout.split('\n').filter((line) => line.startsWith('@u_lister'))).toEqual([
+      '@u_lister  u_lister  vercel:user:u_lister',
+      '@u_lister/claude  claude via u_lister  vercel:user:u_lister+claude',
+    ])
+    // A prefix past a profile lists what's under it, written as a handle shows or without its @.
+    expect(await vb(['actors', 'u_lister/claude/'], lister)).toEqual({ code: 0, stdout: session('790') + session('812'), stderr: '' })
+    expect((await vb(['actors', '@u_lister/claude/'], lister)).stdout).toBe(session('790') + session('812'))
+    // A page that isn't the last prints the command for the next.
+    const page = await vb(['actors', 'u_lister/claude/', '--limit', '1'], lister)
+    expect(page.stdout).toBe(`${session('790')}\n(more not shown: vb actors u_lister/claude/ --limit 1 --after vercel:user:u_lister+claude/790)\n`)
+    expect((await vb(['actors', 'u_lister/claude/', '--limit', '1', '--after', 'vercel:user:u_lister+claude/790'], lister)).stdout).toBe(session('812'))
+    expect(JSON.parse((await vb(['actors', 'u_lister/claude/', '--limit', '1', '--json'], lister)).stdout)).toMatchObject({
+      actors: [{ id: 'vercel:user:u_lister+claude/790', handle: 'u_lister/claude/790' }],
+      next: 'vercel:user:u_lister+claude/790',
+    })
+    expect(JSON.parse((await vb(['actors', 'u_lister/claude/', '--json'], lister)).stdout).next).toBeNull()
+    expect(await vb(['actors', 'u_nobody/'], lister)).toEqual({ code: 0, stdout: 'no actors under u_nobody/\n', stderr: '' })
+    expect(await vb(['actors', 'u_lister/', 'more'], lister)).toMatchObject({ code: 2, stderr: expect.stringMatching(/^error: actors takes one prefix: more is one too many\./) })
+    expect(await vb(['actors', '--limit', '501'], lister)).toMatchObject({ code: 2, stderr: expect.stringMatching(/^error: --limit takes 1 to 500 actors/) })
+  })
+
   // Some forty CLI runs: past the harness's 20s whenever the runner is busy.
   it('reads a channel as thread summaries, counting threads, and says so when the channel does not exist', async () => {
     const first = (await vb(['post', 'open-work', 'flaky test in ci\nsecond line', '--label', 'state=open'])).stdout.trim()

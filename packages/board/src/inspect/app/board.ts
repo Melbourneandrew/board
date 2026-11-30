@@ -9,6 +9,7 @@ import { board, BoardError, type Attachment, type EventsState, type ExplainPrinc
 // your credentials behind a proxy at /board, and `http()` is how a handle in the page reaches it.
 // Everything under that line reads as it would in your app: plain `team.*` calls.
 import { http } from '../../backend-http/index.default.ts'
+import { everyActor } from '../../client/actors.ts'
 import { everyChannel } from '../../client/channels.ts'
 import { randomId } from '../../client/ids.ts'
 import { toast } from './chrome.ts'
@@ -208,7 +209,7 @@ export async function boot() {
     (feed) => set((s) => ({ ...s, live: feed === 'live' ? 'live' : 'reconnecting' })),
   ).catch((error) => toast(`live updates stopped: ${said(error)}`))
   // Who's who, for the names of a task's owner and holder; and the open tasks, for their count.
-  void team.actors().then((actors) => set((s) => ({ ...s, actors: { ...Object.fromEntries(actors.map((actor) => [actor.id, actor])), ...s.actors } })), () => {})
+  void everyActor(team).then((actors) => set((s) => ({ ...s, actors: { ...Object.fromEntries(actors.map((actor) => [actor.id, actor])), ...s.actors } })), () => {})
   void loadSchemas()
   void loadSchedules()
   void loadTasks({ state: 'open', label: [] }).then((listed) => 'cursor' in listed && !listed.more && set((s) => ({ ...s, tasksCounted: true })))
