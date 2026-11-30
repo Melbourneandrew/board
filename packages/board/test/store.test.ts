@@ -704,7 +704,7 @@ describe("the inspector's inbox", () => {
       0,
     )
     const unread = store.unreadIn(state, NOW)
-    expect([unread.total, [...unread.channels]]).toEqual([2, ['dev']])
+    expect([unread.total, [...unread.channels]]).toEqual([2, [['dev', 2]]])
   })
 
   it('goes through what is unread one by one: the next after where you are, past what you read or passed over, to the end of the list', () => {

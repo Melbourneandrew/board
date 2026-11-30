@@ -946,10 +946,12 @@ export function nextUnread(state: State, from: Pick<InboxItemView, 'at' | 'threa
   return rows.find((row) => itemId(row) !== itemId(from) && byArrival(from, row) < 0) ?? null
 }
 
-/** How many of the reader's items are unread now, and in which channels: where the sidebar puts a dot. */
-export function unreadIn(state: State, now: number): { total: number; channels: Set<string> } {
+/** How many of the reader's items are unread now, in all and in each channel: what the sidebar counts beside the inbox and beside a channel. */
+export function unreadIn(state: State, now: number): { total: number; channels: Map<string, number> } {
   const rows = inboxRows(state, 'unread', now)
-  return { total: rows.length, channels: new Set(rows.map((item) => item.first.channel)) }
+  const channels = new Map<string, number>()
+  for (const item of rows) channels.set(item.first.channel, (channels.get(item.first.channel) ?? 0) + 1)
+  return { total: rows.length, channels }
 }
 
 /** The reader's item for a thread, as a thread: not a message of it added by itself. */

@@ -57,7 +57,7 @@ const rows = (list: Parameters<typeof store.inboxRows>[1] = 'all') =>
   store.inboxRows(page.getState(), list, Date.now()).map((item) => ({ thread: item.thread, message: item.message, reasons: item.reasons, unread: item.unread }))
 const unread = () => {
   const { total, channels } = store.unreadIn(page.getState(), Date.now())
-  return { total, channels: [...channels].sort() }
+  return { total, channels: [...channels.keys()].sort() }
 }
 /** The board's own word on Julian's inbox, read from somewhere else. */
 const kept = async (reader: BoardClient = elsewhere) => (await reader.inbox.items()).items.map((item) => ({ thread: item.thread, message: item.message, unread: item.unread }))
