@@ -7,7 +7,7 @@ import type { BoardEvent } from '../contract/events.ts'
 import { foldMessages, type Message, type MessagesState, type Task } from '../contract/folds.ts'
 import { actorsReducer, channelsReducer } from '../contract/reducers.ts'
 import { OPEN_TASK_STATES, TASK_BATCH_MAX, TASK_KEY_MAX, TASK_LABEL, TASK_NEEDS_MAX, TASK_NOTE_MAX, TaskHoldKind, type TaskState } from '../contract/schemas.ts'
-import { actorParts, isOrUnder, isProfileName, underPrefix } from '../contract/profiles.ts'
+import { actorParts, isOrUnder, isProfileName, leads, underPrefix } from '../contract/profiles.ts'
 import { batchPlan, type BatchNeed } from '../contract/task-batch.ts'
 import { authorize, type Access, type Permission } from './access.ts'
 import { badRequest, batchTooLarge, forbidden, HttpError, notFound } from './errors.ts'
@@ -431,7 +431,7 @@ export function createTasks(options: { store?: A2Store | undefined; scheduler?: 
     const ids = new Set([value, ...who.actors, ...who.principals])
     // An agent the board has yet to see write still names what's for the profiles under it, by its ID.
     const under = isId(value) && actorParts(value).profile !== null ? underPrefix(value) : null
-    return (id) => ids.has(id) || coversActor(who, id) || (under !== null && id.startsWith(under))
+    return (id) => ids.has(id) || coversActor(who, id) || (under !== null && leads(under, id))
   }
 
   /**
@@ -474,7 +474,8 @@ export function createTasks(options: { store?: A2Store | undefined; scheduler?: 
       for await (const root of rootsAt(filter, ['ready', 'claimed'], position)) {
         const { task } = root
         if (stateNow(task, now) !== 'ready') continue
-        if (assignedTo(task, identity)) {
+        // Its own first: what's for a profile under it is that profile's to take, and the caller's only by its ID.
+        if (task.for === identity.actor.id && task.owner === identity.principal.id) {
           mine = root
           break
         }

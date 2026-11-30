@@ -1123,11 +1123,18 @@ type By = { actor: string; principal: string; profile: string | null }
 - **A profile changes what the ones under it wrote,** and never what one
   above it wrote: edits, deletes, schedule cancels, and a task's ownership
   (see the authorization rules above). It's by whole parts: `claude/81` isn't
-  above `claude/812`.
+  above `claude/812`. And only a profile is under one: a platform user a sync
+  speaks for (`<key>:<user>`) is under no profile, whatever its sync key
+  holds, so `claude` changes nothing of `claude/slack:user:U0456`.
 - **A task for one** (`--for claude/812`) is claimed as that actor, or as a
   profile above it, and whoever claims it holds it as itself: `claude/812`,
   not every `claude`. Its principal as itself still doesn't, as for any
-  assigned task: it assigns it instead.
+  assigned task: it assigns it instead. `claim --ready` takes what's for the
+  caller itself first, then the pool: what's for a profile under it is that
+  profile's to take, and the caller's only by its ID.
+- **A name has to fit its actor's ID,** which holds 256 characters: one that
+  takes `<principal>+<name>` past that is 400 `invalid_profile` on every
+  request, not only on its first write.
 - **Its inbox is its own,** apart from the one above it and from its
   principal's: a mention of `claude/812` is in neither of theirs, and no read
   takes two inboxes at once.

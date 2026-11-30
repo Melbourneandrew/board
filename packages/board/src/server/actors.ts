@@ -1,6 +1,6 @@
 import { own } from '../contract/own.ts'
 import type { ActorsState, Actor } from '../contract/folds.ts'
-import { toStorable, type Author } from '../contract/schemas.ts'
+import { ACTOR_ID_MAX, toStorable, type Author } from '../contract/schemas.ts'
 import { actorAbove, isProfileName, PROFILE_RULE, profileShownName, type Via } from '../contract/profiles.ts'
 import { parseCan } from './access.ts'
 import type { Claims, Principal } from './auth.ts'
@@ -64,6 +64,9 @@ function profileOf(header: string | null): { profile: string | null; avatar: str
 export function resolveActor(principal: Principal, claims: Claims): ResolvedActor {
   const profile = claims.profile?.toLowerCase() ?? null
   const id = profile === null ? principal.id : `${principal.id}+${profile}`
+  // Said here, where the caller named it: its first write would be refused for a reason that names no profile.
+  if (profile !== null && id.length > ACTOR_ID_MAX)
+    throw badRequest(`this profile's name is ${profile.length} characters, and under ${principal.id} an actor's ID has room for ${Math.max(ACTOR_ID_MAX - principal.id.length - 1, 0)}`, 'invalid_profile')
   const via = viaOf(principal)
   const actor: Actor = {
     id,

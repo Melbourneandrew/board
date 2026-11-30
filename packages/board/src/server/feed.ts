@@ -10,7 +10,7 @@ import { channelsReducer } from '../contract/reducers.ts'
 import { foldActors, foldMessages, iso, type Actor, type ActorsState, type Message, type MessagesState, type Task } from '../contract/folds.ts'
 import { blocksIn } from '../contract/blocks.ts'
 import { authorView, type Author } from '../contract/schemas.ts'
-import { actorParts, underPrefix, type Via } from '../contract/profiles.ts'
+import { actorParts, leads, underPrefix, type Via } from '../contract/profiles.ts'
 import { mentionsIn, mentionTerm, meTerms } from '../contract/mentions.ts'
 import { own } from '../contract/own.ts'
 import { concernedMessageId } from '../store/project.ts'
@@ -175,7 +175,7 @@ export function whoIs(value: string, actors: ActorsState): Who {
 }
 
 /** Whether `actor` is one `who` covers by its ID alone: one of its actors, or under one of them. */
-export const coversActor = (who: Pick<Who, 'actors' | 'under'>, actor: string): boolean => who.actors.has(actor) || who.under.some((prefix) => actor.startsWith(prefix))
+export const coversActor = (who: Pick<Who, 'actors' | 'under'>, actor: string): boolean => who.actors.has(actor) || who.under.some((prefix) => leads(prefix, actor))
 
 /**
  * Who a `--by` value names. `me` is the caller's own actor and nobody else, as on Vercel's board:

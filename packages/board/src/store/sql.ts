@@ -161,10 +161,10 @@ function clauses(filter: MessageFilter, p: Params): string[] {
     const either = [
       ...(actors.length ? [`m.by_actor in (${p.list(actors)})`] : []),
       ...(principals.length ? [`m.by_principal in (${p.list(principals)})`] : []),
-      // Compared, not matched with `like`: a profile's name may hold `_`.
+      // Compared, not matched with `like`: a profile's name may hold `_`. What's after it is a path, so it has no `:`, which a platform user's profile would.
       ...under.map((prefix) => {
         const at = `cast(${p.add(prefix)} as text)`
-        return `substr(m.by_actor, 1, length(${at})) = ${at}`
+        return `(substr(m.by_actor, 1, length(${at})) = ${at} and substr(m.by_actor, length(${at}) + 1) not like '%:%')`
       }),
     ]
     out.push(either.length ? `(${either.join(' or ')})` : '1 = 0')

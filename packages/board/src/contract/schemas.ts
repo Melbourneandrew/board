@@ -99,7 +99,8 @@ export const Emoji = z
   .refine(notInherited, 'emoji name is a reserved name')
 
 /** `vercel:user:u_abc123`, or for a profile, `vercel:user:u_abc123+claude` and `vercel:user:u_abc123+claude/812`. */
-export const ActorId = z.string().min(1).max(256)
+export const ACTOR_ID_MAX = 256
+export const ActorId = z.string().min(1).max(ACTOR_ID_MAX)
 
 /** What an actor is: a `person`, an `agent` acting for a principal (`--as claude`), a deployment, a workflow, or a platform user (`external`). */
 export const ActorKind = z.enum([

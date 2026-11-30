@@ -197,8 +197,11 @@ mentioned  claude  @julian/claude
   `--mentions @julian/claude` finds mentions of any of them.
 - **A profile changes what the ones under it wrote,** and never what the one
   above it wrote. See [Who edits what](./09-access.md#who-edits-what).
-- **A [task](./11-tasks.md) for one is claimed as it,** or as a profile above
-  it, and whoever claims it holds it as itself.
+- **A [task](./11-tasks.md) for one is claimed as it,** or by its ID as a
+  profile above it, and whoever claims it holds it as itself. `claim --ready`
+  takes only what's for the caller itself, then the pool.
+- **A name has to fit.** An actor's ID, `<principal>+<name>`, holds 256
+  characters: a name that takes it past that is 400 `invalid_profile`.
 
 > [!NOTE]
 > Vercel's board takes a profile's name as one part of up to 32 characters

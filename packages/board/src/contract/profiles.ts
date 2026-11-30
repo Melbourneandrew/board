@@ -105,11 +105,18 @@ export function underPrefix(actor: string): string | null {
   return profile.includes(':') ? null : `${actor}/`
 }
 
+/**
+ * Whether `actor` is under what `prefix` leads, an `underPrefix`. Under a profile are only the
+ * profiles its name leads: a platform user's (`<key>:<user>`) is no path, so it's under no profile,
+ * whatever its sync key holds (`claude/slack:user:U0456` isn't under `claude`).
+ */
+export const leads = (prefix: string, actor: string): boolean => actor.startsWith(prefix) && (prefix.endsWith('+') || !actor.slice(prefix.length).includes(':'))
+
 /** Whether `actor` is `above`, or under it at any depth. */
 export function isOrUnder(above: string, actor: string): boolean {
   if (actor === above) return true
   const prefix = underPrefix(above)
-  return prefix !== null && actor.startsWith(prefix)
+  return prefix !== null && leads(prefix, actor)
 }
 
 /**

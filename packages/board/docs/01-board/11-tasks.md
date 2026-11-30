@@ -303,8 +303,9 @@ unassigned 832
   --ready` takes another owner's only with `--from`.
 - **`--for <profile>` keeps a task for one of its owner's profiles:** on
   `create`, or later with `vb tasks assign <id> <profile>`. Only that profile
-  claims it, or one above it (`claude` for `claude/812`), even after a lease
-  runs out, and its `claim --ready` takes what's assigned to it first. `vb tasks assign <id> --pool` returns it to anyone who
+  claims it, or one above it by its ID (`claude` for `claude/812`), even
+  after a lease runs out, and its `claim --ready` takes what's assigned to it
+  first. `vb tasks assign <id> --pool` returns it to anyone who
   may claim it.
 - **`vb tasks cancel <id> "<reason>"`** calls a task off, and ends any claim.
 - **Deleting a task's root cancels it,** unless it completed. **An edit of the

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createBoardClient, BoardError, type BoardClient } from '../src/client/client.ts'
-import { BOARD_URL, caller, personToken, testBoard } from './harness.ts'
+import { BOARD_URL, caller, deploymentToken, personToken, testBoard } from './harness.ts'
 
 type Team = Pick<ReturnType<typeof testBoard>, 'fetch'>
 type Profile = string | { name: string; avatar: string } | null
@@ -72,6 +72,20 @@ describe("a profile's name as a path", () => {
     }
   })
 
+  it("refuses a name that leaves no room in its actor's ID, on every request and not only its first write", async () => {
+    const board = testBoard()
+    // A principal whose own ID is long, as another issuer's subject can be.
+    const token = await personToken(`u_${'a'.repeat(123)}`)
+    const as = (profile: string) => caller(board.fetch, token, { 'x-board-profile': profile })
+    const long = `claude/${'b'.repeat(121)}`
+    for (const [method, path, body] of [['GET', '/me', undefined], ['POST', '/messages', { channel: 'dev', text: 'hello' }]] as const) {
+      const answer = await as(long)(method, path, body)
+      expect([path, answer.status, answer.body.error?.code]).toEqual([path, 400, 'invalid_profile'])
+    }
+    // One that fits writes.
+    expect((await as('claude/812')('POST', '/messages', { channel: 'dev', text: 'hello' })).status).toBe(201)
+  })
+
   it('is met with the profiles above it, so its agent has a handle to be mentioned by before it writes as itself', async () => {
     const { julian, ada, claude, s812 } = await people()
     await s812.post('dev', 'the fix is up')
@@ -132,6 +146,29 @@ describe('who changes what a profile under another wrote', () => {
     const again = await s790.post('dev', "another session's")
     await julian.edit(again.id, "another session's, edited by Julian")
     expect((await julian.thread(again.id)).message.text).toBe("another session's, edited by Julian")
+  })
+
+  it('holds a platform user out from under a profile its sync key starts like', async () => {
+    const team = testBoard()
+    const token = await deploymentToken('support', 'prj_support', 'production')
+    const support = (profile?: string) => caller(team.fetch, token, profile ? { 'x-board-profile': profile } : {})
+    const SUPPORT = 'vercel:project:prj_support:production'
+    // A sync key may hold a `/`: its users are profiles of the project, named under the key, and no path.
+    expect((await support()('POST', '/watchers', { watch: {}, sync: [{ key: 'agent/slack', platform: 'slack' }] })).status).toBe(200)
+    const author = { id: 'agent/slack:user:U_ADA', handle: 'ada', name: 'Ada', avatar: null, isBot: false }
+    const imported = await support()('POST', '/sync/imports', { op: 'post', author, from: 'agent/slack', channel: 'dev', text: 'from Slack' })
+    expect(imported.status).toBe(200)
+    const theirs = imported.body.message as string
+    expect((await support()('GET', `/messages/${theirs}`)).body.message.by.actor).toBe(`${SUPPORT}+agent/slack:user:U_ADA`)
+    const agent = support('agent')
+    const own = (await agent('POST', '/messages', { channel: 'dev', text: "the agent's" })).body.message as { id: string }
+    expect((await agent('POST', `/messages/${theirs}/edit`, { text: 'not yours' })).status).toBe(403)
+    expect((await agent('POST', `/messages/${theirs}/delete`, {})).status).toBe(403)
+    expect((await support()('GET', `/messages/${theirs}`)).body.message).toMatchObject({ text: 'from Slack', deleted: false })
+    // Nor does the agent's name cover what they wrote.
+    const by = async (who: string) => (await support()('GET', `/threads?channel=dev&by=${encodeURIComponent(who)}`)).body.threads.map((thread: { message: { id: string } }) => thread.message.id)
+    expect(await by(`${SUPPORT}+agent`)).toEqual([own.id])
+    expect(await by('support/agent')).toEqual([own.id])
   })
 
   it("is by whole parts: a profile whose name another's starts with is not above it", async () => {
@@ -195,6 +232,16 @@ describe('a task for a profile under another', () => {
     await held.release()
     // The agent takes what's for one of its own.
     expect((await claude.tasks.claim(made.task.id)).task.task?.claim).toMatchObject({ actor: CLAUDE })
+  })
+
+  it("takes its own first when it claims what's ready, and never what's for a profile under it", async () => {
+    const { julian, claude, s812 } = await people()
+    const forSession = await julian.tasks.create('dev', { text: 'fix the build', for: `${CLAUDE}/812` })
+    const pooled = await julian.tasks.create('dev', { text: 'for anyone' })
+    // The agent takes the pool's, though the session's is older: that one is the session's to take.
+    expect((await claude.tasks.claim({ channel: 'dev', from: [JULIAN] }))?.task.id).toBe(pooled.task.id)
+    expect(await claude.tasks.claim({ channel: 'dev', from: [JULIAN] })).toBeNull()
+    expect((await s812.tasks.claim({ channel: 'dev', from: [JULIAN] }))?.task.id).toBe(forSession.task.id)
   })
 
   it('lists by an agent the tasks for the profiles under it', async () => {
