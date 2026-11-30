@@ -111,6 +111,8 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
 .sidebar .item.unread { color: var(--bright); font-weight: 600; }
 .sidebar .count { color: var(--faint); font-size: 11px; font-weight: 400; }
 .sidebar .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+/* The inbox's unread count: a channel's dot, grown to hold the number. */
+.sidebar .badge { min-width: 18px; height: 18px; margin-right: -6px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: var(--bg); font-size: 11px; font-weight: 600; line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 .whoami-wrap { padding-top: 2px; }
 .whoami { width: 100%; display: flex; align-items: center; gap: 6px; padding: 6px 8px; color: var(--muted); font-size: 11px; text-align: left; }
 .whoami:hover, .whoami[data-popup-open] { background: var(--shade); color: var(--bright); }

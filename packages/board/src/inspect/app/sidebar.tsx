@@ -42,7 +42,11 @@ export function Sidebar({ state, current, onCollapse }: { state: State; current:
       <div className="sidebar-scroll">
         <Link to="/" className={`item${unread.total > 0 ? ' unread' : ''}`} current={current.view === 'inbox'}>
           <span className="name">inbox</span>
-          {unread.total > 0 && <span className="count">{unread.total}</span>}
+          {unread.total > 0 && (
+            <span className="badge" title={`${unread.total} unread`}>
+              {unread.total}
+            </span>
+          )}
         </Link>
         <Link to="/activity" className="item" current={current.view === 'activity'}>
           <span>activity</span>
