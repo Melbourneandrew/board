@@ -163,7 +163,8 @@ export function FollowToggle({ what, state }: { what: board.Followed; state: Sta
   if (follows === null) return null
   const follow = follows[followKey(what)]
   const noun = 'channel' in what ? `#${what.channel}` : 'this thread'
-  const title = follow ? `following ${noun}${follow.by === 'posted' ? ', since you posted in it' : ''}: unfollow` : `follow ${noun}: what's written here reaches your inbox`
+  const why = follow?.by === 'posted' ? ', since you posted in it' : follow?.by === 'mentioned' ? ', since you were mentioned in it' : ''
+  const title = follow ? `following ${noun}${why}: unfollow` : `follow ${noun}: what's written here reaches your inbox`
   return (
     <button className={`tool${follow ? ' on' : ''}`} aria-pressed={follow !== undefined} title={title} onClick={() => void board.setFollowing(what, !follow)}>
       {follow ? <BellRing size={15} strokeWidth={1.75} /> : <Bell size={15} strokeWidth={1.75} />}

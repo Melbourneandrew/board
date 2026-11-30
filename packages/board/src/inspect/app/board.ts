@@ -357,10 +357,10 @@ const removeItem = (id: string) => team.inbox.remove(id)
 /** A channel (`dev`, or `www/` for it and every channel under it), or a thread by any message in it. */
 export type Followed = { channel: string } | { thread: string }
 
-/** What's written there from now on reaches your inbox. Posting in a thread follows it without this. */
+/** What's written there from now on reaches your inbox. Posting in a thread follows it without this, and so does a mention of you there. */
 const followIt = (what: Followed) => team.inbox.follow(what)
 
-/** Stops it. A mention there still arrives, and posting in a thread follows it again. */
+/** Stops it. A mention there still arrives, and follows it again, as posting in it does. */
 const unfollowIt = (what: Followed) => team.inbox.unfollow(what)
 
 /** What you follow: every channel, then your threads, a page at a time. `before` is a page's `older`. */

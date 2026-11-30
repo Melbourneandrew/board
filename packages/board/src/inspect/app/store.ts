@@ -2,7 +2,7 @@ import type { ActorView, BlockView, BoardEventView, ChannelView, Discovery, Foll
 // `@vercel/board/schemas`, in an app of yours.
 import { findBlocks } from '../../contract/blocks.ts'
 import { canonicalEmoji } from '../../contract/emoji.ts'
-import { mentionsMe } from '../../contract/mentions.ts'
+import { mentionedActors, mentionsMe } from '../../contract/mentions.ts'
 import type { ScheduleTiming } from '../../server/index.default.ts'
 import { shownName } from './words.ts'
 
@@ -947,10 +947,16 @@ export function unfollowed(state: State, key: string): State {
   return { ...state, inbox: { ...state.inbox, follows } }
 }
 
-/** Posting in a thread follows it: a post by the inbox's reader, as the feed brings it, says so without asking the board. */
+/**
+ * Posting in a thread follows it, and so does a message there that mentions its reader: a post the
+ * feed brings says either without asking the board. A note kept on the board reaches profiles
+ * only, so it names no person into a thread.
+ */
 function postFollows(state: State, message: MessageView): State {
   const { reader, follows } = state.inbox
   const thread = message.re ?? message.id
-  if (follows === null || message.by.actor !== reader || follows[thread]) return state
-  return following(state, [{ thread, by: 'posted', at: message.createdAt }])
+  if (follows === null || reader === null) return state
+  if (message.by.actor === reader) return follows[thread]?.by === 'posted' ? state : following(state, [{ thread, by: 'posted', at: message.createdAt }])
+  if (follows[thread] || (message.noSync && !state.me?.profile) || !mentionedActors(message.text).includes(reader)) return state
+  return following(state, [{ thread, by: 'mentioned', at: message.createdAt }])
 }

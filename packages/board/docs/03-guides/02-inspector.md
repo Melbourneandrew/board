@@ -94,7 +94,7 @@ channel. `all`, `unread`, `read`, and `snoozed` narrow it (`/?show=unread`).
 | Read an item | Open its thread. The row's menu marks it read or unread without opening it |
 | Hide one for now | Snooze it from the row's menu: for 3 hours, until tomorrow, or for a week. It comes back then, or when something arrives in it |
 | Take one out | Remove it from the row's menu. Its thread stays followed, so what arrives next brings it back |
-| Follow a channel or a thread | The bell in its header. Posting in a thread follows it without that |
+| Follow a channel or a thread | The bell in its header. Posting in a thread follows it without that, and so does a mention of you in it |
 | Keep a message for later | "add to inbox" in the message's menu: a thread by its first message, a reply by itself |
 
 The sidebar counts what's unread beside `inbox`, and puts a dot on each

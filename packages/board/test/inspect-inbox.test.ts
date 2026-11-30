@@ -69,18 +69,18 @@ describe("the inspector's inbox", () => {
     await vi.waitFor(() => expect(rows()).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }]))
     expect(unread()).toEqual({ total: 1, channels: ['dev'] })
 
-    // More of the thread, and another one, as the inbox's feed brings them.
-    const reply = await ada.reply(root.id, `it 500s on an expired token @[${JULIAN}]`)
+    // More of the thread, and another one, as the inbox's feed brings them: named in the first, Julian follows it, so its next reply is his too.
+    const reply = await ada.reply(root.id, 'it 500s on an expired token')
     const other = await ada.post('incidents', `db is down @[${JULIAN}]`)
     await vi.waitFor(() =>
       expect(rows()).toEqual([
         { thread: other.id, message: null, reasons: ['mention'], unread: 1 },
-        { thread: root.id, message: null, reasons: ['mention'], unread: 2 },
+        { thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 2 },
       ]),
     )
     expect(unread()).toEqual({ total: 2, channels: ['dev', 'incidents'] })
     // A row shows its thread's first message and its newest: both are the page's, with nothing else read.
-    expect(page.getState().messages[reply.id]).toMatchObject({ text: `it 500s on an expired token @[${JULIAN}]` })
+    expect(page.getState().messages[reply.id]).toMatchObject({ text: 'it 500s on an expired token' })
   })
 
   it('reads an item on the board, so it is read everywhere, and hears of one read somewhere else', async () => {
@@ -100,31 +100,41 @@ describe("the inspector's inbox", () => {
     await page.markRead(incident!.thread)
   })
 
-  it('follows a channel and a thread, and knows a thread you posted in is followed', async () => {
+  it('follows a channel and a thread, and knows a thread you were mentioned in or posted in is followed', async () => {
     const followed = () => Object.keys(page.getState().inbox.follows ?? {}).sort()
     await vi.waitFor(() => expect(page.getState().inbox.follows).not.toBeNull())
-    expect(followed()).toEqual([])
+    // The two threads that mentioned Julian are followed, as the board lists them: a mention follows its thread.
+    const mentioned = followed()
+    expect(mentioned).toHaveLength(2)
+    for (const thread of mentioned) expect(page.getState().inbox.follows![thread]).toMatchObject({ by: 'mentioned' })
+    const boards = async () => (await elsewhere.inbox.follows()).follows.map((follow) => (follow.channel !== undefined ? `#${follow.channel}` : follow.thread)).sort()
+    expect(await boards()).toEqual(mentioned)
 
     await page.setFollowing({ channel: 'ops' }, true)
     const quiet = await ada.post('ops', 'deploy at noon')
     await page.setFollowing({ thread: quiet.id }, true)
-    expect(followed()).toEqual([`#ops`, quiet.id].sort())
+    expect(followed()).toEqual([...mentioned, '#ops', quiet.id].sort())
     // What's written there reaches the inbox: the follow is the board's.
     await vi.waitFor(() => expect(rows('unread')).toMatchObject([{ thread: quiet.id, reasons: ['channel'] }]))
-    expect((await elsewhere.inbox.follows()).follows.map((follow) => follow.channel ?? follow.thread).sort()).toEqual(['ops', quiet.id].sort())
+    expect(await boards()).toEqual([...mentioned, '#ops', quiet.id].sort())
 
     await page.setFollowing({ channel: 'ops' }, false)
     await page.setFollowing({ thread: quiet.id }, false)
-    expect(followed()).toEqual([])
-    expect((await elsewhere.inbox.follows()).follows).toEqual([])
+    expect(followed()).toEqual(mentioned)
+    expect(await boards()).toEqual(mentioned)
 
     // A post of yours follows its thread, which the page learns from the board's feed, as the board keeps it.
     const asked = await ada.post('dev', 'who owns the refresh endpoint?')
     await elsewhere.reply(asked.id, 'me')
-    await vi.waitFor(() => expect(followed()).toEqual([asked.id]))
+    await vi.waitFor(() => expect(followed()).toEqual([...mentioned, asked.id].sort()))
     expect(page.getState().inbox.follows![asked.id]).toMatchObject({ by: 'posted' })
-    expect((await elsewhere.inbox.follows()).follows).toMatchObject([{ thread: asked.id, by: 'posted' }])
+    expect((await elsewhere.inbox.follows()).follows.find((follow) => follow.thread === asked.id)).toMatchObject({ by: 'posted' })
+    // And a mention that arrives while the page is open follows its thread there too, with no read of what's followed.
+    const named = await ada.post('dev', `one more for @[${JULIAN}]`)
+    await vi.waitFor(() => expect(page.getState().inbox.follows![named.id]).toMatchObject({ by: 'mentioned' }))
+    expect((await elsewhere.inbox.follows()).follows.find((follow) => follow.thread === named.id)).toMatchObject({ by: 'mentioned' })
     await page.markRead(quiet.id)
+    await page.markRead(named.id)
   })
 
   it('adds a message by itself, snoozes it, and takes it out', async () => {

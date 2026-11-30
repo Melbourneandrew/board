@@ -707,7 +707,8 @@ describe("the inspector's inbox", () => {
     expect([unread.total, [...unread.channels]]).toEqual([2, ['dev']])
   })
 
-  it('knows what its reader follows: what the board listed, what a write answered, and a thread they post in', () => {
+  it('knows what its reader follows: what the board listed, what a write answered, a thread they post in, and one that mentions them', () => {
+    const ada = { actor: 'vercel:user:u_ada', principal: 'vercel:user:u_ada', profile: null }
     let state = store.following(mine, [
       { channel: 'www/', by: 'asked', at: '2026-10-01T00:00:00.000Z' },
       { thread: '7', by: 'asked', at: '2026-10-01T00:00:00.000Z' },
@@ -716,12 +717,23 @@ describe("the inspector's inbox", () => {
     // Posting in a thread follows it, and the feed brings the post: a reply follows its thread, by its root.
     state = store.applyEvent(state, postedEvent(message(9, { re: '8' })))
     expect(state.inbox.follows?.['8']).toMatchObject({ thread: '8', by: 'posted' })
-    // Someone else's post follows nothing for this reader, and one in a thread followed already changes nothing.
-    state = store.applyEvent(state, postedEvent(message(10, { by: { actor: 'vercel:user:u_ada', principal: 'vercel:user:u_ada', profile: null } })))
+    // Someone else's post follows nothing for this reader, and their own in a thread they asked for is how they follow it now, as the board says it.
+    state = store.applyEvent(state, postedEvent(message(10, { by: ada })))
     state = store.applyEvent(state, postedEvent(message(11, { re: '7' })))
     expect(Object.keys(state.inbox.follows ?? {}).sort()).toEqual(['#www/', '7', '8'])
-    expect(state.inbox.follows?.['7']?.by).toBe('asked')
-    expect(Object.keys(store.unfollowed(state, '#www/').inbox.follows ?? {}).sort()).toEqual(['7', '8'])
+    expect(state.inbox.follows?.['7']?.by).toBe('posted')
+    // A message that mentions them follows its thread too, and one in a thread followed already changes nothing.
+    state = store.applyEvent(state, postedEvent(message(13, { re: '12', by: ada, text: `@[${ME}] can you look?` })))
+    expect(state.inbox.follows?.['12']).toMatchObject({ thread: '12', by: 'mentioned' })
+    state = store.applyEvent(state, postedEvent(message(14, { re: '8', by: ada, text: `@[${ME}] and here` })))
+    expect(state.inbox.follows?.['8']?.by).toBe('posted')
+    // Naming someone else follows nothing, and a note kept on the board names no person into a thread: it reaches profiles only.
+    state = store.applyEvent(state, postedEvent(message(15, { by: ada, text: `@[${CLAUDE}] over to you` })))
+    state = store.applyEvent(state, postedEvent(message(16, { by: ada, noSync: true, text: `@[${ME}] between agents` })))
+    expect(Object.keys(state.inbox.follows ?? {}).sort()).toEqual(['#www/', '12', '7', '8'])
+    const asClaude: store.State = { ...store.following({ ...mine, inbox: { ...mine.inbox, reader: CLAUDE } }, []), me: { ...(mine.me ?? ({} as NonNullable<store.State['me']>)), actor: CLAUDE, profile: 'claude' } }
+    expect(store.applyEvent(asClaude, postedEvent(message(17, { by: ada, noSync: true, text: `@[${CLAUDE}] between agents` }))).inbox.follows?.['17']).toMatchObject({ by: 'mentioned' })
+    expect(Object.keys(store.unfollowed(state, '#www/').inbox.follows ?? {}).sort()).toEqual(['12', '7', '8'])
     // Before the board has listed them, a post is no news of what's followed: the list is still to come.
     expect(store.applyEvent(mine, postedEvent(message(12))).inbox.follows).toBeNull()
   })
