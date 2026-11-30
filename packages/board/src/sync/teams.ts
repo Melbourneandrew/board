@@ -83,9 +83,17 @@ function linkOf(text: string): { kind: string; channel: string; rest: string[]; 
   if (!TEAMS_HOST.test(url.hostname)) return null
   const [, l, kind, id, ...rest] = url.pathname.split('/')
   if (l !== 'l' || !kind || !id) return null
-  const conversation = decodeURIComponent(id)
+  let conversation: string
+  let after: string[]
+  try {
+    conversation = decodeURIComponent(id)
+    after = rest.map(decodeURIComponent)
+  } catch {
+    // A pasted link cut short, or a `%` that isn't an escape: not a link board can read.
+    return null
+  }
   if (!CONVERSATION.test(conversation)) return null
-  return { kind, channel: channelOf(nativeOf(conversation)), rest: rest.map(decodeURIComponent), params: url.searchParams }
+  return { kind, channel: channelOf(nativeOf(conversation)), rest: after, params: url.searchParams }
 }
 
 /** A channel or chat as the board names it, from its ID with or without `19:`, or its link. */
@@ -100,14 +108,28 @@ function channelFrom(key: string): string | null {
 type Activity = {
   id?: string
   type?: string
+  serviceUrl?: string
+  replyToId?: string
   from?: { id?: string; name?: string; aadObjectId?: string; role?: string }
+  conversation?: { id?: string }
   channelData?: { eventType?: string }
 }
 
-/** The adapter's own parsing, for the edits and deletes it doesn't emit. */
-type TeamsAdapter = Adapter & { parseMessage(raw: unknown): ChatMessage }
+/** Longer than an inbox event ID may be (`INBOX_EVENT_ID_MAX`). */
+const EVENT_ID_MAX = 300
+
+/**
+ * The adapter's own parsing, for the edits and deletes it doesn't emit, and its Bot Framework
+ * client, for who reacted.
+ */
+type TeamsAdapter = Adapter & {
+  parseMessage(raw: unknown): ChatMessage
+  app: { apiFor(serviceUrl: string): { conversations: { getMemberById(conversation: string, member: string): Promise<{ name?: string }> } } }
+}
 
 export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
+  private readonly teams: TeamsAdapter
+
   constructor(given: TeamsOptions, sync: SyncFn<TeamsEvent>) {
     const adapter = (typeof given.adapter === 'string'
       ? createTeamsAdapter({ ...connectTeamsAdapter(given.adapter), userName: 'board' })
@@ -157,24 +179,39 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
           : [{ kind: 'deleted', thread: message.threadId, message: message.id, raw: activity }]
       },
     }, sync)
+    this.teams = adapter
   }
 
-  /** `abc@thread.tacv2`, `19:abc@thread.tacv2`, or a channel's link: Teams names channels by ID, not by name. */
+  /**
+   * `abc@thread.tacv2`, `19:abc@thread.tacv2`, or a channel's link: Teams names channels by ID, not
+   * by name. A chat isn't one: it's one conversation, so a mirror's every new root would claim the
+   * same thread. Skipped like a channel that doesn't exist; `vb sync` joins a thread to it.
+   */
   override async resolveChannel(key: string) {
     const channel = channelFrom(key)
     if (!channel) throw new UnreadableError('channel_not_found', `name a Teams channel by its ID (19:…@thread.tacv2) or its link, not ${key}`)
+    if (!isChannel(channel)) throw new UnreadableError('channel_not_found', `${key} is a Teams chat, one conversation: sync a board thread to it with vb sync instead`)
     return channel
   }
 
-  /** A channel or chat, as `resolveChannel` reads it, or a post: `abc@thread.tacv2:<root>`, or a message's link. */
+  /**
+   * A channel, as `resolveChannel` reads it, or a thread: a post (`abc@thread.tacv2:<root>`), a
+   * chat, or a message's link.
+   */
   override async resolveTarget(target: string): Promise<ResolvedTarget> {
     const located = this.locate(target)
-    if (located) return { target: located.thread, channel: channelOf(located.thread), kind: located.thread === channelOf(located.thread) ? 'channel' : 'thread' }
+    if (located) return this.targetFor(located.thread)
     const post = /^(?:19:)?([^:;]+@[^:;]+?)(?::|;messageid=)(\d+)$/i.exec(target.trim())
     if (post && isChannel(post[1]!)) return { target: `${post[1]}:${post[2]}`, channel: post[1]!, kind: 'thread' }
     const channel = channelFrom(target)
     if (!channel) throw new Error(`invalid Teams target: ${target}`)
-    return { target: channel, channel, kind: 'channel' }
+    return this.targetFor(channel)
+  }
+
+  /** A native ID as a target: a channel starts posts, and a post or a chat is a thread. */
+  private targetFor(native: string): ResolvedTarget {
+    const channel = channelOf(native)
+    return { target: native, channel, kind: native === channel && isChannel(channel) ? 'channel' : 'thread' }
   }
 
   /**
@@ -212,24 +249,46 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
 
   /**
    * A reaction by the activity that brought it: Teams sends one for each change, and the same one
-   * again on a redelivery.
+   * again on a redelivery. One activity holds each emoji added or removed, so the activity, the
+   * emoji, and which way say which. Hashed when that runs past what an inbox event ID may be.
    */
   override eventId(key: string, input: ChatInput): string {
     if (input.kind !== 'reaction') return super.eventId(key, input)
     const reaction = input.reaction
     const activity = (reaction.raw as Activity | null)?.id ?? this.deliveryHash()
-    return `reaction:${key}:${this.toNative(reaction.threadId)}|${reaction.messageId}|${reaction.rawEmoji}|${reaction.user.userId}|${reaction.added}|${activity}`
+    const id = `reaction:${key}:${this.toNative(reaction.threadId)}|${reaction.messageId}|${reaction.rawEmoji}|${reaction.added}|${activity}`
+    return id.length <= EVENT_ID_MAX ? id : `reaction:${key}:${createHash('sha256').update(id).digest('base64url')}`
   }
 
   /**
-   * A reaction on the message it's on: the adapter takes a post's root from the conversation ID
-   * before the message Teams says was reacted to (`replyToId`), so a reply's reaction lands on its
-   * root.
+   * A reaction on the message it's on, by who it's from. The adapter takes a post's root from the
+   * conversation ID before the message Teams says was reacted to (`replyToId`), so a reply's
+   * reaction would land on its root. And Teams may leave the reacting person's name out, which the
+   * adapter fills in as `unknown`: the board would rename them that, so their name is asked of the
+   * conversation's members, as the adapter does for a message's author.
    */
   protected override async normalize(key: string, input: ChatInput) {
     if (input.kind !== 'reaction') return super.normalize(key, input)
-    const reacted = (input.reaction.raw as { replyToId?: string } | null)?.replyToId
-    return super.normalize(key, reacted ? { kind: 'reaction', reaction: { ...input.reaction, messageId: reacted } } : input)
+    const activity = (input.reaction.raw ?? {}) as Activity
+    const reacted = activity.replyToId
+    const received = await super.normalize(key, reacted ? { kind: 'reaction', reaction: { ...input.reaction, messageId: reacted } } : input)
+    if (activity.from?.name || received.event.kind !== 'reaction') return received
+    const name = await this.memberName(activity)
+    const author = { ...received.event.author, handle: name, name }
+    return { ...received, event: { ...received.event, author } }
+  }
+
+  /** A reacting person's name from the conversation's members, or their ID when Teams won't say. */
+  private async memberName(activity: Activity): Promise<string> {
+    const id = activity.from?.id
+    if (!id) return 'unknown'
+    try {
+      const { serviceUrl, conversation } = activity
+      if (!serviceUrl || !conversation?.id) return id
+      return (await this.teams.app.apiFor(serviceUrl).conversations.getMemberById(conversation.id, id)).name || id
+    } catch {
+      return id
+    }
   }
 
   private deliveryHash(): string {

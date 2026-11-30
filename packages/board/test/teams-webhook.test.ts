@@ -13,12 +13,15 @@ const ROOT = '1727000000001'
 /** The Teams SDK reads its token's claims, so it has to look like one. */
 const BOT_TOKEN = ['{"alg":"none"}', JSON.stringify({ aud: 'https://api.botframework.com', exp: 4102444800 }), ''].map((part) => Buffer.from(part).toString('base64url')).join('.')
 const ada = { id: '29:ada', name: 'Ada Lovelace', aadObjectId: 'aad-ada' }
+/** Who reacted, as Teams says it in a reaction: no name. */
+const reacting = { id: ada.id, aadObjectId: ada.aadObjectId }
 
 type Call = { method: string; path: string; body: Record<string, unknown> }
 
 /** Bot Framework's connector API, served locally: answers what the adapter asks, and records each call. */
 async function botFramework() {
   const calls: Call[] = []
+  const members = { down: false }
   let next = 1727000000100
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = []
@@ -28,6 +31,10 @@ async function botFramework() {
     calls.push({ method: request.method!, path, body: text ? JSON.parse(text) as Record<string, unknown> : {} })
     response.setHeader('content-type', 'application/json')
     if (request.method === 'GET' && path.includes('/members/')) {
+      if (members.down) {
+        response.statusCode = 503
+        return response.end('{}')
+      }
       return response.end(JSON.stringify({ id: ada.id, name: ada.name, aadObjectId: ada.aadObjectId, userPrincipalName: 'ada@acme.com' }))
     }
     response.end(JSON.stringify(request.method === 'POST' && path.endsWith('/activities') ? { id: String(++next) } : {}))
@@ -37,7 +44,7 @@ async function botFramework() {
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
   /** What the bot sent: each call's verb, conversation, and text. */
   const sent = () => calls.filter((call) => call.path.includes('/activities') && !call.path.includes('/reactions/')).map((call) => ({ method: call.method, path: call.path, text: call.body.text }))
-  return { url, calls, sent }
+  return { url, calls, sent, members }
 }
 const servers: ReturnType<typeof createServer>[] = []
 afterEach(async () => {
@@ -64,17 +71,22 @@ async function setup() {
     const response = await provider.receive('teams', request(body), async (event) => void received.push(event))
     return { status: response.status, received }
   }
-  const say = (id: string, text: string, post = ROOT) => activity({ type: 'message', id, text, textFormat: 'markdown', ...(id === post ? {} : { replyToId: post }) }, post)
+  /** A message as Teams sends it: HTML, with the bot's @mention in it. */
+  const say = (id: string, html: string, post = ROOT) => activity({
+    type: 'message', id, text: `<p><at>board</at> ${html}</p>`, textFormat: 'plain',
+    entities: [{ type: 'mention', text: '<at>board</at>', mentioned: { id: `28:${APP}`, name: 'board' } }],
+    ...(id === post ? {} : { replyToId: post }),
+  }, post)
   return { api, provider, activity, request, send, say }
 }
 
 it('imports a post in a channel as a thread, its root and its replies, by the board IDs Teams has', async () => {
   const { send, say } = await setup()
-  const root = await send(say(ROOT, 'Checkout is **down**'))
+  const root = await send(say(ROOT, 'Checkout is <strong>down</strong>'))
   expect(root.status).toBe(200)
   expect(root.received.map((r) => r.event)).toMatchObject([{
     kind: 'message', channel: `teams:${CHANNEL}`, thread: `teams:${CHANNEL}:${ROOT}`, subthread: null,
-    message: ROOT, isRoot: true, text: 'Checkout is **down**',
+    message: ROOT, isRoot: true, text: expect.stringMatching(/^@?board Checkout is \*\*down\*\*$/),
     author: { id: 'teams:user:aad-ada', handle: 'Ada Lovelace', name: 'Ada Lovelace', avatar: null, isBot: false },
   }])
   const reply = await send(say('1727000000002', 'on it'))
@@ -101,7 +113,7 @@ it("ignores edits to the board's own messages, which it already has", async () =
 
 it('knows a reaction by the activity that brought it, so a redelivery is the same one', async () => {
   const { send, activity } = await setup()
-  const like = activity({ type: 'messageReaction', id: 'activity-1', replyToId: '1727000000002', reactionsAdded: [{ type: 'like' }] })
+  const like = activity({ type: 'messageReaction', id: 'activity-1', from: reacting, replyToId: '1727000000002', reactionsAdded: [{ type: 'like' }] })
   const first = await send(like)
   const again = await send(like)
   const removed = await send({ ...like, id: 'activity-2', reactionsAdded: undefined, reactionsRemoved: [{ type: 'like' }] })
@@ -111,11 +123,32 @@ it('knows a reaction by the activity that brought it, so a redelivery is the sam
   expect(removed.received[0]!.dedupe).not.toBe(first.received[0]!.dedupe)
 })
 
+it("names who reacted from the conversation's members, since a reaction doesn't, so the board never renames them", async () => {
+  const { api, send, activity } = await setup()
+  const like = activity({ type: 'messageReaction', id: 'activity-1', from: reacting, replyToId: '1727000000002', reactionsAdded: [{ type: 'like' }] })
+  const { received } = await send(like)
+  expect(received[0]!.event).toMatchObject({ author: { id: 'teams:user:aad-ada', handle: 'Ada Lovelace', name: 'Ada Lovelace' } })
+  // When Teams won't say, their Bot Framework ID, never "unknown".
+  api.members.down = true
+  const fallback = await send({ ...like, id: 'activity-3' })
+  expect(fallback.received[0]!.event).toMatchObject({ author: { id: 'teams:user:aad-ada', handle: ada.id, name: ada.id } })
+})
+
+it('keeps a reaction ID within what an inbox event ID may be, however long its parts', async () => {
+  const { send, activity } = await setup()
+  const user = { id: `29:${'1'.repeat(160)}`, aadObjectId: 'aad-ada' }
+  const long = activity({ type: 'messageReaction', id: `f:${'a'.repeat(250)}`, from: user, replyToId: '1727000000002', reactionsAdded: [{ type: `2705_${'whiteheavycheckmark'.repeat(4)}` }] })
+  const first = await send(long)
+  const again = await send(long)
+  expect(first.received[0]!.dedupe.length).toBeLessThanOrEqual(300)
+  expect(again.received[0]!.dedupe).toBe(first.received[0]!.dedupe)
+})
+
 it('types events for sync functions as Teams events', async () => {
   const { provider, send, say } = await setup()
   const { received } = await send(say(ROOT, 'hi'))
   expect(provider.event({ id: '812', key: 'teams', event: received[0]!.event, raw: received[0]!.raw }))
-    .toMatchObject({ type: 'message', platform: 'teams', channel: `teams:${CHANNEL}`, thread: `teams:${CHANNEL}:${ROOT}`, text: 'hi' })
+    .toMatchObject({ type: 'message', platform: 'teams', channel: `teams:${CHANNEL}`, thread: `teams:${CHANNEL}:${ROOT}`, text: expect.stringMatching(/hi$/) })
 })
 
 it('names channels by ID, with or without 19:, or by link, and posts by ID or link', async () => {
@@ -131,6 +164,9 @@ it('names channels by ID, with or without 19:, or by link, and posts by ID or li
   await expect(provider.resolveTarget(reply)).resolves.toEqual(post)
   await expect(provider.resolveTarget(link)).resolves.toEqual({ target: CHANNEL, channel: CHANNEL, kind: 'channel' })
   await expect(provider.resolveTarget('General')).rejects.toThrow('invalid Teams target')
+  // A link cut short, or a `%` that isn't an escape, isn't one board can read.
+  await expect(provider.resolveTarget('https://teams.microsoft.com/l/channel/19%3aabc%4/General')).rejects.toThrow('invalid Teams target')
+  expect(provider.locate('https://teams.microsoft.com/l/message/19:abc@thread.tacv2/100%')).toBeNull()
 
   expect(provider.locate(reply)).toEqual({ thread: `${CHANNEL}:${ROOT}`, message: '1727000000002' })
   expect(provider.locate(`https://teams.microsoft.com/l/message/19:${CHANNEL}/${ROOT}?parentMessageId=${ROOT}`)).toEqual({ thread: `${CHANNEL}:${ROOT}`, message: ROOT })
@@ -169,7 +205,7 @@ it('mirrors a channel both ways on a board', async () => {
   const read = async () => (await julian('GET', '/messages?channel=dev')).body.messages as { id: string; text: string; re: string | null }[]
 
   expect((await board.fetch(request(say(ROOT, 'Checkout is down')))).status).toBe(200)
-  await vi.waitFor(async () => expect((await read()).map((m) => m.text)).toEqual(['Checkout is down']))
+  await vi.waitFor(async () => expect((await read()).map((m) => m.text)).toEqual(['@board Checkout is down']))
   const [root] = await read()
   expect((await julian('POST', '/messages', { re: root!.id, text: 'looking' })).status).toBe(201)
   await vi.waitFor(() => expect(api.sent()).toMatchObject([{ method: 'POST', path: `/v3/conversations/19:${CHANNEL};messageid=${ROOT}/activities` }]))
@@ -187,4 +223,41 @@ it('starts a Teams post for a new root in a mirrored channel, and keeps its repl
   await julian('POST', '/messages', { re: body.message.id, text: 'moved to 18:00' })
   await vi.waitFor(() => expect(api.sent()).toHaveLength(2))
   expect(api.sent()[1]).toMatchObject({ method: 'POST', path: `/v3/conversations/19:${CHANNEL};messageid=1727000000101/activities`, text: expect.stringContaining('moved to 18:00') })
+})
+
+it('syncs an edit and a delete on Teams to the board', async () => {
+  const { provider, request, say, activity } = await setup()
+  const board = testBoard({ sync: { teams: provider } })
+  const julian = caller(board.fetch, await personToken())
+  const replies = async () => {
+    const [root] = (await julian('GET', '/messages?channel=dev')).body.messages as { id: string }[]
+    const thread = (await julian('GET', `/messages/${root!.id}`)).body as { message: { text: string }; replies: { text: string }[] }
+    return [thread.message, ...thread.replies]
+  }
+  await board.fetch(request(say(ROOT, 'Checkout is down')))
+  await board.fetch(request(say('1727000000002', 'on it')))
+  await vi.waitFor(async () => expect((await replies()).map((m) => m.text)).toEqual([expect.stringMatching(/Checkout is down$/), expect.stringMatching(/on it$/)]))
+
+  await board.fetch(request(activity({ type: 'messageUpdate', id: '1727000000002', text: '<p>on it, 10 min</p>', textFormat: 'plain', channelData: { eventType: 'editMessage' } })))
+  await vi.waitFor(async () => expect((await replies())[1]!.text).toBe('on it, 10 min'))
+  await board.fetch(request(activity({ type: 'messageDelete', id: '1727000000002', channelData: { eventType: 'softDeleteMessage' } })))
+  // A deleted reply stays in its place, without its text.
+  await vi.waitFor(async () => expect((await replies()).map((m) => m.text)).toEqual([expect.stringMatching(/Checkout is down$/), '']))
+})
+
+it("takes a chat as one conversation: a thread to join, never a channel to mirror", async () => {
+  const { api, provider } = await setup()
+  const chat = 'chat-1@thread.v2'
+  await expect(provider.resolveChannel(`19:${chat}`)).rejects.toMatchObject({ code: 'channel_not_found', message: expect.stringContaining('vb sync') })
+  await expect(provider.resolveTarget(`19:${chat}`)).resolves.toEqual({ target: chat, channel: chat, kind: 'thread' })
+  await expect(provider.resolveTarget(`https://teams.microsoft.com/l/message/19:${chat}/1727000000009`)).resolves.toEqual({ target: chat, channel: chat, kind: 'thread' })
+
+  // Joined by hand, a thread's history stays on the board, and what's said next goes to the chat.
+  const board = testBoard({ sync: { teams: provider } })
+  const julian = caller(board.fetch, await personToken())
+  const { body } = await julian('POST', '/messages', { channel: 'notes', text: 'draft, not for the chat' })
+  expect((await julian('POST', `/messages/${body.message.id}/sync`, { target: `teams:19:${chat}` })).status).toBeLessThan(300)
+  await julian('POST', '/messages', { re: body.message.id, text: 'for the chat' })
+  await vi.waitFor(() => expect(api.sent()).toHaveLength(1))
+  expect(api.sent()[0]).toMatchObject({ method: 'POST', path: `/v3/conversations/19:${chat}/activities`, text: expect.stringContaining('for the chat') })
 })

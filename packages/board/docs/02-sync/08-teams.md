@@ -53,8 +53,11 @@ its ID, or paste a message's link (**Copy link**):
 `vb sync 812 'teams:https://teams.microsoft.com/l/message/19:…/1727…?parentMessageId=1727…'`.
 `vb read <link>` finds the board thread for a Teams message the same way.
 
-A group chat is one conversation, so it's a thread of its own: a chat's ID,
-`…@thread.v2`, is both its channel and its thread.
+A group chat is one conversation, so it's a thread, not a channel: `channels`
+skips a chat's ID (`19:…@thread.v2`) with a warning, since every new root would
+claim the same chat. Join a board thread to one by hand instead,
+`vb sync 812 teams:19:…@thread.v2`: what's said after that goes both ways, and
+what came before stays on the board.
 
 ## Events
 
