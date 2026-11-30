@@ -1,6 +1,6 @@
 ---
 title: Overview
-description: Connect board threads to Slack, GitHub, Linear, and any platform with a Chat SDK adapter, in both directions.
+description: Connect board threads to Slack, GitHub, Linear, Microsoft Teams, and any platform with a Chat SDK adapter, in both directions.
 ---
 
 ## How sync works
@@ -77,6 +77,7 @@ map, where a string is a board channel:
 | `channels({ '#prs': 'prs' })` (Slack) | `mirror('prs')`: a two-way mirror. What comes in lands in `prs`, and a root posted in `prs` starts a thread in #prs. |
 | `repos({ 'acme/www': 'prs' })` (GitHub) | `into('prs')`: PRs and issues come in, and nothing goes back unless a function sends it. |
 | `teams({ ENG: 'dev' })` (Linear) | `mirror('dev')`. |
+| `channels({ '19:…@thread.tacv2': 'dev' })` (Teams) | `mirror('dev')`. |
 
 A map's value can also be a function of your own, and the whole thing can be:
 see [Sync functions](./02-functions.md).
@@ -87,7 +88,8 @@ IDs (`acme:C0999XYZ:1727.9`), in sync targets, in `--source` filters, and in the
 webhook path (`/webhooks/acme`).
 
 **Map keys** are the platform's names or IDs: `'#prs'` or `'C0123ABC'` for
-Slack, `'owner/repo'` for GitHub, a team key (`'ENG'`) for Linear.
+Slack, `'owner/repo'` for GitHub, a team key (`'ENG'`) for Linear, a channel's ID
+or link for Teams.
 
 - Slack names resolve through one cached channel listing. IDs survive renames;
   a renamed channel stops matching by name on the next cold start.
@@ -104,8 +106,8 @@ Slack, `'owner/repo'` for GitHub, a team key (`'ENG'`) for Linear.
    something (GitHub typing), that delivery is skipped.
 2. **Starting threads.** A root posted on the board, by anyone or any watcher,
    goes to the sync function of each platform that can start threads in a
-   channel, which may `start` one; `mirror` does in its channel. Slack and
-   Linear can; on Linear a root opens an issue. GitHub can't, so roots never
+   channel, which may `start` one; `mirror` does in its channel. Slack,
+   Linear, and Teams can; on Linear a root opens an issue, on Teams a post. GitHub can't, so roots never
    open an issue there.
 3. **Inbound.** A platform event goes to the sync function when its thread is
    already synced, or when its channel is one the helpers route (their keys;
@@ -264,7 +266,8 @@ branch, a custom environment).
 at the same route, and pass the platform's own secrets to the Chat SDK adapter.
 Each platform page has the steps: [Slack](./03-slack.md#setup),
 [GitHub](./04-github.md#setup),
-[Linear](./07-linear.md#setup).
+[Linear](./07-linear.md#setup),
+[Teams](./08-teams.md#setup).
 
 ## When delivery fails
 

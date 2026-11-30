@@ -1,0 +1,244 @@
+import { createHash } from 'node:crypto'
+import { createTeamsAdapter, decodeThreadId, encodeThreadId } from '@chat-adapter/teams'
+import { connectTeamsAdapter } from '@vercel/connect/chat'
+import type { Adapter, Author as ChatAuthor, Message as ChatMessage } from 'chat'
+import { z } from 'zod'
+import type { ExternalAuthor } from '../contract/external.ts'
+import { ChatSyncProvider, type ChatInput } from './chat-provider.ts'
+import { envelope, eventSchema } from './events.ts'
+import type { SyncFn } from './fn.ts'
+import { UnreadableError, type ProviderDelivery, type ProviderPost, type ResolvedTarget, type SyncContext } from './provider.ts'
+
+export { channels } from './fn.ts'
+
+export const TeamsEvent = eventSchema('teams', 'message')
+export type TeamsEvent = z.infer<typeof TeamsEvent>
+
+/** Where Bot Framework takes a bot's messages for any tenant in Microsoft's public cloud. */
+export const TEAMS_SERVICE_URL = 'https://smba.trafficmanager.net/teams/'
+
+export type TeamsOptions = {
+  /**
+   * A Vercel Connect connector (`'microsoft-teams/acme'`) holding a Teams bot: board builds the
+   * Chat SDK adapter from it. Or your own adapter from `createTeamsAdapter`.
+   */
+  adapter: Adapter | string
+  /**
+   * The Bot Framework endpoint the board posts to. Microsoft's public cloud unless given; a
+   * sovereign cloud's (GCC, GCC High, DoD) for a bot there.
+   */
+  serviceUrl?: string
+}
+
+/**
+ * Syncs Microsoft Teams with the board: `app` is a Vercel Connect connector
+ * (`'microsoft-teams/acme'`) or the options, and `sync` is what each event does, both ways, like
+ * `channels({ '19:abc@thread.tacv2': 'dev' })`. Each post in a channel is a thread: its replies
+ * are the thread's, and a board root in a mirrored channel starts a post. Add the app to each
+ * team whose channels it syncs.
+ */
+export function teams(app: string | TeamsOptions, sync: SyncFn<TeamsEvent>): TeamsProvider {
+  return new TeamsProvider(typeof app === 'string' ? { adapter: app } : app, sync)
+}
+
+/**
+ * A conversation in a team, or a group chat: `19:<id>@thread.tacv2`, `@thread.skype` for older
+ * channels, `@thread.v2` for chats. A post in a channel adds `;messageid=<root>`.
+ */
+const CONVERSATION = /^19:([^:;]+@[^:;]+)(?:;messageid=(\d+))?$/i
+/** A channel, whose posts are threads of their own; a chat is one conversation. */
+const isChannel = (native: string) => /@thread\.(?:tacv2|skype)$/i.test(native)
+
+/**
+ * A Teams conversation ID as the board's own: `abc@thread.tacv2` for a channel or a chat, and
+ * `abc@thread.tacv2:<root>` for a post in a channel, as Slack's are `C0123:<ts>`. Anything else
+ * (a bot's 1:1 chat, `a:…`) stays as Teams has it.
+ */
+function nativeOf(conversation: string): string {
+  const match = CONVERSATION.exec(conversation)
+  if (!match) return conversation
+  return match[2] ? `${match[1]}:${match[2]}` : match[1]!
+}
+
+/** The board's ID for a channel, a chat, or a post as Teams' conversation ID. */
+function conversationOf(native: string): string {
+  if (!native.includes('@')) return native
+  const at = native.lastIndexOf(':')
+  return at === -1 ? `19:${native}` : `19:${native.slice(0, at)};messageid=${native.slice(at + 1)}`
+}
+
+/** The channel or chat a native ID is in. */
+const channelOf = (native: string) => (native.includes('@') ? native.replace(/:\d+$/, '') : native)
+
+const TEAMS_HOST = /(?:^|\.)teams\.(?:microsoft\.com|cloud\.microsoft|microsoft\.us)$/i
+
+/** A Teams link's channel or chat (`/l/channel/<id>/…`, `/l/chat/<id>/…`, `/l/message/<id>/…`) and what follows it. */
+function linkOf(text: string): { kind: string; channel: string; rest: string[]; params: URLSearchParams } | null {
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    return null
+  }
+  if (!TEAMS_HOST.test(url.hostname)) return null
+  const [, l, kind, id, ...rest] = url.pathname.split('/')
+  if (l !== 'l' || !kind || !id) return null
+  const conversation = decodeURIComponent(id)
+  if (!CONVERSATION.test(conversation)) return null
+  return { kind, channel: channelOf(nativeOf(conversation)), rest: rest.map(decodeURIComponent), params: url.searchParams }
+}
+
+/** A channel or chat as the board names it, from its ID with or without `19:`, or its link. */
+function channelFrom(key: string): string | null {
+  const text = key.trim()
+  const linked = linkOf(text)
+  if (linked) return linked.channel
+  const native = nativeOf(text.startsWith('19:') ? text : `19:${text}`)
+  return native.includes('@') && !native.includes(':') ? native : null
+}
+
+type Activity = {
+  id?: string
+  type?: string
+  from?: { id?: string; name?: string; aadObjectId?: string; role?: string }
+  channelData?: { eventType?: string }
+}
+
+/** The adapter's own parsing, for the edits and deletes it doesn't emit. */
+type TeamsAdapter = Adapter & { parseMessage(raw: unknown): ChatMessage }
+
+export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
+  constructor(given: TeamsOptions, sync: SyncFn<TeamsEvent>) {
+    const adapter = (typeof given.adapter === 'string'
+      ? createTeamsAdapter({ ...connectTeamsAdapter(given.adapter), userName: 'board' })
+      : given.adapter) as unknown as TeamsAdapter
+    const serviceUrl = given.serviceUrl ?? TEAMS_SERVICE_URL
+    super({
+      platform: 'teams',
+      adapter,
+      canStartThreads: true,
+      // Chat SDK's IDs carry the conversation's service URL, base64url-encoded: the board keeps
+      // Teams' own conversation ID, and posts through `serviceUrl`.
+      fromChatId: (id) => nativeOf(decodeThreadId(`teams:${id}`).conversationId),
+      toChatId: (id) => encodeThreadId({ conversationId: conversationOf(id), serviceUrl }).slice('teams:'.length),
+      channelOf,
+      isRoot: (thread, message) => thread.endsWith(`:${message}`),
+      context: () => null,
+      // A person by their Microsoft Entra ID, which is theirs in every bot and every team; Bot
+      // Framework's `29:` ID is only this bot's for them.
+      author: (author: ChatAuthor, raw: unknown): ExternalAuthor => {
+        const from = (raw as Activity | null)?.from
+        // Their display name, the only name a reaction carries too: board makes a handle of it.
+        const handle = author.userName || author.userId
+        return {
+          id: `teams:user:${from?.aadObjectId ?? author.userId}`,
+          handle,
+          name: author.fullName || handle,
+          avatar: null,
+          isBot: author.isBot === true || from?.role === 'bot',
+        }
+      },
+      // The adapter only emits new messages: edits and deletes come through here.
+      missed(_headers, body) {
+        let activity: Activity
+        try {
+          activity = JSON.parse(body) as Activity
+        } catch {
+          return []
+        }
+        const edited = activity.type === 'messageUpdate' && activity.channelData?.eventType === 'editMessage'
+        const deleted = activity.type === 'messageDelete' && activity.channelData?.eventType === 'softDeleteMessage'
+        if (!edited && !deleted) return []
+        const message = adapter.parseMessage(activity)
+        // The board's own: it made the change, so it already has it.
+        if (message.author.isMe) return []
+        return edited
+          ? [{ kind: 'edited', message }]
+          : [{ kind: 'deleted', thread: message.threadId, message: message.id, raw: activity }]
+      },
+    }, sync)
+  }
+
+  /** `abc@thread.tacv2`, `19:abc@thread.tacv2`, or a channel's link: Teams names channels by ID, not by name. */
+  override async resolveChannel(key: string) {
+    const channel = channelFrom(key)
+    if (!channel) throw new UnreadableError('channel_not_found', `name a Teams channel by its ID (19:…@thread.tacv2) or its link, not ${key}`)
+    return channel
+  }
+
+  /** A channel or chat, as `resolveChannel` reads it, or a post: `abc@thread.tacv2:<root>`, or a message's link. */
+  override async resolveTarget(target: string): Promise<ResolvedTarget> {
+    const located = this.locate(target)
+    if (located) return { target: located.thread, channel: channelOf(located.thread), kind: located.thread === channelOf(located.thread) ? 'channel' : 'thread' }
+    const post = /^(?:19:)?([^:;]+@[^:;]+?)(?::|;messageid=)(\d+)$/i.exec(target.trim())
+    if (post && isChannel(post[1]!)) return { target: `${post[1]}:${post[2]}`, channel: post[1]!, kind: 'thread' }
+    const channel = channelFrom(target)
+    if (!channel) throw new Error(`invalid Teams target: ${target}`)
+    return { target: channel, channel, kind: 'channel' }
+  }
+
+  /**
+   * The message a Teams link names (Copy link on a message): in a channel, the post it's in, by
+   * `parentMessageId` for a reply; in a chat, the chat.
+   */
+  override locate(url: string): { thread: string; message: string | null } | null {
+    const link = linkOf(url)
+    if (!link) return null
+    if (link.kind === 'channel' || link.kind === 'chat') return { thread: link.channel, message: null }
+    if (link.kind !== 'message') return null
+    const message = link.rest[0]
+    if (!message || !/^\d+$/.test(message)) return null
+    if (!isChannel(link.channel)) return { thread: link.channel, message }
+    const parent = link.params.get('parentMessageId')
+    const root = parent && /^\d+$/.test(parent) && parent !== '0' ? parent : message
+    return { thread: `${link.channel}:${root}`, message }
+  }
+
+  /**
+   * A root in a mirrored channel starts a post there, which is its own thread: Teams answers with
+   * the message, and its post is the channel's conversation with `;messageid=` it. A chat is one
+   * conversation, so it's its own thread.
+   */
+  override async post(target: string, kind: ResolvedTarget['kind'], post: ProviderPost): Promise<ProviderDelivery> {
+    const sent = await super.post(target, kind, post)
+    if (kind === 'channel' && isChannel(target)) return { ...sent, thread: `${target}:${sent.message}` }
+    return sent
+  }
+
+  // Teams shows a bot typing only in chats; a channel refuses it.
+  override async startTyping(thread: string, latest: string | null, status?: string) {
+    if (!isChannel(channelOf(thread))) await super.startTyping(thread, latest, status)
+  }
+
+  /**
+   * A reaction by the activity that brought it: Teams sends one for each change, and the same one
+   * again on a redelivery.
+   */
+  override eventId(key: string, input: ChatInput): string {
+    if (input.kind !== 'reaction') return super.eventId(key, input)
+    const reaction = input.reaction
+    const activity = (reaction.raw as Activity | null)?.id ?? this.deliveryHash()
+    return `reaction:${key}:${this.toNative(reaction.threadId)}|${reaction.messageId}|${reaction.rawEmoji}|${reaction.user.userId}|${reaction.added}|${activity}`
+  }
+
+  /**
+   * A reaction on the message it's on: the adapter takes a post's root from the conversation ID
+   * before the message Teams says was reacted to (`replyToId`), so a reply's reaction lands on its
+   * root.
+   */
+  protected override async normalize(key: string, input: ChatInput) {
+    if (input.kind !== 'reaction') return super.normalize(key, input)
+    const reacted = (input.reaction.raw as { replyToId?: string } | null)?.replyToId
+    return super.normalize(key, reacted ? { kind: 'reaction', reaction: { ...input.reaction, messageId: reacted } } : input)
+  }
+
+  private deliveryHash(): string {
+    const delivery = this.delivery()
+    if (delivery === null) throw new Error('teams: a reaction outside a webhook has no identity')
+    return createHash('sha256').update(delivery).digest('base64url')
+  }
+
+  override event(context: SyncContext): TeamsEvent {
+    return TeamsEvent.parse(envelope(this.platform, context.key, context.event, context.raw, context.id))
+  }
+}

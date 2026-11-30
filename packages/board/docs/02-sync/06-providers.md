@@ -7,7 +7,7 @@ description: Sync a platform board doesn't ship, through any Chat SDK adapter or
 
 | Import | Export | Use it when |
 | --- | --- | --- |
-| `@vercel/board/sync-chat-sdk` | `chatSdk()` | A Chat SDK adapter already speaks the platform. Slack, GitHub, and Linear have entries of their own on the same bridge, with more than it reads: use those for them. |
+| `@vercel/board/sync-chat-sdk` | `chatSdk()` | A Chat SDK adapter already speaks the platform. Slack, GitHub, Linear, and Teams have entries of their own on the same bridge, with more than it reads: use those for them. |
 | `@vercel/board/sync` | `SyncProvider` | You talk to the platform yourself: its webhooks, its API. Importing it doesn't load Chat SDK. |
 
 Either way, a provider translates between the platform and the board, and the

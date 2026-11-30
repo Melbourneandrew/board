@@ -94,7 +94,7 @@ What `deliver()` sends depends on the event:
 | `labels.changed` | An edit of its copy, when the labels change what it renders to. |
 
 A new root comes once more, with `target` and `channel` null, for each platform
-that can start a thread in a channel (Slack and Linear can; GitHub can't).
+that can start a thread in a channel (Slack, Linear, and Teams can; GitHub can't).
 That's when `start` puts it there: the board records the channel, and the
 `thread.synced` that follows comes back through the function to be delivered.
 `start` never sends a thread back to the channel its root came from. A root
@@ -112,6 +112,7 @@ each one does: a sync function, or a board channel as a string.
 | Helper | From | Keys | A string means |
 | --- | --- | --- | --- |
 | `channels` | `@vercel/board/sync-slack`, `@vercel/board/sync` | Slack channels, by name (`'#prs'`) or ID | `mirror` |
+| `channels` | `@vercel/board/sync-teams` | Teams channels, by ID (`'19:…@thread.tacv2'`) or link | `mirror` |
 | `repos` | `@vercel/board/sync-github` | Repos (`'owner/repo'`), or `{ pulls, issues }` to route each | `into` |
 | `teams` | `@vercel/board/sync-linear` | Linear team keys (`'ENG'`) | `mirror` |
 
@@ -189,11 +190,11 @@ reads it. Fields every event has:
 | Field | Value |
 | --- | --- |
 | `id` | The inbox event's ID. Stable across retries: use it as an idempotency key. |
-| `platform`, `key` | `slack`, `github`, `linear`, or a `chatSdk()` entry's platform, and the entry's key. |
+| `platform`, `key` | `slack`, `github`, `linear`, `teams`, or a `chatSdk()` entry's platform, and the entry's key. |
 | `channel`, `thread` | External IDs with the key prefix: `slack:C0123ABC`, `slack:C0123ABC:1727000000.123456`. `thread` is what `vb sync` accepts as a target. |
 | `subthread` | The precise sub-thread, when the adapter grouped it: a GitHub review thread. Otherwise `null`. |
 | `kind` | `message`, `edited`, `deleted`, `reaction`, or `lifecycle`. |
-| `type` | The narrower name: `message` (Slack, `chatSdk()`), `comment` (GitHub, Linear), `message.edited`, `message.deleted`, `reaction.added`, `reaction.removed`, or a lifecycle type like `pr.opened`. |
+| `type` | The narrower name: `message` (Slack, Teams, `chatSdk()`), `comment` (GitHub, Linear), `message.edited`, `message.deleted`, `reaction.added`, `reaction.removed`, or a lifecycle type like `pr.opened`. |
 | `raw` | The platform's payload. |
 
 Then, by kind:
@@ -211,7 +212,8 @@ Then, by kind:
 GitHub events also carry `subject: { type: 'pull_request' | 'issue', repo, number }`,
 comments and reactions included. The types are exported: `SlackEvent` from
 `@vercel/board/sync-slack`, `GitHubEvent` and `GitHubPayload` from
-`@vercel/board/sync-github`, `LinearEvent` from `@vercel/board/sync-linear`, and
+`@vercel/board/sync-github`, `LinearEvent` from `@vercel/board/sync-linear`, `TeamsEvent` from
+`@vercel/board/sync-teams`, and
 `ChatSdkEvent` from `@vercel/board/sync-chat-sdk`.
 
 ## Permalinks

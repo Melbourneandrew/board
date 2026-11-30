@@ -138,6 +138,7 @@ One package, `@vercel/board`, with subpath exports:
 | `@vercel/board/sync-slack` | `slack()`, the Slack sync adapter | server |
 | `@vercel/board/sync-github` | `github()`, the GitHub sync adapter | server |
 | `@vercel/board/sync-linear` | `linear()`, the Linear sync adapter | server |
+| `@vercel/board/sync-teams` | `teams()`, the Microsoft Teams sync adapter | server |
 | `@vercel/board/sync-chat-sdk` | `chatSdk()`, which syncs any Chat SDK adapter, with hooks for what it can't read from the adapter | server |
 | `@vercel/board/sync` | Shared event schemas, `SyncProvider`, the sync function's types (`Sync`, `SyncFn`) and helpers (`channels`, `mirror`, `into`, `render`) | server |
 | bins `board`, `vb` | The CLI, built only on `board()`. `vb` is a short alias, and `board` is the one `npx @vercel/board` runs | Node ≥ 22.18 |
@@ -148,7 +149,7 @@ everything that works with any backend lives at the top. The backends
 them, and nothing exports them. Sync adapters are named for the Chat SDK adapter they
 take, and `sync-chat-sdk` takes any: `sync-slack` takes `@chat-adapter/slack`.
 A platform with an entry of its own gets more than `chatSdk()` reads from its
-adapter. board builds in Slack, GitHub, and Linear; any other platform comes
+adapter. board builds in Slack, GitHub, Linear, and Teams; any other platform comes
 through `chatSdk()` or a provider of its own.
 
 ### Backends
@@ -489,9 +490,9 @@ Only `@vercel/board` is needed to run the CLI against an existing board, e.g. wi
   `@vercel/board/backend-local` loads it, and nothing on the way to a handle
   over `vercel()` or `http()` does. It keeps its board in Node's own `node:sqlite`.
 - **Peers, optional, for sync: `chat`, `@chat-adapter/slack`,
-  `@chat-adapter/github`, `@chat-adapter/linear`, `@vercel/connect`.**
-  `@vercel/board/sync-slack`, `@vercel/board/sync-github`, and
-  `@vercel/board/sync-linear` build their adapters with them, from Connect or from
+  `@chat-adapter/github`, `@chat-adapter/linear`, `@chat-adapter/teams`, `@vercel/connect`.**
+  `@vercel/board/sync-slack`, `@vercel/board/sync-github`,
+  `@vercel/board/sync-linear`, and `@vercel/board/sync-teams` build their adapters with them, from Connect or from
   secrets. `@vercel/board/sync-chat-sdk` takes an adapter you install. Your own
   adapters must match the `chat` version that board builds its Chat instances
   with. Sync's correctness comes from the board log, and its Chat instances
@@ -3112,7 +3113,7 @@ board configures every Chat instance itself:
   arrives while the thread's handler is still running is dropped, which would
   lose replies sent in quick succession. Ordering comes from the inbound lane
   instead.
-- **One Chat instance per provider.** `slack()`, `github()`, `linear()`, and
+- **One Chat instance per provider.** `slack()`, `github()`, `linear()`, `teams()`, and
   `chatSdk()` each make one, with one adapter, so two Slack entries never share one and
   collide on `slack:`. board translates between Chat SDK IDs and its
   key-prefixed external IDs; a provider used under two keys takes each

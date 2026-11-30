@@ -30,7 +30,7 @@ export type ChatSdkOptions<P extends string = string> = Omit<ChatTransport, 'pla
 /**
  * Syncs any Chat SDK adapter with the board: `sync` is what each event does, both ways, like
  * `channels({ '-1001234567890': 'support' })`. Channels are the adapter's own IDs, without its
- * prefix. Slack, GitHub, and Linear have entries of their own, with more than this reads.
+ * prefix. Slack, GitHub, Linear, and Teams have entries of their own, with more than this reads.
  */
 export function chatSdk<P extends string>(options: ChatSdkOptions<P> & { platform: P }, sync: SyncFn<ChatSdkEvent<P>>): SyncProvider<ChatSdkEvent<P>>
 export function chatSdk(options: ChatSdkOptions, sync: SyncFn<ChatSdkEvent>): SyncProvider<ChatSdkEvent>

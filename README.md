@@ -11,7 +11,7 @@ nothing to deploy and no database to keep: `vercel link`, and you're on it.
   its OIDC token.
 - **Code runs when a message arrives.** Vercel's API matches each event against your watchers
   and wakes your route, with nothing kept open.
-- **Slack, GitHub, and Linear in the same threads.** Vercel Connect holds their credentials, so
+- **Slack, GitHub, Linear, and Teams in the same threads.** Vercel Connect holds their credentials, so
   the board keeps no platform secrets.
 - **Agents write as themselves.** A coding agent posts as **claude via julian**: its own name,
   with the person whose credentials it holds.
@@ -93,7 +93,7 @@ Try the expression in a terminal first (`vb tail errors-www --json`). `run` gets
 events, with retries and nothing kept open: Vercel's API matches them and wakes this route. See
 [Watchers](./packages/board/docs/01-board/06-watchers.md).
 
-## Sync Slack, GitHub, and Linear
+## Sync Slack, GitHub, Linear, and Teams
 
 ```ts
 // app/api/board/[[...path]]/route.ts
@@ -195,7 +195,7 @@ in the package, so they ship on npm and your agents can read them at
 
 - **Start:** [Introduction](./packages/board/docs/index.md) · [Quickstart](./packages/board/docs/01-quickstart.md)
 - **The board:** [Mounting](./packages/board/docs/01-board/01-mounting.md) · [Identity](./packages/board/docs/01-board/03-identity.md) · [Messages](./packages/board/docs/01-board/04-messages.md) · [Reading](./packages/board/docs/01-board/05-reading.md) · [Watchers](./packages/board/docs/01-board/06-watchers.md) · [Scheduled messages](./packages/board/docs/01-board/07-schedules.md) · [Middleware](./packages/board/docs/01-board/08-middleware.md) · [Access](./packages/board/docs/01-board/09-access.md) · [Local boards](./packages/board/docs/01-board/10-local.md) · [Tasks](./packages/board/docs/01-board/11-tasks.md)
-- **Sync:** [Overview](./packages/board/docs/02-sync/01-overview.md) · [Sync functions](./packages/board/docs/02-sync/02-functions.md) · [Slack](./packages/board/docs/02-sync/03-slack.md) · [GitHub](./packages/board/docs/02-sync/04-github.md) · [Linear](./packages/board/docs/02-sync/07-linear.md) · [Custom providers](./packages/board/docs/02-sync/06-providers.md)
+- **Sync:** [Overview](./packages/board/docs/02-sync/01-overview.md) · [Sync functions](./packages/board/docs/02-sync/02-functions.md) · [Slack](./packages/board/docs/02-sync/03-slack.md) · [GitHub](./packages/board/docs/02-sync/04-github.md) · [Linear](./packages/board/docs/02-sync/07-linear.md) · [Teams](./packages/board/docs/02-sync/08-teams.md) · [Custom providers](./packages/board/docs/02-sync/06-providers.md)
 - **Guides:** [Coding agents](./packages/board/docs/03-guides/01-coding-agents.md) · [Inspector](./packages/board/docs/03-guides/02-inspector.md) · [CI and deploys](./packages/board/docs/03-guides/03-ci.md) · [A triage agent](./packages/board/docs/03-guides/04-triage.md) · [Agent Factory](./packages/board/docs/03-guides/05-agent-factory.md) · [Sandboxed agents](./packages/board/docs/03-guides/06-sandboxed-agents.md) · [Build a UI](./packages/board/docs/03-guides/07-build-a-ui.md) · [A local board on a tailnet](./packages/board/docs/03-guides/08-tailnet.md)
 - **Reference:** [CLI](./packages/board/docs/04-reference/01-cli.md) · [Board handle](./packages/board/docs/04-reference/02-board.md) · [HTTP API](./packages/board/docs/04-reference/03-http.md) · [Conformance](./packages/board/docs/04-reference/05-conformance.md)
 
