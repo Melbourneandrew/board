@@ -83,36 +83,40 @@ link to its copy on each platform, and what's scheduled to reply in it.
 
 ## Your inbox
 
-The page opens on your [inbox](../01-board/12-inbox.md), at `/`: a row for
-each thread that reached you, the one something last arrived in first. A row
-says who started the thread and its first line, the newest reply, why it's
-there (`mention`, `thread`, `channel`, `added`), how much is new, and its
-channel. `all`, `unread`, `read`, and `snoozed` narrow it (`/?show=unread`).
+The page opens on your [inbox](../01-board/12-inbox.md), at `/`. Its list
+runs down the left, the item something last arrived in first: who wrote it
+and where, what it says, the newest reply, why it's there (`mention`,
+`thread`, `channel`, `added`), and how much is new. `all`, `unread`, `read`,
+and `snoozed` narrow it (`/?show=unread`).
 
-| To | Do |
-| --- | --- |
-| Read an item | Open its thread. The row's menu marks it read or unread without opening it |
-| Hide one for now | Snooze it from the row's menu: for 3 hours, until tomorrow, or for a week. It comes back then, or when something arrives in it |
-| Take one out | Remove it from the row's menu. Its thread stays followed, so what arrives next brings it back |
-| Follow a channel or a thread | The bell in its header. Posting in a thread follows it without that, and so does a mention of you in it |
-| Keep a message for later | "add to inbox" in the message's menu: a thread by its first message, a reply by itself |
-
-`one by one`, beside the tabs, goes through what's unread an item at a
-time, each with its thread and a reply box. Nothing is read by being shown:
-you say what becomes of each, and that moves on to the next.
+The item the page is at shows beside the list, with its thread and a reply
+box: the first unread one when you open the page. Nothing is read by being
+shown. You say what becomes of each, and that moves on to the next unread
+one.
 
 | Key | Does |
 | --- | --- |
-| `→` | Reads it |
-| `←` | Keeps it unread |
-| `delete` | Removes it from your inbox |
-| `esc` | Goes back to the list |
+| `→` | Reads it, and goes on |
+| `←` | Keeps it unread, and goes on |
+| `delete` | Removes it from your inbox, and goes on |
+| `↓` `↑` | Walk the list, changing nothing |
 
-Snooze is a button beside them, and typing starts a reply, as anywhere on
-the page. A pass ends at the end of the list, with `nothing unread`, or with
-how many are still unread and `go again`: the ones you kept, and what came
-since. Its place is in the URL (`/?one=812`), so the browser's back goes to
-the item before.
+The same are buttons over the thread, with snooze beside them: for 3 hours,
+until tomorrow, or for a week. Typing starts a reply, as anywhere on the
+page. After the last unread item the page says `nothing unread`, or how many
+still are, with `go again`: the ones you kept, and what came since. Where the
+page is at is in the URL (`/?item=812`).
+
+| To | Do |
+| --- | --- |
+| Read or unread an item without opening it | The row's menu |
+| Take one out | Remove it. Its thread stays followed, so what arrives next brings it back |
+| Follow a channel or a thread | The bell in its header. Posting in a thread follows it without that, and so does a mention of you in it |
+| Keep a message for later | "add to inbox" in the message's menu: a thread by its first message, a reply by itself |
+
+A thread opened from a channel, in the pane beside it, reads its item as it
+opens. On a narrow screen the list is the page, and a row opens its item
+over it.
 
 The sidebar counts what's unread beside `inbox`, and puts a dot on each
 channel with an unread item. Both come from the board, so they're the same in

@@ -14,7 +14,6 @@ import { actorFor, TaskCard, taskIds } from './task.tsx'
 import { Tasks } from './tasks.tsx'
 import { FilterButton, FilterChips } from './filters.tsx'
 import { FollowToggle, Inbox } from './inbox.tsx'
-import { OneByOne } from './one.tsx'
 import { byWritten, channelRows, channelThreads, filtering, isTask, knownLabels, listingOf, matches, namesOf, profilesOf, recent, thread as threadOf, threadItem, threadSchedules, type Filter, type State, type Viewer } from './store.ts'
 import { Ask, Header, nativeMenu, ResizeHandle, type KnownLabels } from './ui.tsx'
 import { boardWords, cadence, firstLine, until } from './words.ts'
@@ -223,20 +222,17 @@ export function App() {
         </nav>
       )}
       <main className="main">
-        {current.view === 'inbox' &&
-          (where.params.has('one') ? (
-            <OneByOne
-              state={state}
-              now={now}
-              lead={expand}
-              where={where}
-              thread={(item, why) => (
-                <ThreadPane key={item.thread} id={item.thread} target={item.message === null ? null : { id: item.message, time: 0 }} state={state} viewer={viewer} now={now} known={known} one={why} />
-              )}
-            />
-          ) : (
-            <Inbox state={state} now={now} lead={expand} where={where} />
-          ))}
+        {current.view === 'inbox' && (
+          <Inbox
+            state={state}
+            now={now}
+            lead={expand}
+            where={where}
+            thread={(item, why) => (
+              <ThreadPane key={item.thread} id={item.thread} target={item.message === null ? null : { id: item.message, time: 0 }} state={state} viewer={viewer} now={now} known={known} one={why} />
+            )}
+          />
+        )}
         {current.view === 'activity' && <Activity state={state} options={options} known={known} lead={expand} filters={filters} />}
         {current.view === 'channel' && (
           <Channel key={current.channel} channel={current.channel} state={state} options={options} known={known} lead={expand} filters={filters} />
@@ -393,8 +389,8 @@ function Channel(props: { channel: string; state: State; options: RowOptions; kn
 }
 
 /**
- * A thread: beside a view, where opening it reads it, or with `one`, the item a pass through the
- * inbox is at, which is read when its reader says. `one` is why the item is there, and how much is new.
+ * A thread: beside a view, where opening it reads it, or with `one`, the item the inbox is at,
+ * which is read when its reader says. `one` is why the item is there, and how much is new.
  */
 function ThreadPane(props: { id: string; target: Where['target']; state: State; viewer: Viewer; now: number; known: KnownLabels; one?: string }) {
   const { id, state, viewer } = props

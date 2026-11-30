@@ -1,14 +1,16 @@
 import { Bell, BellRing, Ellipsis } from 'lucide-react'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { InboxItemView } from '../../api/routes.ts'
 import * as board from './board.ts'
-import { Ago, here, Link, navigate, pointAt, useTypeToFocus, type Where } from './nav.tsx'
-import { followKey, inboxRows, namesOf, snoozedAt, type InboxList, type State } from './store.ts'
+import { Avatar } from './message.tsx'
+import { Ago, here, Link, navigate, useTypeToFocus, type Where } from './nav.tsx'
+import { followKey, inboxRows, itemId, itemNamed, namesOf, nextUnread, snoozedAt, type InboxList, type State } from './store.ts'
 import { ContextMenuArea, Header, Menu, MenuItem, MenuSeparator, nativeMenu } from './ui.tsx'
 import { authorName, firstLine, until, withNames } from './words.ts'
 
-// Your inbox: what reached whoever the page reads as, a row an item, the one something last
-// arrived in first. A row opens its thread, which reads it.
+// Your inbox: what reached whoever the page reads as. Its list runs down the left, a row an item,
+// the one something last arrived in first, and the item the page is at shows beside it with its
+// thread. Nothing is read by being shown: you say what becomes of each, and that moves on.
 
 const LISTS: readonly InboxList[] = ['all', 'unread', 'read', 'snoozed']
 
@@ -26,85 +28,191 @@ export const LATER: [string, (now: Date) => Date][] = [
   ['for a week', (now) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7, 9)],
 ]
 
-export function Inbox(props: { state: State; now: number; lead: ReactNode; where: Where }) {
-  const { state, where } = props
-  const asked = where.params.get('show')
-  const list = LISTS.find((name) => name === asked) ?? 'all'
+/** Where a pass through the inbox ends, in the address: no message has it for an ID. */
+const END = 'end'
+
+/** The inbox's address at an item, or at the end of a pass. */
+const at = (item: InboxItemView | null) => here({ thread: null, params: { item: item ? itemId(item) : END } })
+
+/** Whether the page is as narrow as a phone's: the list is the page there, until a row is opened. */
+const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 900px)').matches
+
+export function Inbox(props: { state: State; now: number; lead: ReactNode; where: Where; thread: (item: InboxItemView, why: string) => ReactNode }) {
+  const { state, where, now } = props
+  const list = LISTS.find((name) => name === where.params.get('show')) ?? 'all'
   const { reader, refused, older } = state.inbox
   useEffect(() => {
     void board.loadInboxList(list)
   }, [list, reader])
-  const rows = inboxRows(state, list, props.now)
+  const rows = inboxRows(state, list, now)
   const names = useMemo(() => namesOf(state), [state.actors])
   const [reading, setReading] = useState(false)
-  // Typing lands in the open thread's reply, as anywhere on the page.
-  useTypeToFocus('thread')
   // A list's first page isn't in until the board says where it ends.
   const loading = older[list] === undefined
+  const left = inboxRows(state, 'unread', now).length
+
+  const asked = where.params.get('item')
+  const item = asked === null || asked === END ? undefined : itemNamed(state, asked)
+  // The item as it stood when it was shown: what arrives in it since doesn't move where the page is.
+  const shown = useRef<InboxItemView | null>(null)
+  if (item && (shown.current === null || itemId(shown.current) !== itemId(item))) shown.current = item
+  if (!item) shown.current = null
+
+  // The page is always at an item: with none named, or one that's gone, the first unread, or else the list's first.
+  const listed = older.all !== undefined
+  useEffect(() => {
+    if (!listed || refused !== null || item || asked === END) return
+    const first = narrow() ? null : (nextUnread(board.getState(), null, Date.now()) ?? inboxRows(board.getState(), list, Date.now())[0] ?? null)
+    if (first) navigate(at(first), true)
+    else if (asked !== null) navigate(here({ params: { item: null } }), true)
+  }, [listed, refused, asked, item === undefined, rows.length > 0])
+
+  /** On to the next unread item after this one, or to the end of the pass. */
+  const move = () => navigate(at(nextUnread(board.getState(), shown.current, Date.now())))
+  const read = () => {
+    if (item && item.unread > 0) void board.markRead(itemId(item))
+    move()
+  }
+  const remove = () => {
+    if (item) void board.removeFromInbox(item)
+    move()
+  }
+  const snooze = (until: Date) => {
+    if (item) void board.snooze(itemId(item), until)
+    move()
+  }
+  /** Up or down the list, changing nothing. */
+  const step = (by: number) => {
+    const here = item ? rows.findIndex((row) => itemId(row) === itemId(item)) : -1
+    const next = rows[here === -1 ? 0 : here + by]
+    if (next) navigate(at(next))
+  }
+
+  // A key for each: right reads and left keeps it unread, both moving on, and up and down walk the list. Typing still starts a reply.
+  const keys = useRef({ read, move, remove, step })
+  keys.current = { read, move, remove, step }
+  const acting = item !== undefined
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+      const target = event.target as HTMLElement
+      if (target !== document.body && target.closest('input, textarea, select, [contenteditable], [role="menu"], [role="dialog"], [role="listbox"]')) return
+      if (event.key === 'ArrowDown') keys.current.step(1)
+      else if (event.key === 'ArrowUp') keys.current.step(-1)
+      else if (!acting) return
+      else if (event.key === 'ArrowRight') keys.current.read()
+      else if (event.key === 'ArrowLeft') keys.current.move()
+      else if (event.key === 'Backspace' || event.key === 'Delete') keys.current.remove()
+      else return
+      event.preventDefault()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [acting])
+  useTypeToFocus('thread')
+
   return (
     <>
-      <Header title="inbox" meta={state.me?.profile ? `what reached ${state.me.profile}` : 'what reached you'} live={state.live} lead={props.lead} />
-      <nav className="tabs plain">
-        {LISTS.map((name) => (
-          <Link key={name} to={here({ params: { show: name === 'all' ? null : name } })} className="tab" current={list === name}>
-            {name}
-          </Link>
-        ))}
-        {refused === null && (
-          <span className="tab-actions">
-            <Link to={here({ thread: null, params: { one: 'start', show: null } })} className="tab" title="what's unread, an item at a time">
-              one by one
+      <Header title="inbox" meta={refused !== null || !listed ? undefined : left === 0 ? 'nothing unread' : `${left} unread`} live={state.live} lead={props.lead}>
+        {item && (
+          <span className="inbox-acts">
+            <Link to={here({ params: { item: null } })} className="clear inbox-back">
+              list
             </Link>
+            {item.unread > 0 ? (
+              <button className="act" title="keep it unread, and go on to the next unread (←)" onClick={move}>
+                ← keep unread
+              </button>
+            ) : (
+              <button className="act" onClick={() => void board.markUnread(itemId(item))}>
+                mark unread
+              </button>
+            )}
+            <Menu trigger="snooze" title="hide it for a while, and go on" className="act">
+              {LATER.map(([name, when]) => (
+                <MenuItem key={name} onClick={() => snooze(when(new Date()))}>
+                  {name}
+                </MenuItem>
+              ))}
+            </Menu>
+            <button className="act" title="take it out of your inbox, and go on (delete)" onClick={remove}>
+              remove
+            </button>
+            <button className="act primary" title={item.unread > 0 ? 'read it, and go on to the next unread (→)' : 'on to the next unread (→)'} onClick={read}>
+              {item.unread > 0 ? 'read →' : 'next →'}
+            </button>
           </span>
         )}
-      </nav>
-      <div className="page">
-        {refused !== null ? (
-          // A board that keeps no inboxes: its own words, where the inbox would be.
-          <p className="empty error">{refused}</p>
-        ) : rows.length === 0 ? (
-          <p className="empty">{loading ? 'loading…' : EMPTY[list]}</p>
-        ) : (
-          <div className="inbox-items">
-            {rows.map((item) => (
-              <InboxRow key={`${item.thread} ${item.message ?? ''}`} item={item} state={state} names={names} now={props.now} open={where.thread === item.thread} />
-            ))}
+      </Header>
+      {refused !== null ? (
+        // A board that keeps no inboxes: its own words, where the inbox would be.
+        <p className="empty error">{refused}</p>
+      ) : (
+        <div className={`inbox${item || asked === END ? ' at' : ''}`}>
+          <div className="inbox-list">
+            <nav className="tabs plain">
+              {LISTS.map((name) => (
+                <Link key={name} to={here({ params: { show: name === 'all' ? null : name } })} className="tab" current={list === name}>
+                  {name}
+                </Link>
+              ))}
+            </nav>
+            <div className="page">
+              {rows.length === 0 ? (
+                <p className="empty">{loading ? 'loading…' : EMPTY[list]}</p>
+              ) : (
+                <div className="inbox-items">
+                  {rows.map((row) => (
+                    <InboxRow key={`${row.thread} ${row.message ?? ''}`} item={row} state={state} names={names} now={now} open={item !== undefined && itemId(row) === itemId(item)} />
+                  ))}
+                </div>
+              )}
+              {older[list] && (
+                <button
+                  className="clear more"
+                  disabled={reading}
+                  onClick={() => {
+                    setReading(true)
+                    void board.olderInbox(list).finally(() => setReading(false))
+                  }}
+                >
+                  load older
+                </button>
+              )}
+            </div>
           </div>
-        )}
-        {older[list] && (
-          <button
-            className="clear more"
-            disabled={reading}
-            onClick={() => {
-              setReading(true)
-              void board.olderInbox(list).finally(() => setReading(false))
-            }}
-          >
-            load older
-          </button>
-        )}
-      </div>
+          <div className="inbox-at">
+            {item ? (
+              props.thread(item, [...item.reasons, ...(item.unread > 0 ? [`${item.unread} new`] : [])].join(' · '))
+            ) : asked === END ? (
+              <div className="inbox-end">
+                <p>{left === 0 ? 'nothing unread' : `${left} still unread`}</p>
+                {left > 0 && (
+                  <button className="act" onClick={() => navigate(at(nextUnread(board.getState(), null, Date.now())))}>
+                    go again
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      )}
     </>
   )
 }
 
-/** One item: whether it's unread, what it says, why it's here, and where. Opens its thread, which reads it. */
+/** One item in the list: who wrote it, where, what it says, and why it's here. Opens it beside the list, which reads nothing. */
 function InboxRow({ item, state, names, now, open }: { item: InboxItemView; state: State; names: Record<string, string>; now: number; open: boolean }) {
   /** A message's first line, as it reads. */
   const line = (text: string) => firstLine(withNames(text, names))
   // The message an item is, when it was added by itself; a thread is told by its first.
   const shown = item.message === null ? item.first : item.last
   const latest = item.message === null && item.last.id !== item.first.id ? item.last : null
-  const id = item.message ?? item.thread
+  const id = itemId(item)
   const unread = item.unread > 0
   const snoozed = snoozedAt(item, now)
   const followed = state.inbox.follows?.[followKey({ thread: item.thread })]
-  const go = () => {
-    if (item.message === null) return navigate(here({ thread: item.thread }))
-    // A message by itself opens its thread at it, and is read by being opened.
-    if (unread) void board.markRead(item.message)
-    pointAt(item.thread, item.first.channel, item.message)
-  }
+  const go = () => navigate(at(item))
   const menu = (
     <>
       <MenuItem onClick={() => void (unread ? board.markRead(id) : board.markUnread(id))}>{unread ? 'mark read' : 'mark unread'}</MenuItem>
@@ -127,6 +235,7 @@ function InboxRow({ item, state, names, now, open }: { item: InboxItemView; stat
       </MenuItem>
     </>
   )
+  const who = authorName(shown)
   return (
     <ContextMenuArea menu={menu}>
       <div
@@ -142,22 +251,25 @@ function InboxRow({ item, state, names, now, open }: { item: InboxItemView; stat
         }}
       >
         <i className="dot" title={unread ? `${item.unread} unread` : undefined} />
-        <span className="inbox-title" {...nativeMenu}>
-          <span className="who">{authorName(shown)}</span> {shown.deleted ? 'message removed' : line(shown.text) || (shown.attachments ?? []).map((file) => file.name).join(', ')}
+        <Avatar name={who} url={shown.author?.avatar} size={28} />
+        <span className="inbox-text" {...nativeMenu}>
+          <span className="inbox-head">
+            <span className="who">{who}</span>
+            <span className="inbox-where">#{item.first.channel}</span>
+            <Ago iso={item.at} />
+          </span>
+          <span className="inbox-title">{shown.deleted ? 'message removed' : line(shown.text) || (shown.attachments ?? []).map((file) => file.name).join(', ')}</span>
           {latest && !latest.deleted && (
-            <span className="latest">
-              {' '}
-              · {authorName(latest)}: {line(latest.text)}
+            <span className="inbox-latest">
+              {authorName(latest)}: {line(latest.text)}
             </span>
           )}
+          <span className="inbox-why">
+            {item.reasons.join(' · ')}
+            {unread && ` · ${item.unread} new`}
+            {snoozed && ` · back ${until(item.snoozed!, now)}`}
+          </span>
         </span>
-        <span className="inbox-why">
-          {item.reasons.join(' · ')}
-          {unread && ` · ${item.unread} new`}
-          {snoozed && ` · back ${until(item.snoozed!, now)}`}
-        </span>
-        <span className="inbox-where">#{item.first.channel}</span>
-        <Ago iso={item.at} />
         <Menu trigger={<Ellipsis size={15} strokeWidth={1.75} />} title="more">
           {menu}
         </Menu>

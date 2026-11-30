@@ -136,6 +136,10 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
 .main { flex: 1; }
 .pane { position: relative; flex-shrink: 0; }
 @media (max-width: 900px) {
+  /* The inbox is its list, until a row is opened: then the item, with a way back. */
+  .inbox-list { width: auto; flex: 1; border-right: 0; }
+  .inbox.at .inbox-list, .inbox:not(.at) .inbox-at { display: none; }
+  .inbox-back { display: inline; }
   .sidebar { display: none; }
   .pane { position: fixed; inset: 0; width: auto !important; background: var(--bg); z-index: 30; }
   .resize { display: none; }
@@ -443,10 +447,10 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 /* --- a view that isn't a feed: rows under a header --- */
 .page { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 0 16px; }
 .more { display: block; margin: 8px 20px; }
-/* Going through the inbox one by one: what becomes of the item, in the header, and where a pass ends. */
-.one-acts { display: flex; align-items: center; gap: 6px; margin-right: 10px; }
-.one-end { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 20px; color: var(--faint); }
-.one-end p { margin: 0; }
+/* The inbox: what becomes of the item it's at, in the header, and where a pass through what's unread ends. */
+.inbox-acts { display: flex; align-items: center; gap: 6px; margin-right: 10px; }
+.inbox-end { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 20px; color: var(--faint); }
+.inbox-end p { margin: 0; }
 /* A few facts, each a quiet name and what it is. */
 .facts { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 3px 10px; margin: 0; }
 .facts dt { color: var(--faint); font-size: 11px; line-height: 18px; }
@@ -510,21 +514,33 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .task-now .need + .need { margin-left: 8px; }
 .task-where { color: var(--faint); font-size: 12px; white-space: nowrap; }
 .task-row .time { text-align: right; }
+.inbox { flex: 1; min-height: 0; display: flex; }
+/* Its list, a second sidebar: narrow, and scrolling on its own beside the item the page is at. */
+.inbox-list { flex-shrink: 0; width: 360px; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--hairline); }
+.inbox-list .tabs { padding: 4px 14px 0; }
+.inbox-list .page { padding-top: 4px; }
+.inbox-at { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.inbox-back { display: none; margin-right: 6px; }
 .inbox-items { display: grid; }
-.inbox-item { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto auto 30px 24px; align-items: center; gap: 12px; padding: 5px 14px 5px 20px; outline: none; }
+.inbox-item { display: grid; grid-template-columns: 6px 28px minmax(0, 1fr) 24px; align-items: start; gap: 8px; padding: 8px 8px 8px 8px; outline: none; }
 .inbox-item:hover, .inbox-item[aria-current] { background: var(--shade); }
 .inbox-item:focus-visible { outline: 2px dashed var(--accent); outline-offset: -2px; }
-.inbox-item .dot { width: 6px; height: 6px; border-radius: 50%; }
+.inbox-item .dot { width: 6px; height: 6px; margin-top: 11px; border-radius: 50%; }
 .inbox-item.unread .dot { background: var(--accent); }
-.inbox-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.inbox-title .who { color: var(--dim); }
+.inbox-text { display: grid; gap: 1px; min-width: 0; }
+.inbox-head { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.inbox-head .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.inbox-item.unread .inbox-head .who { color: var(--bright); font-weight: 600; }
+.inbox-head .time { margin-left: auto; flex-shrink: 0; }
+.inbox-title, .inbox-latest { min-width: 0; overflow: hidden; color: var(--muted); }
+/* What it says, on two lines at most: the column is narrow. */
+.inbox-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.inbox-latest { text-overflow: ellipsis; white-space: nowrap; }
 .inbox-item.unread .inbox-title { color: var(--bright); }
-.inbox-item.unread .inbox-title .who { color: var(--bright); font-weight: 600; }
-.inbox-title .latest { color: var(--faint); }
+.inbox-latest { color: var(--faint); }
 .inbox-why, .inbox-where { color: var(--faint); font-size: 12px; white-space: nowrap; }
 .inbox-item.unread .inbox-why { color: var(--muted); }
-.inbox-item .time { text-align: right; }
-.inbox-item .tool { visibility: hidden; }
+.inbox-item .tool { visibility: hidden; margin-top: 1px; }
 .inbox-item:hover .tool, .inbox-item:focus-within .tool, .inbox-item .tool[data-popup-open] { visibility: visible; }
 .task-places { display: grid; padding: 0 12px; }
 .task-place { display: flex; align-items: center; gap: 12px; padding: 5px 8px; color: var(--dim); }
@@ -534,8 +550,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 @media (max-width: 700px) {
   .task-row { grid-template-columns: 88px minmax(0, 1fr) 30px; row-gap: 0; }
   .task-where { display: none; }
-  .inbox-item { grid-template-columns: 6px minmax(0, 1fr) 30px 24px; }
-  .inbox-why, .inbox-where { display: none; }
+
   .task-now { grid-column: 2 / -1; grid-row: 2; max-width: none; }
   .task-now:empty { display: none; }
 }
