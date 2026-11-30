@@ -111,6 +111,22 @@ describe('a handle written in a text', () => {
     ])
   })
 
+  it('reads the list a handle leads only as far as those who have it', async () => {
+    const backend = a2({ store: memory() })
+    const asked: (string | undefined)[] = []
+    // One a page, so every page after the first is a request that could have been spared.
+    const single: typeof backend = { ...backend, actors: (asker, query, signal) => (asked.push(query.prefix), backend.actors(asker, { ...query, limit: 1 }, signal)) }
+    const team = board({ backend: single, url: BOARD_URL, authenticate: oidcTokens(testAuth) })
+    const julian = await as(team, 'u_julian')
+    // Three whose handles start alike: the one named, and two it leads.
+    for (const profile of ['claude/8', 'claude/81', 'claude/812']) await (await as(team, 'u_julian', profile)).post('dev', 'hello')
+    asked.length = 0
+    const posted = await julian.post('dev', '@u_julian/claude/8 can you look?')
+    expect(posted.text).toBe(`@[${JULIAN}+claude/8] can you look?`)
+    // The page with claude/8, then the one with claude/81, which isn't it: no third for claude/812.
+    expect(asked.filter((prefix) => prefix === 'u_julian/claude/8')).toHaveLength(2)
+  })
+
   it('asks for a profile under another only when a handle is long enough to be one', async () => {
     const backend = a2({ store: memory() })
     const asked: (string | undefined)[] = []

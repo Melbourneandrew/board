@@ -530,16 +530,20 @@ export async function createServe(context: BoardContext): Promise<Serve> {
     const under = new Map<string, Promise<MentionedActor[]>>()
     // Platform users, whose handle is whatever their platform calls them: see `prefer` below.
     const external = new Set<string>()
-    /** Every page of a list of actors, as who a mention could name. */
-    const pages = async (query: { prefix?: string }) => {
+    /**
+     * The pages of a list of actors, as who a mention could name, for as long as `more` says of each: every page of
+     * the list with no prefix, and of the list a handle leads, only as far as those who have that handle go.
+     */
+    const pages = async (query: { prefix?: string; limit?: number }, more: (page: readonly MentionedActor[]) => boolean = () => true) => {
       const found: MentionedActor[] = []
       for (let after: string | undefined; ; ) {
-        const page = await backend.actors(caller, { ...query, limit: ACTORS_LIMIT_MAX, ...(after !== undefined ? { after } : {}) }, signal)
-        for (const { id, handle, name, kind } of page.actors) {
+        const page = await backend.actors(caller, { ...query, ...(after !== undefined ? { after } : {}) }, signal)
+        const listed = page.actors.map(({ id, handle, name, kind }) => {
           if (kind === 'external') external.add(id)
-          found.push({ id, handle, name })
-        }
-        if (!page.next) return found
+          return { id, handle, name }
+        })
+        found.push(...listed)
+        if (!page.next || !more(listed)) return found
         after = page.next
       }
     }
@@ -549,11 +553,12 @@ export async function createServe(context: BoardContext): Promise<Serve> {
         if (error instanceof HttpError && (error.status === 403 || error.status === 404)) return []
         throw error
       })
-    const listing = () => (listed ??= allowed(pages({})))
-    /** Whoever has `handle` among the profiles under another: the list by that prefix starts with them. */
+    const listing = () => (listed ??= allowed(pages({ limit: ACTORS_LIMIT_MAX })))
+    /** Whoever has `handle` among the profiles under another: the list by that prefix starts with them, so it's read no further than they go. */
     const having = (handle: string) => {
+      const has = (actor: MentionedActor) => actor.handle.toLowerCase() === handle
       let read = under.get(handle)
-      if (!read) under.set(handle, (read = allowed(pages({ prefix: handle })).then((found) => found.filter((actor) => actor.handle.toLowerCase() === handle))))
+      if (!read) under.set(handle, (read = allowed(pages({ prefix: handle }, (page) => page.every(has))).then((found) => found.filter(has))))
       return read
     }
     /** Who the handles of `text` could name: the list, and for each handle long enough to be a profile under another that isn't in it, whoever has it. */
