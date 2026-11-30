@@ -707,6 +707,35 @@ describe("the inspector's inbox", () => {
     expect([unread.total, [...unread.channels]]).toEqual([2, ['dev']])
   })
 
+  it('goes through what is unread one by one: the next after where you are, past what you read or passed over, to the end of the list', () => {
+    // Newest first: 3, 2, 1. And a reply of thread 9 added by itself, read already.
+    let state = store.takeInboxPage(mine, 'unread', { items: [item(3), item(2), item(1)], cursor: '4', older: null }, 0)
+    state = store.takeInbox(state, [item(9, { message: '10', unread: 0 })], 0)
+    const next = (from: InboxItemView | null) => store.nextUnread(state, from, NOW)?.thread ?? null
+    // It starts at the top, and an address names an item by its thread's first message, or by the message it is.
+    expect(next(null)).toBe('3')
+    expect(store.itemNamed(state, '2')?.thread).toBe('2')
+    expect(store.itemNamed(state, '10')).toMatchObject({ thread: '9', message: '10' })
+    expect(store.itemNamed(state, '404')).toBeUndefined()
+    expect(store.itemId(item(9, { message: '10' }))).toBe('10')
+    // Read where you are, or pass over it: the next is the one after it either way.
+    const shown = store.itemNamed(state, '3')!
+    expect(next(shown)).toBe('2')
+    state = store.takeInbox(state, [item(3, { unread: 0 })], state.inbox.events)
+    expect(next(shown)).toBe('2')
+    // What arrives meanwhile moves nothing: a new thread goes on top, and a reply in the one you're on moves it there too.
+    state = store.applyInboxEvent(state, changed(5, item(4)))
+    state = store.applyInboxEvent(state, changed(6, item(2, { unread: 2, at: '2026-10-01T00:00:30.000Z' })))
+    expect(next(store.itemNamed(state, '2')!)).toBe('4')
+    expect(next(item(2))).toBe('1')
+    // After the last, nothing: what's unread then was passed over, or came since.
+    expect(next(item(1))).toBeNull()
+    expect(store.inboxRows(state, 'unread', NOW).map((row) => row.thread)).toEqual(['2', '4', '1'])
+    // A snoozed one is no one's turn.
+    state = store.takeInbox(state, [item(1, { snoozed: '2026-10-03T00:00:00.000Z' })], state.inbox.events)
+    expect(next(item(2))).toBeNull()
+  })
+
   it('knows what its reader follows: what the board listed, what a write answered, a thread they post in, and one that mentions them', () => {
     const ada = { actor: 'vercel:user:u_ada', principal: 'vercel:user:u_ada', profile: null }
     let state = store.following(mine, [

@@ -97,6 +97,23 @@ channel. `all`, `unread`, `read`, and `snoozed` narrow it (`/?show=unread`).
 | Follow a channel or a thread | The bell in its header. Posting in a thread follows it without that, and so does a mention of you in it |
 | Keep a message for later | "add to inbox" in the message's menu: a thread by its first message, a reply by itself |
 
+`one by one`, beside the tabs, goes through what's unread an item at a
+time, each with its thread and a reply box. Nothing is read by being shown:
+you say what becomes of each, and that moves on to the next.
+
+| Key | Does |
+| --- | --- |
+| `→` | Reads it |
+| `←` | Keeps it unread |
+| `delete` | Removes it from your inbox |
+| `esc` | Goes back to the list |
+
+Snooze is a button beside them, and typing starts a reply, as anywhere on
+the page. A pass ends at the end of the list, with `nothing unread`, or with
+how many are still unread and `go again`: the ones you kept, and what came
+since. Its place is in the URL (`/?one=812`), so the browser's back goes to
+the item before.
+
 The sidebar counts what's unread beside `inbox`, and puts a dot on each
 channel with an unread item. Both come from the board, so they're the same in
 every browser, and in `vb inbox`. A channel with nothing unread shows its name

@@ -2,7 +2,7 @@ import { Bell, BellRing, Ellipsis } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { InboxItemView } from '../../api/routes.ts'
 import * as board from './board.ts'
-import { Ago, here, Link, navigate, pointAt, type Where } from './nav.tsx'
+import { Ago, here, Link, navigate, pointAt, useTypeToFocus, type Where } from './nav.tsx'
 import { followKey, inboxRows, namesOf, snoozedAt, type InboxList, type State } from './store.ts'
 import { ContextMenuArea, Header, Menu, MenuItem, MenuSeparator, nativeMenu } from './ui.tsx'
 import { authorName, firstLine, until, withNames } from './words.ts'
@@ -20,7 +20,7 @@ const EMPTY: Record<InboxList, string> = {
 }
 
 /** When a snooze ends, by what it's called: a time from `now`, in this browser's zone. */
-const LATER: [string, (now: Date) => Date][] = [
+export const LATER: [string, (now: Date) => Date][] = [
   ['for 3 hours', (now) => new Date(now.getTime() + 3 * 3_600_000)],
   ['until tomorrow', (now) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 9)],
   ['for a week', (now) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7, 9)],
@@ -37,6 +37,8 @@ export function Inbox(props: { state: State; now: number; lead: ReactNode; where
   const rows = inboxRows(state, list, props.now)
   const names = useMemo(() => namesOf(state), [state.actors])
   const [reading, setReading] = useState(false)
+  // Typing lands in the open thread's reply, as anywhere on the page.
+  useTypeToFocus('thread')
   // A list's first page isn't in until the board says where it ends.
   const loading = older[list] === undefined
   return (
@@ -48,6 +50,13 @@ export function Inbox(props: { state: State; now: number; lead: ReactNode; where
             {name}
           </Link>
         ))}
+        {refused === null && (
+          <span className="tab-actions">
+            <Link to={here({ thread: null, params: { one: 'start', show: null } })} className="tab" title="what's unread, an item at a time">
+              one by one
+            </Link>
+          </span>
+        )}
       </nav>
       <div className="page">
         {refused !== null ? (

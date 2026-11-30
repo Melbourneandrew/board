@@ -912,13 +912,38 @@ export function takeInboxPage(state: State, list: InboxList, page: InboxPage, as
 /** Whether an item is snoozed at `now`: hidden until its time comes, which the page's clock says, on any board. */
 export const snoozedAt = (item: InboxItemView, now: number) => item.snoozed !== null && Date.parse(item.snoozed) > now
 
+/** The board's order for an inbox: the item something last arrived in first. Negative when `a` comes before `b`. */
+const byArrival = (a: Pick<InboxItemView, 'at' | 'thread'>, b: Pick<InboxItemView, 'at' | 'thread'>) => Date.parse(b.at) - Date.parse(a.at) || (a.thread < b.thread ? 1 : -1)
+
 /** One of the inbox's lists as the board orders it: the item something last arrived in first. */
 export function inboxRows(state: State, list: InboxList, now: number): InboxItemView[] {
   const { reader, items } = state.inbox
   return Object.values(items)
     .filter((item) => item.reader === reader && snoozedAt(item, now) === (list === 'snoozed'))
     .filter((item) => (list === 'unread' ? item.unread > 0 : list === 'read' ? item.unread === 0 : true))
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.thread < b.thread ? 1 : -1))
+    .sort(byArrival)
+}
+
+/** What names an item, in an address and to the board: the message it is, or its thread's first. */
+export const itemId = (item: Pick<InboxItemView, 'thread' | 'message'>) => item.message ?? item.thread
+
+/** The reader's item an ID names: a thread's, by its first message, or a message's own. */
+export function itemNamed(state: State, id: string): InboxItemView | undefined {
+  const { reader, items } = state.inbox
+  if (reader === null) return undefined
+  return items[itemKey({ reader, thread: id, message: null })] ?? Object.values(items).find((item) => item.reader === reader && item.message === id)
+}
+
+/**
+ * Where going through an inbox one by one goes next: the unread item after `from` in the unread
+ * list, or the list's first when there's no `from`. `from` is an item as it stood when it was
+ * shown, so what arrives in it meanwhile moves nothing. Null at the list's end: what's still unread
+ * then was passed over, or arrived since.
+ */
+export function nextUnread(state: State, from: Pick<InboxItemView, 'at' | 'thread' | 'message'> | null, now: number): InboxItemView | null {
+  const rows = inboxRows(state, 'unread', now)
+  if (from === null) return rows[0] ?? null
+  return rows.find((row) => itemId(row) !== itemId(from) && byArrival(from, row) < 0) ?? null
 }
 
 /** How many of the reader's items are unread now, and in which channels: where the sidebar puts a dot. */

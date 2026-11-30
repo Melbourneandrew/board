@@ -443,6 +443,10 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 /* --- a view that isn't a feed: rows under a header --- */
 .page { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 0 16px; }
 .more { display: block; margin: 8px 20px; }
+/* Going through the inbox one by one: what becomes of the item, in the header, and where a pass ends. */
+.one-acts { display: flex; align-items: center; gap: 6px; margin-right: 10px; }
+.one-end { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 20px; color: var(--faint); }
+.one-end p { margin: 0; }
 /* A few facts, each a quiet name and what it is. */
 .facts { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 3px 10px; margin: 0; }
 .facts dt { color: var(--faint); font-size: 11px; line-height: 18px; }
