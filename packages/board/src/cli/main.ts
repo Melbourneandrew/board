@@ -931,13 +931,12 @@ function doing(): string {
     case 'schemas':
       return a === 'create' ? `register schema ${b ?? ''}`.trimEnd() : a === 'inspect' ? `read schema ${b ?? ''}`.trimEnd() : 'list schemas'
     case 'sources':
-      return b === undefined ? 'list sources' : `${b} ${c ?? 'it'} on ${a}`
+      return b === undefined ? 'list sources' : b === 'events' ? `read ${a}'s events` : `${b} ${c ?? 'it'} on ${a}`
     case 'download':
       return `download ${a ?? 'the attachment'}`
     case 'inbox': {
       const whose = flags.as ? `${flags.as}'s` : 'your'
       if (a === undefined) return flags.wait !== undefined ? `wait on ${whose} inbox` : `read ${whose} inbox`
-      if (!INBOX_VERBS.has(a)) return `read ${a}'s inbox`
       if (a === 'follows') return `list what ${flags.as ?? 'you'} ${flags.as ? 'follows' : 'follow'}`
       const what = b === undefined ? 'it' : isMessageRef(b) ? ref(b) : b
       if (a === 'add') return `add ${what} to ${whose} inbox`
@@ -2128,21 +2127,20 @@ async function run(command: string | undefined, args: string[]): Promise<number>
     }
 
     case 'inbox': {
-      const key = args[0]
-      // No word after it, or one of its verbs: your own. Any other word is a sync entry's key.
-      if (key === undefined || INBOX_VERBS.has(key)) return inbox(args)
-      const events = await client().sourceEvents(key, {
-        ...(args[1] ? { channel: args[1] } : {}),
-        ...(flags.limit ? { limit: Number(flags.limit) } : {}),
-      })
-      if (flags.json) return result({ events }), 0
-      if (events.length === 0) return out('no events'), 0
-      for (const entry of events) {
-        const event = entry.event as { kind: string; thread: string; text?: string; type?: string; emoji?: string; author?: { handle: string } }
-        const detail = event.text ?? event.type ?? event.emoji ?? ''
-        out(`${entry.createdAt}  ${entry.channel}  ${event.kind}  ${event.author?.handle ?? ''}  ${detail.split('\n')[0]}`)
+      // Nothing after it, or one of its verbs. A sync entry's raw events, once `inbox <key>`, are `sources <key> events`.
+      const word = args[0]
+      if (word !== undefined && !INBOX_VERBS.has(word)) {
+        const guess = closest(word, [...INBOX_VERBS])
+        throw usage(`Unknown command ${word} for ${named()} inbox.${guess ? ` Did you mean ${guess}?` : ''}`, {
+          reason: 'unknown_command',
+          // A word near a verb is a slip. Any other is likely a sync entry's key, as `inbox <key>` once took.
+          next: [
+            ...(guess ? [] : [{ instruction: "For a sync entry's raw events", argv: [...cli(), 'sources', word, 'events', ...(args[1] ? [args[1]] : []), ...(flags.limit ? ['--limit', String(flags.limit)] : []), ...onThisBoard()] }]),
+            helpRecovery(),
+          ],
+        })
       }
-      return 0
+      return inbox(args)
     }
 
     case 'sources': {
@@ -2160,7 +2158,18 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         const label = joined.name ? `#${joined.name}` : joined.channel
         return out(joined.joined ? `joined ${label}` : `already in ${label}`), 0
       }
-      if (sub !== 'read' && sub !== 'join') throw usage(sub === undefined ? `Missing what to do with ${key}: read or join.` : `Unknown command ${sub} for ${named()} sources.`, { reason: sub === undefined ? 'missing_arguments' : 'unknown_command' })
+      if (sub === 'events') {
+        const events = await client().sourceEvents(key, { ...(target ? { channel: target } : {}), ...(flags.limit ? { limit: Number(flags.limit) } : {}) })
+        if (flags.json) return result({ events }), 0
+        if (events.length === 0) return out('no events'), 0
+        for (const entry of events) {
+          const event = entry.event as { kind: string; thread: string; text?: string; type?: string; emoji?: string; author?: { handle: string } }
+          const detail = event.text ?? event.type ?? event.emoji ?? ''
+          out(`${entry.createdAt}  ${entry.channel}  ${event.kind}  ${event.author?.handle ?? ''}  ${detail.split('\n')[0]}`)
+        }
+        return 0
+      }
+      if (sub !== 'read' && sub !== 'join') throw usage(sub === undefined ? `Missing what to do with ${key}: read, join, or events.` : `Unknown command ${sub} for ${named()} sources.`, { reason: sub === undefined ? 'missing_arguments' : 'unknown_command' })
       if (!target) throw usage(`Missing the channel, thread, or link to ${sub}.`, { reason: 'missing_arguments' })
       const read = await client().readSource(key, target, { ...(flags.limit ? { limit: Number(flags.limit) } : {}), ...(flags.after ? { after: String(flags.after) } : {}) })
       if (flags.json) return result(read), 0
@@ -2250,7 +2259,7 @@ function unknownCommand(command: string): Failed {
   })
 }
 
-/** What `inbox` does to yours, by the word after it: any other word is a sync entry's key, whose raw events it lists. */
+/** What `inbox` does to yours, by the word after it. */
 const INBOX_VERBS = new Set(['add', 'remove', 'mark', 'snooze', 'unsnooze', 'follow', 'unfollow', 'follows'])
 
 /** Whose inbox this run is on, as a line says it: `your`, or the profile it runs as. */
@@ -2333,11 +2342,16 @@ async function inbox(args: string[]): Promise<number> {
     if (flags.json) return result(page), 0
     if (page.items.length === 0) {
       const which = flags.snoozed ? ' snoozed' : flags.unread ? ' unread' : flags.read ? ' read' : ''
-      return out(`nothing${which} in ${whoseInbox()} inbox${flags.label?.length ? ` with ${flags.label.join(' ')}` : ''}`), 0
+      out(`nothing${which} in ${whoseInbox()} inbox${flags.label?.length ? ` with ${flags.label.join(' ')}` : ''}`)
+    } else {
+      out(await inboxRows(board, page.items))
+      // A command to paste for the page before, as `read` prints its own.
+      if (page.older !== null) out(`(more not shown: ${commandLine(rerunWithout(['--before'], '--before', page.older))})`)
     }
-    out(await inboxRows(board, page.items))
-    // A command to paste for the page before, as `read` prints its own.
-    if (page.older !== null) out(`(more not shown: ${commandLine(rerunWithout(['--before'], '--before', page.older))})`)
+    // A page back from one isn't where the inbox is now. The newest says where a wait reads on from, as
+    // `read` does, so one that follows this list misses nothing that changed since: whatever it is, so
+    // without the list's filters.
+    if (flags.before === undefined) out(`\nnew since then: ${commandLine(rerunWithout(['--unread', '--read', '--snoozed', '--label', '--limit', '-n'], '--wait', '30m', '--after', page.cursor))}`)
     return 0
   }
   if (verb === 'follows') {

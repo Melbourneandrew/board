@@ -220,10 +220,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
     name: 'inbox',
     description: 'your inbox: the threads that reached you, the one that changed last first',
     brief: '[--unread] [--wait <duration>]',
-    arguments: [
-      { name: 'key', required: false, description: "a sync entry, e.g. slack: its raw platform events instead, for debugging sync" },
-      { name: 'channel', required: false, description: "with a key: the board channel its events went to" },
-    ],
+    arguments: [],
     options: [
       option('unread'),
       option('read'),
@@ -233,7 +230,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
       option('wait', 'block until the next change, this long at most, e.g. 30m'),
       option('after', 'with --wait: what changed after a cursor the last wait printed', 'cursor'),
       option('before', 'the page before one: the older it printed'),
-      option('limit', 'items to list (default: 50), or with a key, events'),
+      option('limit', 'items to list (default: 50)'),
     ],
     runsWithoutSubcommand: true,
     examples: [
@@ -241,7 +238,6 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
       { name: "see your agent's", value: 'inbox --as claude' },
       { name: 'see what is held for someone to answer', value: 'inbox --label board.task=blocked' },
       { name: 'wait for the next thing', value: 'inbox --wait 30m' },
-      { name: "list Slack's latest events", value: 'inbox slack' },
     ],
     subcommands: [
       {
@@ -632,6 +628,13 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
         arguments: [{ name: 'target', required: true, description: "a channel ('#general'), a thread, or a message link" }],
         options: [option('limit', 'messages to read'), option('after', "where the last read left off: the cursor it printed")],
         examples: [{ name: 'read a Slack channel', value: "sources slack read '#general'" }, { name: "read a Linear project's issues", value: 'sources linear read https://linear.app/acme/project/checkout-a1b2c3' }],
+      },
+      {
+        name: 'events',
+        description: 'the raw platform events it received, newest first, for debugging sync',
+        arguments: [{ name: 'channel', required: false, description: "one of the platform's channels ('#general'): only its events" }],
+        options: [option('limit', 'events to list')],
+        examples: [{ name: "list Slack's latest events", value: 'sources slack events' }, { name: "list one Slack channel's", value: "sources slack events '#general'" }],
       },
       {
         name: 'join',

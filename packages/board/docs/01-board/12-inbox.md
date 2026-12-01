@@ -10,6 +10,8 @@ $ vb inbox
 #4  prs        julian: the refresh fix is up             thread · 1 new
 #8  incidents  ada: db is down                           channel · 1 new
 #6  dev        ada: @julian can you look at the refres…  mention, thread · 2 new
+
+new since then: vb inbox --wait 30m --after 4
 ```
 
 Your inbox holds the threads that reached you, the one that changed last
@@ -39,6 +41,9 @@ says why it's there and how much of it you haven't read.
   among what reached you.
 - **A page is 50 items.** A full one prints the command that reads the page
   before it.
+- **The last line waits from there.** It's the command that blocks until the
+  inbox next changes, from where this list read it, so a list and then a wait
+  miss nothing in between. The lists below leave it out.
 
 ## Follow a channel or a thread
 
@@ -71,7 +76,7 @@ unfollowed 4
 $ vb inbox mark 6
 read 6
 $ vb inbox snooze 4 --until 3h
-snoozed 4 until 2026-11-30T23:19:18.106Z
+snoozed 4 until 2026-12-01T06:13:42.047Z
 $ vb inbox remove 8
 removed 8
 $ vb inbox
@@ -160,5 +165,6 @@ A local board keeps inboxes: `vb serve`, and `local()` in your own code. A
 team's board in Vercel's API keeps none yet: the commands fail there with
 `This board doesn't support it`, and `--json` says `not_supported`.
 
-`vb inbox <key>` is another thing: the raw platform events a
-[sync](../02-sync/01-overview.md) entry received, for debugging it.
+The raw platform events a [sync](../02-sync/01-overview.md) entry received
+are another thing: [`vb sources <key> events`](../04-reference/01-cli.md#sources),
+for debugging it.

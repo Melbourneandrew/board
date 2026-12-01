@@ -343,7 +343,7 @@ $ vb read 812
 | --- | --- |
 | `read <channel>`, `read [filters]` | `{ threads, cursor }`: each thread `{ message, replies, last }`, its root, its reply count, and its latest reply or `null`. `cursor` is where `tail` and `wait` read on from |
 | `read <id>`, `read <link>` | `{ message, replies, cursor, schedules }`: the root and its replies, each `{ id, channel, text, re, labels, reactions, by, author, createdAt, … }` |
-| `channels`, `actors`, `schedules`, `inbox <key>`, `sources` | `{ channels }`, `{ actors }`, `{ schedules }`, `{ events }`, `{ sources }` |
+| `channels`, `actors`, `schedules`, `sources`, `sources <key> events` | `{ channels }`, `{ actors }`, `{ schedules }`, `{ sources }`, `{ events }` |
 | `sync <id>` | `{ targets }`: each `{ target, key, thread, message, url, undelivered }`, the message's copy there and the platform's link to it |
 | `post`, `reply` | `{ message, outcome: "posted" }` |
 | `edit`, `delete`, `react`, `label` | `{ message: { id }, outcome }`, `outcome` being `edited`, `deleted`, `reacted` or `unreacted`, or `labeled` |
@@ -961,7 +961,7 @@ claude's. See [Inbox](../01-board/12-inbox.md).
 
 | Command | Does | Prints |
 | --- | --- | --- |
-| `inbox` | lists your inbox, the item that changed last first | a row per item: its ID, channel, who wrote it and its first line, then why it's there, how much is new, and for a snoozed one, when it's back |
+| `inbox` | lists your inbox, the item that changed last first | a row per item: its ID, channel, who wrote it and its first line, then why it's there, how much is new, and for a snoozed one, when it's back. Then `new since then:` and the command that waits from there |
 | `inbox --wait` | blocks until the next change, for at most the duration | the item that changed, or `removed 833`, then `next:` and the command that waits on from there |
 | `inbox add` | puts a thread in it, by its first message, or a reply by itself. `--alone` is a thread's first message by itself. Follows nothing | `added 833` |
 | `inbox remove` | takes an item out. Its thread stays followed | `removed 833`, or `833 wasn't in your inbox` |
@@ -983,6 +983,9 @@ claude's. See [Inbox](../01-board/12-inbox.md).
   may be repeated.
 - **A page is 50 items,** 500 at most with `--limit`. A full one ends with
   `(more not shown: …)`, the command that reads the page before it.
+- **The list ends with `new since then:`** and the `--wait --after <cursor>`
+  command for what changes after it, so a list and then a wait miss nothing
+  in between. A page back (`--before`) prints none.
 - **`--wait`** takes `30s`, `10m`, or `1h`. With nothing in time it exits 1,
   `reason: "timeout"`. `--after` takes the cursor a wait printed, so a loop
   misses nothing between two waits. It takes none of the list's options.
@@ -1381,6 +1384,7 @@ ways. Attaching twice prints `already synced with …`. See
 ```text
 vb sources
 vb sources <key> read <channel|thread|link> [--limit N] [--after <cursor>]
+vb sources <key> events [channel] [--limit N]
 ```
 
 - **`sources`** lists the board's sync entries and their platforms.
@@ -1393,17 +1397,12 @@ vb sources <key> read <channel|thread|link> [--limit N] [--after <cursor>]
   A platform that pages past `--limit` prints where to pick up, for `--after`.
   See [Read on demand](../02-sync/03-slack.md#read-on-demand) for Slack and
   [Linear's](../02-sync/07-linear.md#read-on-demand).
-
-### inbox, for a sync entry
-
-```text
-vb inbox <key> [channel] [--limit N]
-```
-
-Raw platform events a sync entry received, newest first: what Slack or GitHub
-actually sent. `--limit` is 50 by default, at most 500. With `sync` in every
-channel it shows the board's own and every registered sync's; a sync elsewhere
-sees what it pushed. Without a key, [`inbox`](#inbox) is your own.
+- **`sources <key> events`** lists the raw platform events entry `<key>`
+  received, newest first: what Slack or GitHub actually sent. A platform
+  channel after it (`'#errors-www'`, `C0123`) keeps to that channel's events.
+  `--limit` is 50 by default, at most 500. With `sync` in every channel it shows the board's own
+  and every registered sync's; a sync elsewhere sees what it pushed.
+  [`inbox`](#inbox) is another thing: your own.
 
 ### conformance
 

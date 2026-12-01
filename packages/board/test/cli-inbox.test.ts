@@ -16,6 +16,14 @@ const said = (run: { code: number; stdout: string; stderr: string }) => {
   return run.stdout.trimEnd()
 }
 
+/** A list's rows or what it says in their place, apart from how the newest page ends: a blank line, then the command that waits on from it. */
+const listed = (run: { code: number; stdout: string; stderr: string }) => {
+  const [rows, next, ...more] = said(run).split('\n\n')
+  expect(next).toMatch(/^new since then: vb inbox (--as \S+ |--under )?--wait 30m --after \d+$/)
+  expect(more).toEqual([])
+  return rows!
+}
+
 /** Posts as Ada, and answers the new message's ID. */
 const adaPosts = async (channel: string, text: string) => said(await ada(['post', channel, text]))
 const adaReplies = async (id: string, text: string) => said(await ada(['reply', id, text]))
@@ -41,23 +49,23 @@ describe('vb inbox', () => {
   })
 
   it('lists what reached you, a row an item, and says when nothing has', async () => {
-    expect(said(await vb(['inbox', '--as', 'nobody-yet']))).toBe("nothing in nobody-yet's inbox")
+    expect(listed(await vb(['inbox', '--as', 'nobody-yet']))).toBe("nothing in nobody-yet's inbox")
     const mention = await adaPosts('inbox-list', `can you look at the refresh endpoint? @[${JULIAN}]`)
     // Named in it, Julian follows the thread: the reply reaches him with no mention of its own.
     await adaReplies(mention, 'it 500s on an expired token')
     expect(said(await vb(['inbox', 'follow', 'inbox-list']))).toBe('following inbox-list')
     const followed = await adaPosts('inbox-list', 'db is down')
-    expect(said(await vb(['inbox'])).split('\n')).toEqual([
+    expect(listed(await vb(['inbox'])).split('\n')).toEqual([
       `#${followed}  inbox-list  u_ada: db is down                        channel · 1 new`,
       `#${mention}  inbox-list  u_ada: can you look at the refresh end…  mention, thread · 2 new`,
     ])
     // A row fits 80 columns: its text is what's cut.
-    for (const row of said(await vb(['inbox'])).split('\n')) expect(row.length).toBeLessThanOrEqual(80)
+    for (const row of listed(await vb(['inbox'])).split('\n')) expect(row.length).toBeLessThanOrEqual(80)
     // And his follows say how he came to follow it.
     expect(said(await vb(['inbox', 'follows'])).split('\n')).toEqual(['inbox-list  asked', `#${mention}${' '.repeat('inbox-list'.length - mention.length - 1)}  mentioned`])
-    expect(said(await vb(['inbox', '--read']))).toBe('nothing read in your inbox')
-    expect(said(await vb(['inbox', '--snoozed']))).toBe('nothing snoozed in your inbox')
-    expect(said(await vb(['inbox', '--label', 'board.task=blocked']))).toBe('nothing in your inbox with board.task=blocked')
+    expect(listed(await vb(['inbox', '--read']))).toBe('nothing read in your inbox')
+    expect(listed(await vb(['inbox', '--snoozed']))).toBe('nothing snoozed in your inbox')
+    expect(listed(await vb(['inbox', '--label', 'board.task=blocked']))).toBe('nothing in your inbox with board.task=blocked')
     // One document with --json, as the board answered it.
     const page = JSON.parse((await vb(['inbox', '--unread', '--json'])).stdout)
     expect(Object.keys(page)).toEqual(['items', 'cursor', 'older'])
@@ -69,7 +77,7 @@ describe('vb inbox', () => {
     const root = await adaPosts('inbox-item', `one for @[${JULIAN}]`)
     expect(said(await vb(['inbox', 'mark', root]))).toBe(`read ${root}`)
     expect(await items('--unread')).toEqual([])
-    expect(said(await vb(['inbox', '--read']))).toBe(`#${root}  inbox-item  u_ada: one for @u_julian  mention`)
+    expect(listed(await vb(['inbox', '--read']))).toBe(`#${root}  inbox-item  u_ada: one for @u_julian  mention`)
     expect(said(await vb(['inbox', 'mark', root, '--unread']))).toBe(`unread ${root}`)
     expect(await items('--unread')).toEqual([{ thread: root, message: null, reasons: ['mention'], unread: 1 }])
     // A snooze, by how long from now: its line says until when, and the list leaves it out.
@@ -77,7 +85,7 @@ describe('vb inbox', () => {
     expect(snoozed).toMatch(new RegExp(`^snoozed ${root} until \\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z$`))
     expect(Date.parse(snoozed.split(' ').at(-1)!) - Date.now()).toBeGreaterThan(3 * 3_600_000 - 60_000)
     expect(await items()).toEqual([])
-    expect(said(await vb(['inbox', '--snoozed']))).toBe(`#${root}  inbox-item  u_ada: one for @u_julian  mention · 1 new · back in 3h`)
+    expect(listed(await vb(['inbox', '--snoozed']))).toBe(`#${root}  inbox-item  u_ada: one for @u_julian  mention · 1 new · back in 3h`)
     expect(said(await vb(['inbox', 'unsnooze', root]))).toBe(`unsnoozed ${root}`)
     expect((await items()).map((item) => item.thread)).toEqual([root])
     expect(said(await vb(['inbox', 'remove', root]))).toBe(`removed ${root}`)
@@ -126,8 +134,8 @@ describe('vb inbox', () => {
     const forClaude = await adaPosts('inbox-under', `@[${JULIAN}+claude] can you look?`)
     const forJulian = await adaPosts('inbox-under', `@[${JULIAN}] and you?`)
     expect(await items('--as', 'claude')).toEqual([{ thread: forClaude, message: null, reasons: ['mention'], unread: 1 }])
-    expect(said(await vb(['inbox', '--as', 'claude']))).toBe(`#${forClaude}  inbox-under  u_ada: @u_julian/claude can you look?  mention · 1 new`)
-    expect(said(await vb(['inbox', '--under'])).split('\n')).toEqual([
+    expect(listed(await vb(['inbox', '--as', 'claude']))).toBe(`#${forClaude}  inbox-under  u_ada: @u_julian/claude can you look?  mention · 1 new`)
+    expect(listed(await vb(['inbox', '--under'])).split('\n')).toEqual([
       `you     #${forJulian}  inbox-under  u_ada: @u_julian and you?              mention · 1 new`,
       `claude  #${forClaude}  inbox-under  u_ada: @u_julian/claude can you look?  mention · 1 new`,
     ])
@@ -149,6 +157,24 @@ describe('vb inbox', () => {
     expect(JSON.parse(none.stderr)).toMatchObject({ status: 'error', reason: 'timeout', message: 'Nothing changed in your inbox within 1s.' })
   })
 
+  it('ends a list with the command that waits on from where it read, so nothing arrives unseen between the two', async () => {
+    const first = await adaPosts('inbox-next', `first for @[${JULIAN}]`)
+    // However the list was narrowed: a wait answers the next change, whatever it is.
+    const list = said(await vb(['inbox', '--read', '-n', '5', '--label', 'kind=none'])).split('\n')
+    expect(list.slice(0, 2)).toEqual(['nothing read in your inbox with kind=none', ''])
+    expect(list[2]).toMatch(/^new since then: vb inbox --wait 30m --after \d+$/)
+    // What arrives after the list and before the wait is the wait's.
+    const second = await adaPosts('inbox-next', `second for @[${JULIAN}]`)
+    const waited = said(await vb(list[2]!.slice('new since then: vb '.length).split(' '))).split('\n')
+    expect(waited[0]).toBe(`#${second}  inbox-next  u_ada: second for @u_julian  mention · 1 new`)
+    // A page back isn't where the inbox is now: it ends with no wait.
+    const [row, more, ...rest] = said(await vb(['inbox', '--limit', '1'])).split('\n')
+    expect(row).toContain(`#${second}  `)
+    expect(more).toMatch(/^\(more not shown: vb inbox --limit 1 --before \S+\)$/)
+    expect(rest).toEqual(['', expect.stringMatching(/^new since then: vb inbox --wait 30m --after \d+$/)])
+    expect(said(await vb(more!.slice('(more not shown: vb '.length, -1).split(' ')))).toBe(`#${first}  inbox-next  u_ada: first for @u_julian  mention · 1 new`)
+  })
+
   it('says what it could not do, and how to go on', async () => {
     const root = await adaPosts('inbox-errors', 'not in the inbox')
     const mark = await vb(['inbox', 'mark', root])
@@ -165,9 +191,16 @@ describe('vb inbox', () => {
     expect((await vb(['inbox', 'follow', 'dev', 'ops'])).code).toBe(2)
   })
 
-  it('still lists a sync entry’s raw events when the word after it is a key', async () => {
-    // This board syncs nothing, so the key names no inbox: the route is sync's, and says so.
-    const run = await vb(['inbox', 'slack', '--json'])
-    expect(JSON.parse(run.stdout)).toEqual({ events: [] })
+  it("leaves a sync entry's raw events to `sources <key> events`: a word that's none of its verbs exits 2 and names it", async () => {
+    expect(await vb(['inbox', 'slack', '#errors', '--limit', '5'])).toEqual({
+      code: 2,
+      stdout: '',
+      stderr: "error: Unknown command slack for vb inbox.\n\n  For a sync entry's raw events:\n    vb sources slack events '#errors' --limit 5\n  See how to use it:\n    vb inbox --help\n",
+    })
+    // A slip of one of its verbs is said as that: no sync entry is meant.
+    expect(await vb(['inbox', 'marc', '6'])).toEqual({ code: 2, stdout: '', stderr: 'error: Unknown command marc for vb inbox. Did you mean mark?\n\n  See how to use it:\n    vb inbox --help\n' })
+    // This board syncs nothing, so the key has no events: the command is there, and says so.
+    expect(said(await vb(['sources', 'slack', 'events']))).toBe('no events')
+    expect(JSON.parse(said(await vb(['sources', 'slack', 'events', '--json'])))).toEqual({ events: [] })
   })
 })

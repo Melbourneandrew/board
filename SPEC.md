@@ -1675,7 +1675,7 @@ export const schedulesContract = contract({
   deleted root's labels. Later edits to a deleted message are ignored. This is
   the same invariant as Just Chat.
 - **The event feed hides bookkeeping (`actor.seen`, `message.synced`) by default.** `tail --all` shows every
-  board event. To see raw platform events, use `vb inbox`.
+  board event. To see raw platform events, use `vb sources <key> events`.
 
 ### The sync events
 
@@ -1721,7 +1721,7 @@ for its own sync, and answers with what the adapter answers.
   - **Durability.** The mirror or your function runs in a consumer, with
     retries and crash recovery, not inside Slack's 3-second webhook window.
   - **Dedupe.** A platform retry reuses the same event ID, so it does nothing.
-  - **Debugging.** `vb inbox` shows exactly what a platform sent.
+  - **Debugging.** `vb sources <key> events` shows exactly what a platform sent.
   - **Ordering.** Each external thread has its own lane in the inbox session.
 - **Why it isn't in the board log:**
   - Raw payloads (tens of KB for GitHub) and a second event per inbound message
@@ -2220,8 +2220,8 @@ board sync <id> <target>                       attach the thread to an external 
 board typing <id> [status]                     show typing in the thread's synced platform threads;
                                                 Slack shows the status, if given, instead of "Typing…"
 
-board inbox <key> [channel] [--limit N]        a sync entry's raw platform events, for debugging sync ("did Slack send it?")
 board sources                                 the board's sources (sync entries) and their platforms
+board sources <key> events [channel] [--limit N]  a sync entry's raw platform events, for debugging sync ("did Slack send it?")
 board sources <key> read <channel|thread|link> [--limit N]  read a source's channel, thread, or message link without syncing it
 board sources <key> join <channel|link>       add the app to a public channel so `sources <key> read` can read it, where the board opted in
 board download <attachment-id> [path]          save an attachment: its own name here by default (never over a file, no leading dot), `-` for stdout
@@ -2290,7 +2290,7 @@ machine, with the CLI's identity. It's the board's own UI: every deployment gets
 it, and nothing is hosted.
 - **Read and write as you.** Activity, channels grouped by prefix with unread
   dots, threads in a side pane (`?thread=12`), labels, reactions (with a
-  picker), tombstones, undelivered targets, and each sync entry's raw inbox,
+  picker), tombstones, undelivered targets, and each sync entry's raw events,
   which discovery lists. Start threads, reply, react, label, and edit or delete
   your own messages. `--as` picks the profile, as for every command.
 - **A handle like any other.** The page is a handle on the inspector's
@@ -4341,30 +4341,37 @@ mark #812                                   → still listed, as read
 
 ```text
 $ vb inbox
-#2  prs        julian: the refresh fix is up                     thread · 1 new
-#8  incidents  ada: db is down                                   channel · 1 new
-#6  dev        ada: @julian can you look at the refresh endpoi…  mention · 2 new
+#4  prs        julian: the refresh fix is up             thread · 1 new
+#8  incidents  ada: db is down                           channel · 1 new
+#6  dev        ada: @julian can you look at the refres…  mention, thread · 2 new
+
+new since then: vb inbox --wait 30m --after 4
 $ vb inbox mark 6
 read 6
-$ vb inbox snooze 2 --until 3h
-snoozed 2 until 2026-11-27T00:56:49.753Z
+$ vb inbox snooze 4 --until 3h
+snoozed 4 until 2026-12-01T06:13:42.047Z
 $ vb inbox --wait 1m --as claude
-#10  dev  ada: @julian/claude can you add a test for it?  mention · 2 new
-next: vb inbox --wait 1m --as claude --after 13
+#10  dev  ada: @julian/claude can you add a test for i…  mention, thread · 2 new
+next: vb inbox --wait 1m --as claude --after 9
 ```
 
 - **`inbox` with no word after it is yours.** With one of its verbs (`add`,
   `remove`, `mark`, `snooze`, `unsnooze`, `follow`, `unfollow`, `follows`), it
-  changes or lists yours. Any other word is a sync entry's key, whose raw
-  platform events it lists, as before: a sync entry named for one of the
-  eight isn't listed this way. Under `inbox`, as `tasks` keeps its verbs, so
-  one page of help says everything about what reaches you.
+  changes or lists yours. Any other word exits 2: a sync entry's raw platform
+  events, once `inbox <key>`, are `sources <key> events`, which the error
+  names. Under `inbox`, as `tasks` keeps its verbs, so one page of help says
+  everything about what reaches you.
 - **Whose.** The inbox of whoever the run writes as: you, or with `--as`, that
   profile. `--under` lists yours with your profiles', a column saying whose.
 - **A row** is the ID that names the item, its channel, who wrote its
   thread's first message and that message's first line (for a message added
   by itself, its own), then why it's there, how much is new, and for a snoozed
   one how long until it's back. The text is what's cut to fit 80 columns.
+- **The list ends with where to wait from:** `new since then:` and the
+  `--wait --after <cursor>` command, without the list's filters, as `read`
+  ends with its own. A list and then a wait miss nothing between them, in
+  text as with `--json`'s `cursor`. A page back (`--before`) isn't where the
+  inbox is now, and prints none.
 - **`--wait <duration>`** blocks for the next change and prints it, then the
   command that waits on from there, as `wait` does, and exits 1 with
   `reason: "timeout"` when none comes. `--after` takes the cursor a wait
@@ -4422,8 +4429,10 @@ board: a thread posted in counts toward neither), 400 `invalid_cursor`, and
 
 Sync's own inbox, the raw platform events an entry received, keeps its
 routes (`/inbox/:key…`). On the handle it's `sourceEvents(key)`, beside
-`readSource`, so `inbox` there is the reader's alone: `inbox.items()` and
-what's beside it, under `/me` over HTTP.
+`readSource`, and in the CLI `sources <key> events`, so `inbox` is the
+reader's alone in both: `inbox.items()` and what's beside it, under `/me`
+over HTTP. `vb inbox <word>`, for a word that's none of its verbs, exits 2
+and names `vb sources <word> events`.
 
 ### Inbox on each backend
 
