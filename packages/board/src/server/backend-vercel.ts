@@ -257,8 +257,6 @@ export type VercelOptions = {
   fetch?: typeof fetch
   /** How files reach Vercel's storage, on URLs the API signs: `fetch` by default, never with credentials. */
   files?: typeof fetch
-  /** The path this board registers as woken at, for one something else wakes: it never pulls on its own. */
-  wakePath?: string
 }
 
 /** What finds the API's credentials and the team, in the Node build. A browser has none. */
@@ -2799,9 +2797,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
     // The API wakes a path on this project, through its Deployment Protection, from every deployment
     // on Vercel, and nothing at a URL: off Vercel, it registers no path, and pulls. The API refuses any `url`, even null.
-    // A board something else wakes says where itself: it has no project's path, and no URL of its own.
-    wakeAt: async (here) => (options.wakePath !== undefined ? { path: options.wakePath } : (wakePath(here) ?? {})),
-    woken: options.wakePath !== undefined,
+    wakeAt: async (here) => wakePath(here) ?? {},
     binding: bound,
     hash: () => tagOf(tails, bound().sync),
     hasWork: () => Object.keys(tails).length > 0 || bound().sync.length > 0,

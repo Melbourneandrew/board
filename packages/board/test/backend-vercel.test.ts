@@ -2079,25 +2079,6 @@ describe('vercel()', () => {
     expect(await handleOn(api).syncs()).toEqual([])
   })
 
-  it('registers a board something else wakes at the path it names, off Vercel, and runs what matched only when it is woken', async () => {
-    const api = fakeMessageboard()
-    const ran: string[] = []
-    const backend = vercel({ team: 'team_test', api: API, fetch: as(api, 'project:prj_pong:production'), wakePath: '/hosted/pong' })
-    onTestFinished(() => backend.close())
-    // No URL and no Vercel environment: without a wake path, this board would register none and pull on its own.
-    const pong = board({ backend, watch: { pings: { tail: 'pings', run: async ({ event }) => void ran.push(event.message!.text) } } })
-    await pong.me()
-    while (!api.registrations.has('vercel:project:prj_pong:production')) await new Promise((resolve) => setTimeout(resolve, 5))
-    expect(api.registrations.get('vercel:project:prj_pong:production')).toMatchObject({ path: '/hosted/pong' })
-    await handleOn(api, 'user:u_ada').post('pings', 'ping')
-    await new Promise((resolve) => setTimeout(resolve, 300))
-    expect(ran).toEqual([])
-    expect(api.requests.filter((request) => request.includes('/watchers/matches'))).toEqual([])
-    const woken = await pong.fetch(new Request('http://hosted.internal/wake', { method: 'POST' }))
-    expect(await woken.json()).toEqual({ ran: 1 })
-    expect(ran).toEqual(['ping'])
-  })
-
   it('never sends Vercel\'s API a url to wake, and the API takes none', async () => {
     const api = fakeMessageboard()
     const pong = handleOn(api, 'project:prj_pong:production')
