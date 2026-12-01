@@ -830,7 +830,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     const me = actor.id
     const reader = readerOf(me)
     const flag = (name: string) => url.searchParams.get(name) === 'true'
-    // Each actor's inbox is its own: the API has no `under`.
+    // Each actor's inbox is its own.
     const mine = (actorId: string) => actorId === me
     const readable = (threadId: string) => {
       const thread = threads.get(threadId)

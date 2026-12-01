@@ -4490,9 +4490,6 @@ and names `vb sources <word> events`.
     brings nothing back. Each read still hides what its caller can't read now.
   - **A CI run or another OIDC workload has no inbox:** its grants match
     claims only its token carries, which nothing has between its requests.
-  - **Each actor's inbox is read on its own:** `under` gets 501
-    `not_supported`, and a profile's is read as that profile. Nothing holds
-    how many profiles a principal has.
   - **Followed threads list by when they were followed,** the newest first,
     not by last activity, and a reader may ask to follow any number.
   - **A snooze running out is no event.** A reader that shows snoozed items

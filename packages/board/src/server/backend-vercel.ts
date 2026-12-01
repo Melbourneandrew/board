@@ -2104,8 +2104,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   }
 
   /** The message an inbox route names, in the API's path: any other ID names no message. */
-  /** The API keeps each actor's inbox on its own, and answers one a request: none with the ones under it. */
-  const noUnder = () => notSupported('reading the inboxes under yours with it', "read each profile's own, as that profile")
   const readerInboxPath = async (who: Who, id: string, under: 'items' | 'follows/threads', verb = '') => {
     if (!locate(id)) throw notFound(`message not found: ${id}`, 'message_not_found')
     return onBoard(who, `/me/inbox/${under}/${encodeURIComponent(id)}${verb}`)
@@ -3215,7 +3213,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       } satisfies Discovery
     },
     async inboxItems(caller, query, signal) {
-      if (query.under) throw noUnder()
       const who = whoOf(caller)
       const flags = (['unread', 'read', 'snoozed'] as const).filter((name) => query[name])
       const page = await api<{ items: ApiInboxItem[]; cursor: string; older: string | null }>(who, 'GET', await onBoard(who, '/me/inbox'), {
@@ -3230,8 +3227,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       })
       return { items: await inboxViews(who, page.items, signal), cursor: page.cursor, older: page.older }
     },
-    async inboxEvents(caller, { after, wait, under }, signal) {
-      if (under) throw noUnder()
+    async inboxEvents(caller, { after, wait }, signal) {
       const who = whoOf(caller)
       const until = Date.now() + (wait ?? 0) * 1000
       let from = after

@@ -130,7 +130,7 @@ describe("vercel()'s inbox", () => {
     expect((await jb.inbox.poll({ after: read.cursor })).events).toEqual([{ type: 'inbox.removed', cursor: expect.any(String), thread: root.id, message: null, reader: 'vercel:user:u_jb' }])
   })
 
-  it("reads each actor's inbox on its own: an agent's as that agent, and none with the ones under it", async () => {
+  it("reads each actor's inbox on its own: an agent's as that agent, with a cursor of its own", async () => {
     const api = fakeMessageboard()
     const jb = handleOn(api)
     const claude = jb.as('claude')
@@ -143,9 +143,5 @@ describe("vercel()'s inbox", () => {
     const readers = async (handle: typeof jb, after: string) => (await handle.inbox.poll({ after })).events.map((event) => (event.type === 'inbox.item' ? event.item.reader : null))
     expect(await readers(jb, mine.cursor)).toEqual(['vercel:user:u_jb'])
     expect(await readers(claude, its.cursor)).toEqual(['vercel:user:u_jb+claude'])
-    // The API answers one inbox a request, so `under` is refused, not answered with less than it asks for.
-    const refused = { status: 501, code: 'not_supported', message: "Vercel's boards don't support reading the inboxes under yours with it yet: read each profile's own, as that profile" }
-    await expect(jb.inbox.items({ under: true })).rejects.toMatchObject(refused)
-    await expect(jb.inbox.poll({ after: mine.cursor, under: true })).rejects.toMatchObject(refused)
   })
 })
