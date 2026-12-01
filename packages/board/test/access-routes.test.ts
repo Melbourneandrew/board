@@ -49,7 +49,7 @@ const WALK: Record<RouteName, Walk> = {
   // By ID: what it can't read is 404. What it reads it may put in its own inbox, which changes nothing on the board.
   addInboxItem: ({ secret }) => [
     { method: 'POST', path: '/me/inbox', body: { id: String(secret.root) }, status: 404 },
-    { method: 'POST', path: '/me/inbox', body: { id: String(secret.reply), message: true }, status: 404 },
+    { method: 'POST', path: '/me/inbox', body: { id: String(secret.reply) }, status: 404 },
   ],
   removeInboxItem: ({ secret }) => [{ method: 'POST', path: '/me/inbox/remove', body: { id: String(secret.root) }, status: 404 }],
   markInboxItem: ({ secret }) => [

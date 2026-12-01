@@ -92,10 +92,10 @@ const INBOX = [
   'follows a thread for whoever a message in it mentions, from that message on, until they unfollow it',
   "adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote",
   'keeps an item until its reader removes it: reading leaves it, what arrives next brings a removed one back, and after unfollowing only a mention does',
-  'adds a thread, or one message by itself, by hand: each is an item of its own, and adding follows nothing',
+  'adds a thread, or a reply by itself, by hand: each is an item of its own, and adding follows nothing',
   'hides a snoozed item until something arrives in it, or its reader ends the snooze',
   "lists an inbox by its threads' labels, a page at a time, the item that changed last first",
-  'says what changed in an inbox after a cursor: an item as it is now, and one its reader removed',
+  'says what changed in an inbox after a cursor: an item as it is now with what happened to it, and one its reader removed',
   "keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own",
   "names an item by any message of its thread, and answers 404 for a message that names none, or that its reader can't read",
 ]

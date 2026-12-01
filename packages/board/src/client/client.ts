@@ -885,8 +885,8 @@ export function createBoardClient(options: ClientOptions) {
        * `older` reads the page before, as `before`.
        */
       items: (query: InboxQuery = {}) => call<InboxPage>('GET', `/me/inbox${queryString(query)}`),
-      /** Puts a thread in your inbox, by its root, or one message by itself: a reply by its own ID, a root with `message`. Adding follows nothing. */
-      add: async (id: string, opts: { message?: boolean } = {}) => (await call<{ item: InboxItemView }>('POST', '/me/inbox', { body: { id, ...opts } })).item,
+      /** Puts a thread in your inbox, by its first message, or a reply as an item of its own. Adding follows nothing. */
+      add: async (id: string) => (await call<{ item: InboxItemView }>('POST', '/me/inbox', { body: { id } })).item,
       /** Takes an item out: false when there was none. Its thread stays followed, so what arrives next brings it back. */
       remove: async (id: string) => (await call<{ removed: boolean }>('POST', '/me/inbox/remove', { body: { id } })).removed,
       /** Reads an item up to message `id`, all of it for its thread's root, or with `unread`, makes it unread from that message on. It stays either way. */

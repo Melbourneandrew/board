@@ -1,7 +1,7 @@
 import { idempotentId, reducer } from 'experimental-a2'
 import { consumer, createServer, type A2Scheduler, type A2Store, type ConsumerContext } from 'experimental-a2/server'
 import type { Protocol } from '../api/protocol.ts'
-import { INBOX_LIMIT_DEFAULT, INBOX_LOOK_MAX, type FollowView, type InboxEventView, type InboxItemView, type InboxReason } from '../api/routes.ts'
+import { INBOX_LIMIT_DEFAULT, INBOX_LOOK_MAX, type FollowView, type InboxChange, type InboxEventView, type InboxItemView, type InboxReason } from '../api/routes.ts'
 import { arrivingSession, boardContract, FOLLOWS_SESSION, readersContract, readerSession, type ReaderEvent } from '../contract/contract.ts'
 import { BOARD_SESSION, type BoardEvent, type BoardEvents } from '../contract/events.ts'
 import type { Message } from '../contract/folds.ts'
@@ -122,6 +122,10 @@ type Item = {
   at: number
   /** The index, in its reader's session, of what put it where it is in the list: the higher, the newer. */
   order: number
+  /** The index of what last changed it, in its reader's session. */
+  version: number
+  /** What that was. */
+  change: InboxChange
 }
 
 /** One actor's inbox: its items, each by `keyOf`. */
@@ -137,7 +141,7 @@ const withReasons = (reasons: readonly InboxReason[], more: readonly InboxReason
 
 const readerReducer = reducer({
   contract: readersContract,
-  name: 'board.reader.v2',
+  name: 'board.reader.v3',
   initialState: { items: {} } as ReaderState,
 }).fold((state, event) => {
   if (!event.type.startsWith('item.')) return state
@@ -146,17 +150,20 @@ const readerReducer = reducer({
   const key = keyOf(payload)
   const found = own(items, key)
   const at = new Date(event.createdAt).getTime()
+  /** What this event did to its item, when it did anything. */
+  let change: InboxChange | null = null
   switch (event.type) {
     case 'item.arrived': {
       const { arrived } = event.payload
       // When it was written: an arrival passed on later says so itself.
       const at = event.payload.at ?? new Date(event.createdAt).getTime()
-      const item = found ?? setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: null, channel: event.payload.channel, reasons: [], read: arrived - 1, unread: [], snoozed: null, at, order: event.index })
+      const item = found ?? setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: null, channel: event.payload.channel, reasons: [], read: arrived - 1, unread: [], snoozed: null, at, order: event.index, version: event.index, change: 'arrived' })
       if (arrived > item.read && !item.unread.includes(arrived)) item.unread = [...item.unread, arrived].slice(-UNREAD_MAX)
       item.reasons = withReasons(item.reasons, event.payload.reasons)
       item.snoozed = null
       item.at = at
       item.order = event.index
+      change = 'arrived'
       break
     }
     case 'item.added': {
@@ -164,8 +171,9 @@ const readerReducer = reducer({
       if (found) found.reasons = withReasons(found.reasons, ['added'])
       else {
         const { last } = event.payload
-        setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: payload.message, channel: event.payload.channel, reasons: ['added'], read: last - 1, unread: [last], snoozed: null, at, order: event.index })
+        setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: payload.message, channel: event.payload.channel, reasons: ['added'], read: last - 1, unread: [last], snoozed: null, at, order: event.index, version: event.index, change: 'added' })
       }
+      change = 'added'
       break
     }
     case 'item.removed':
@@ -175,16 +183,22 @@ const readerReducer = reducer({
       if (found && event.payload.through > found.read) {
         found.read = event.payload.through
         found.unread = found.unread.filter((id) => id > found.read)
+        change = 'read'
       }
       break
     case 'item.unread':
       if (found) {
         found.read = event.payload.from - 1
         found.unread = event.payload.unread
+        change = 'unread'
       }
       break
     case 'item.snoozed':
-      if (found) found.snoozed = event.payload.until
+      if (found) {
+        found.snoozed = event.payload.until
+        // Ended by its reader, it's awake as one whose time ran out is.
+        change = event.payload.until === null ? 'woke' : 'snoozed'
+      }
       break
     case 'item.woke':
       // Only the snooze it was for: one set since, or ended by what arrived, is another's.
@@ -192,8 +206,14 @@ const readerReducer = reducer({
         found.snoozed = null
         found.at = at
         found.order = event.index
+        change = 'woke'
       }
       break
+  }
+  const changed = change === null ? undefined : own(items, key)
+  if (changed) {
+    changed.version = event.index
+    changed.change = change!
   }
   return state
 })
@@ -510,6 +530,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
         reasons: [...item.reasons],
         snoozed: item.snoozed === null ? null : new Date(item.snoozed).toISOString(),
         at: new Date(item.at).toISOString(),
+        version: item.version,
       },
     }
   }
@@ -577,7 +598,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       }
       if (!access.readable(item.channel)) continue
       const found = await shown(identity, item, known)
-      if (found) events.push({ type: 'inbox.item', cursor: ref(event.index), item: found.view })
+      if (found) events.push({ type: 'inbox.item', cursor: ref(event.index), change: item.change, item: found.view })
     }
     return { events, cursor, full: backlog.length === PAGE }
   }
@@ -623,7 +644,9 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
         if (!found || !labels.every(([key, values]) => Object.hasOwn(found.root.labels, key) && (values === null || values.includes(found.root.labels[key]!)))) continue
         items.push(found.view)
       }
-      return { items, cursor: ref(index), older }
+      // Whatever the page holds or was narrowed to: what its reader has left to read, the snoozed ones aside.
+      const unread = itemsOf(state, identity.principal.access).filter((item) => item.snoozed === null && item.unread.length > 0).length
+      return { items, cursor: ref(index), older, unread }
     },
 
     async events(identity: Identity, query: Protocol['inboxEvents']['input'], signal: AbortSignal): Promise<Protocol['inboxEvents']['output']> {
@@ -680,14 +703,14 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       }
     },
 
-    async add(identity: Identity, { id, message: alone }: Protocol['addInboxItem']['input'], signal: AbortSignal): Promise<Protocol['addInboxItem']['output']> {
+    async add(identity: Identity, { id }: Protocol['addInboxItem']['input'], signal: AbortSignal): Promise<Protocol['addInboxItem']['output']> {
       const { reads } = board()
       await current(identity, signal)
       const found = await readable(identity, id, signal)
       const reader = identity.actor.id
       const root = found.re ?? found.id
-      // A thread by its root, or one message by its own ID: a reply is itself, and a root is with `message`.
-      const message = alone === true || found.re !== null ? found.id : null
+      // A thread by its root, or a reply as an item of its own. A root is never one by itself: an ID then names one item.
+      const message = found.re !== null ? found.id : null
       if (message !== null && found.deleted) throw notFound(`message not found: #${id}`, 'message_not_found')
       const last = message ?? (await reads.tables.threads({ re: root }, { limit: 1 })).threads[0]?.last?.id ?? root
       await sessionOf(reader).append({ type: 'item.added', payload: { reader, thread: root, message, channel: found.channel, last } })
@@ -719,7 +742,8 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       if (unread !== true) {
         // A thread's root reads all of it, as far as the board has got; any other message, up to itself.
         const through = message === null && found.id === thread ? Math.max(end, found.id) : found.id
-        await sessionOf(reader).append({ type: 'item.read', payload: { reader, thread, message, through } })
+        // Reading what's read already is no change: nothing is written, so nothing is told, and its version stays.
+        if (through > item.read) await sessionOf(reader).append({ type: 'item.read', payload: { reader, thread, message, through } })
       } else {
         // Unread from it on: what others wrote from there, as far as an item keeps, and the message itself when that's nothing.
         const notes = actorParts(reader).profile !== null

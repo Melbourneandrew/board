@@ -290,7 +290,7 @@ describe('what reaches an inbox', () => {
     const { cursor } = await outsider.inbox.items()
     // Followed, and mentioned in it too: nothing of it reaches an inbox whose reader can't read it, and its cursor doesn't move.
     for (const text of ['one', 'two', 'three']) await ada.post('secret', `${text} @[${me}]`)
-    expect(await outsider.inbox.items()).toEqual({ items: [], cursor, older: null })
+    expect(await outsider.inbox.items()).toEqual({ items: [], cursor, older: null, unread: 0 })
     expect(await outsider.inbox.poll({ after: cursor })).toEqual({ events: [], cursor })
     // What's written where it reads arrives, and is all its cursor counts.
     const open = await ada.post('open', 'for everyone')
@@ -430,27 +430,89 @@ describe('what a reader does to their inbox', () => {
     expect((await julian.inbox.items({ limit: 500, before: full.older! })).items.map((item) => item.thread)).toEqual([expect.any(String), bug.id])
   }, 120_000)
 
-  it('adding by hand puts a thread, or one message by itself, in the inbox, and follows nothing', async () => {
+  it('adding by hand puts a thread, or a reply by itself, in the inbox, and follows nothing', async () => {
     const { julian, ada } = await people()
     const root = await ada.post('dev', 'a thread Julian never posted in')
     const reply = await ada.reply(root.id, 'its reply')
     expect(await julian.inbox.add(root.id)).toMatchObject({ thread: root.id, message: null, reasons: ['added'], unread: 1, last: { id: reply.id } })
-    // A reply by its own ID is that message, as an item of its own; a root is with `message`.
+    // A reply by its own ID is that message, as an item of its own.
     expect(await julian.inbox.add(reply.id)).toMatchObject({ thread: root.id, message: reply.id, reasons: ['added'], unread: 1, last: { id: reply.id } })
-    expect(await julian.inbox.add(root.id, { message: true })).toMatchObject({ thread: root.id, message: root.id, last: { id: root.id } })
     await ada.reply(root.id, 'nothing new for Julian')
     expect(await glance(julian)).toEqual([
-      { thread: root.id, message: root.id, reasons: ['added'], unread: 1 },
       { thread: root.id, message: reply.id, reasons: ['added'], unread: 1 },
       { thread: root.id, message: null, reasons: ['added'], unread: 1 },
     ])
-    // Each is its own to read and to remove.
+    // Each is its own to read and to remove: an ID names one item, the reply's own, or its thread's.
     expect(await julian.inbox.mark(reply.id)).toMatchObject({ message: reply.id, unread: 0 })
+    expect(await julian.inbox.mark(root.id)).toMatchObject({ message: null, unread: 0 })
     expect(await julian.inbox.remove(reply.id)).toBe(true)
-    expect((await glance(julian)).map((item) => item.message)).toEqual([root.id, null])
-    // Adding what's there leaves it as it is.
-    await julian.inbox.mark(root.id)
-    expect(await julian.inbox.add(root.id, { message: true })).toMatchObject({ message: root.id, unread: 0 })
+    expect((await glance(julian)).map((item) => item.message)).toEqual([null])
+    // A thread's first message is never one by itself: added again, it's the thread, as it was.
+    expect(await julian.inbox.add(root.id)).toMatchObject({ message: null, unread: 0 })
+    expect(await glance(julian)).toHaveLength(1)
+  })
+
+  it('an item has a version that goes up with each change, and an event says what last happened to it', async () => {
+    const { julian, ada } = await people()
+    const { cursor } = await julian.inbox.items()
+    const root = await ada.post('dev', `@[${JULIAN}] one`)
+    const happened = async (after: string) => {
+      const { events, cursor } = await julian.inbox.poll({ after })
+      return { cursor, events: events.map((event) => (event.type === 'inbox.item' ? [event.change, event.item.version] : [event.type])) }
+    }
+    const arrived = (await julian.inbox.items()).items[0]!
+    const first = await happened(cursor)
+    expect(first.events).toEqual([['arrived', arrived.version]])
+    // Every write answers the item newer than it was, and the event that tells of it carries the same version.
+    const read = await julian.inbox.mark(root.id)
+    expect(read.version).toBeGreaterThan(arrived.version)
+    expect((await happened(first.cursor)).events).toEqual([['read', read.version]])
+    const unread = await julian.inbox.mark(root.id, { unread: true })
+    const snoozed = await julian.inbox.snooze(root.id, new Date(Date.now() + 600_000).toISOString())
+    const woke = await julian.inbox.snooze(root.id, null)
+    expect([unread.version, snoozed.version, woke.version]).toEqual([...[unread.version, snoozed.version, woke.version]].sort((a, b) => a - b))
+    expect(new Set([read.version, unread.version, snoozed.version, woke.version]).size).toBe(4)
+    // Several changes between two reads are one event: the item as it is, and the last thing that happened.
+    const since = await happened(first.cursor)
+    expect(since.events).toEqual([['woke', woke.version]])
+    // A read that changes nothing isn't a change: the version stays, and nothing is told.
+    const once = await julian.inbox.mark(root.id)
+    const told = (await julian.inbox.items()).cursor
+    expect((await julian.inbox.mark(root.id)).version).toBe(once.version)
+    expect((await julian.inbox.poll({ after: told })).events).toEqual([])
+    // Something arriving is told as that, whatever its reader did before.
+    await ada.reply(root.id, `@[${JULIAN}] two`)
+    expect((await happened(since.cursor)).events.at(-1)?.[0]).toBe('arrived')
+    // Added by hand, it says so.
+    const other = await ada.post('dev', 'another thread')
+    const before = (await julian.inbox.items()).cursor
+    await julian.inbox.add(other.id)
+    expect((await happened(before)).events.map(([change]) => change)).toEqual(['added'])
+  })
+
+  it('a page says how many of the inbox’s items are unread, whatever it holds or was narrowed to', async () => {
+    const { julian, ada } = await people()
+    expect((await julian.inbox.items()).unread).toBe(0)
+    const roots = []
+    for (const n of ['one', 'two', 'three']) roots.push(await ada.post('dev', `@[${JULIAN}] ${n}`))
+    expect((await julian.inbox.items()).unread).toBe(3)
+    // A page of one, the read ones, and one with a label none has all say the same.
+    expect((await julian.inbox.items({ limit: 1 })).unread).toBe(3)
+    expect(await julian.inbox.items({ read: true })).toMatchObject({ items: [], unread: 3 })
+    expect(await julian.inbox.items({ label: { none: 'has it' } })).toMatchObject({ items: [], unread: 3 })
+    // Reading one takes it out of the count, and so does snoozing one: it isn't his to read until it's back.
+    await julian.inbox.mark(roots[0]!.id)
+    expect((await julian.inbox.items()).unread).toBe(2)
+    await julian.inbox.snooze(roots[1]!.id, new Date(Date.now() + 600_000).toISOString())
+    expect((await julian.inbox.items()).unread).toBe(1)
+    expect((await julian.inbox.items({ snoozed: true })).unread).toBe(1)
+    await julian.inbox.snooze(roots[1]!.id, null)
+    expect((await julian.inbox.items()).unread).toBe(2)
+    // An item with several messages unread is one.
+    await ada.reply(roots[2]!.id, 'and again')
+    expect((await julian.inbox.items()).unread).toBe(2)
+    await julian.inbox.remove(roots[2]!.id)
+    expect((await julian.inbox.items()).unread).toBe(1)
   })
 
   it('a snoozed item is out of the list until its time, or until anything arrives in it', async () => {

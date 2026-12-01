@@ -1930,7 +1930,7 @@ const CHECKS: Check[] = [
   },
   {
     group: 'inbox',
-    name: 'adds a thread, or one message by itself, by hand: each is an item of its own, and adding follows nothing',
+    name: 'adds a thread, or a reply by itself, by hand: each is an item of its own, and adding follows nothing',
     run: async (ctx) => {
       const inbox = await inboxOf(ctx)
       if (typeof inbox === 'string') return inbox
@@ -1944,21 +1944,24 @@ const CHECKS: Check[] = [
         same(thread.last.id, answer.id, "a thread's item's last message")
         same(thread.unread, 1, "a new item's unread")
         check(thread.reasons.includes('added'), `its reasons should include added, got ${show(thread.reasons)}`)
-        // A reply by its own ID is that message, by itself; a root is with `message`.
+        // A reply by its own ID is that message, by itself. A thread's first message is never one by itself: it names its thread.
         const alone = await reader.inbox.add(answer.id)
         same(alone.thread, root.id, "a message's item's thread")
         same(alone.message, answer.id, "a message's item's message")
         same(alone.last.id, answer.id, "a message's item's last message")
-        same((await reader.inbox.add(root.id, { message: true })).message, root.id, "a root's own item's message")
-        same((await reader.inbox.items({ limit: 100 })).items.filter((item) => item.thread === root.id).length, 3, 'the items of one thread: its own, and two of its messages by themselves')
+        same((await reader.inbox.add(root.id)).message, null, "the item a thread's first message names, added again")
+        same((await reader.inbox.items({ limit: 100 })).items.filter((item) => item.thread === root.id).length, 2, 'the items of one thread: its own, and its reply by itself')
         // Adding follows nothing: a reply reaches no one, and the mention after it is the second thing unread.
         await reply(ctx, root.id, 'conformance: for no one')
         await reply(ctx, root.id, `conformance: for @[${actor}]`)
         same((await arrives(ctx, reader, root.id, (found) => found.reasons.includes('mention'), `#${root.id} should have the mention`)).unread, 2, "its unread: what it was added with and the mention, and not the reply between them")
-        // Each is its own to read and to remove.
+        // Each is its own to read and to remove: the reply's by its ID, the thread's by its first message.
         const read = await reader.inbox.mark(answer.id)
         same(read.message, answer.id, 'the item a message with one of its own names')
         same(read.unread, 0, "a message's item's unread, once read")
+        const whole = await reader.inbox.mark(root.id)
+        same(whole.message, null, "the item a thread's first message names")
+        same(whole.unread, 0, "a thread's item's unread, once read")
         same(await reader.inbox.remove(answer.id), true, "removing a message's own item")
         check(await inboxItem(reader, root.id), "removing a message's own item should leave its thread's")
       } finally {
@@ -2037,7 +2040,7 @@ const CHECKS: Check[] = [
   },
   {
     group: 'inbox',
-    name: 'says what changed in an inbox after a cursor: an item as it is now, and one its reader removed',
+    name: 'says what changed in an inbox after a cursor: an item as it is now with what happened to it, and one its reader removed',
     run: async (ctx) => {
       const inbox = await inboxOf(ctx)
       if (typeof inbox === 'string') return inbox
@@ -2047,11 +2050,21 @@ const CHECKS: Check[] = [
       try {
         const arrived = await changes(ctx, reader, cursor, (event) => event.type === 'inbox.item' && event.item.thread === root.id, `an inbox's changes should have #${root.id} arriving`)
         check(arrived.event.type === 'inbox.item', 'an arrival should be an inbox.item')
+        same(arrived.event.change, 'arrived', 'what happened to an item a message arrived in')
         same(arrived.event.item.reader, actor, "the changed item's reader")
         same(arrived.event.item.unread, 1, "the changed item's unread")
         isRef(arrived.event.cursor, "a change's cursor")
+        // The inbox counts it among its unread, whatever a page holds, until it's read: and each view of it is newer than the last.
+        const before = await reader.inbox.items({ limit: 1 })
+        const marked = await reader.inbox.mark(root.id)
+        check(marked.version > arrived.event.item.version, `an item's version should go up with a change to it, got ${marked.version} after ${arrived.event.item.version}`)
+        same((await reader.inbox.items({ limit: 1 })).unread, before.unread - 1, "an inbox's unread items, once one of them is read")
+        const read = await changes(ctx, reader, arrived.cursor, (event) => event.type === 'inbox.item' && event.item.thread === root.id, `an inbox's changes should have #${root.id} read`)
+        check(read.event.type === 'inbox.item', 'a read should be an inbox.item')
+        same(read.event.change, 'read', 'what happened to an item its reader read')
+        same(read.event.item.version, marked.version, "the version of an item an event tells, and of the write's answer it tells of")
         await reader.inbox.remove(root.id)
-        const removed = await changes(ctx, reader, arrived.cursor, (event) => event.type === 'inbox.removed' && event.thread === root.id, `an inbox's changes should have #${root.id} removed`)
+        const removed = await changes(ctx, reader, read.cursor, (event) => event.type === 'inbox.removed' && event.thread === root.id, `an inbox's changes should have #${root.id} removed`)
         check(removed.event.type === 'inbox.removed', 'a removal should be an inbox.removed')
         same(removed.event.message, null, "the removed item's message")
         same(removed.event.reader, actor, "the removed item's reader")

@@ -916,13 +916,12 @@ itself. A handle reads and changes its own: yours, or with
 ### inbox.items
 
 ```ts
-inbox.items(query?: InboxQuery): Promise<{ items: InboxItemView[]; cursor: string; older: string | null }>
+inbox.items(query?: InboxQuery): Promise<{ items: InboxItemView[]; cursor: string; older: string | null; unread: number }>
 
 type InboxQuery = {
   unread?: boolean
   read?: boolean
   snoozed?: boolean
-  under?: boolean
   label?: Record<string, string> | string[]
   before?: string
   limit?: number
@@ -938,6 +937,7 @@ type InboxItemView = {
   reasons: ('mention' | 'thread' | 'channel' | 'added')[]
   snoozed: string | null
   at: string
+  version: number
 }
 ```
 
@@ -956,8 +956,13 @@ await team.inbox.items({ label: { 'board.task': 'blocked' } })
 
 - **An item is a thread,** however many of its messages reached you: `thread`
   is its root's ID, `first` its root, `last` its newest message, and `unread`
-  how many of the messages that arrived you haven't read. A message you added
+  how many of the messages that arrived you haven't read. A reply you added
   by itself is an item of its own: `message` is its ID, and `last` is it.
+- **`version`** goes up with every change to an item. Of two views of one
+  item, a page's, a write's answer, or an event's, the higher is the newer.
+- **`unread`, on the page,** is how many of your inbox's items have something
+  unread, the snoozed ones aside, whatever the page holds or was narrowed to:
+  what a badge shows.
 - **`reasons`** says why it's there: its thread mentioned you (`mention`), you
   follow the thread (`thread`) or its channel (`channel`), or you added it
   (`added`).
@@ -1008,7 +1013,7 @@ const { follows } = await team.inbox.follows()
 ### inbox.add, mark, snooze, and remove
 
 ```ts
-inbox.add(id: string, opts?: { message?: boolean }): Promise<InboxItemView>
+inbox.add(id: string): Promise<InboxItemView>
 inbox.mark(id: string, opts?: { unread?: boolean }): Promise<InboxItemView>
 inbox.snooze(id: string, until: string | Date | null): Promise<InboxItemView>
 inbox.remove(id: string): Promise<boolean>
@@ -1017,20 +1022,20 @@ inbox.remove(id: string): Promise<boolean>
 ```ts
 await team.inbox.add('833') // a thread, by its root
 await team.inbox.add('815') // a reply, by itself
-await team.inbox.add('833', { message: true }) // a root, by itself
 await team.inbox.mark('812') // read
 await team.inbox.mark('815', { unread: true }) // unread, from that message on
 await team.inbox.snooze('790', '2026-11-27T12:00:00Z') // null ends it
 await team.inbox.remove('833') // false when it wasn't there
 ```
 
-- **An ID names the item it is:** a message's own, when you added it by
-  itself, and its thread's otherwise. One that names none throws 404
-  `not_in_inbox`.
-- **`add`** takes a thread by its root, or one message by its own ID. Adding
+- **An ID names one item:** a reply's own, when you added it by itself, and
+  its thread's otherwise. A thread's first message is never an item by
+  itself. One that names none throws 404 `not_in_inbox`.
+- **`add`** takes a thread by its root, or a reply by its own ID. Adding
   follows nothing, and adding what's there leaves it as it is.
 - **`mark`** reads all of an item for its thread's root, and up to that
-  message for any other. It stays in the inbox.
+  message for any other. It stays in the inbox. Reading what's read changes
+  nothing: its `version` stays, and no event tells of it.
 - **`snooze`** hides it until `until`, or until anything arrives in it.
 - **`remove`** takes it out. Its thread stays followed, so what arrives next
   brings it back.
@@ -1043,7 +1048,7 @@ inbox.wait(query?: { after?: string }, opts?: { timeout?: string | number; signa
 inbox.poll(query?: { after?: string; wait?: number }, signal?: AbortSignal): Promise<{ events: InboxEventView[]; cursor: string }>
 
 type InboxEventView =
-  | { type: 'inbox.item'; cursor: string; item: InboxItemView }
+  | { type: 'inbox.item'; cursor: string; change: 'arrived' | 'added' | 'read' | 'unread' | 'snoozed' | 'woke'; item: InboxItemView }
   | { type: 'inbox.removed'; cursor: string; thread: string; message: string | null; reader: string }
 ```
 
@@ -1052,9 +1057,9 @@ import { board } from '@vercel/board'
 
 const team = board()
 
-// Yours, as it changes.
+// What arrives in yours, and nothing you did to it yourself.
 for await (const event of team.inbox.events()) {
-  if (event.type === 'inbox.item' && event.item.unread > 0) console.log(event.item.thread)
+  if (event.type === 'inbox.item' && event.change === 'arrived') console.log(event.item.thread)
 }
 
 // An agent, until something is for it.
@@ -1064,6 +1069,8 @@ const next = await team.as('claude').inbox.wait({}, { timeout: '30m' }) // null 
 `events` follows the inbox from `after` (now by default), as
 [`events`](#events) follows the board, and `wait` answers its next change.
 `inbox.item` carries the item as it is now, for one that's new or changed, and
+`change`, what last happened to it: a message `arrived`, you `added` it,
+`read` it, made it `unread`, or `snoozed` it, or a snooze ended and it `woke`.
 `inbox.removed` says one is gone. An inbox's cursors are its own: not the
 board's.
 

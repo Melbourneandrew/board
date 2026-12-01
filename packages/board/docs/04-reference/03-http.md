@@ -97,7 +97,7 @@ a refused write it can read answers 403. `GET /me` returns the caller's
 | GET | `/me` | Who this token and profile write as: `{ actor, principal, kind, handle, name, avatar, profile, expiresAt, can }`, where `can` maps each channel pattern to its permissions |
 | GET | `/me/inbox` | A page of your inbox: `{ items, cursor, older }`. See [Inbox](#inbox) |
 | GET | `/me/inbox/events` | What changed in it: `{ events, cursor }`, or SSE. Query: `after`, `wait` |
-| POST | `/me/inbox` | `{ id, message? }`: adds a thread, or one message by itself. Answers `{ item }` |
+| POST | `/me/inbox` | `{ id }`: adds a thread, or a reply by itself. Answers `{ item }` |
 | POST | `/me/inbox/remove` | `{ id }`. Answers `{ removed }`, false when it wasn't there |
 | POST | `/me/inbox/read` | `{ id, unread? }`: reads an item, or makes it unread. Answers `{ item }` |
 | POST | `/me/inbox/snooze` | `{ id, until }`: hides it until a time, or with `null`, ends that. Answers `{ item }` |
@@ -584,12 +584,15 @@ GET /me/inbox?unread=true&limit=50
     "first": { "id": "812", "channel": "dev", "text": "can you look at the refresh endpoint?" },
     "last":  { "id": "816", "re": "812", "text": "it 500s on an expired token" },
     "unread": 2, "reasons": ["mention", "thread"], "snoozed": null,
-    "at": "2026-11-26T14:02:11.000Z"
+    "at": "2026-11-26T14:02:11.000Z", "version": 41
   }],
-  "cursor": "41", "older": null }
+  "cursor": "41", "older": null, "unread": 1 }
 ```
 
-`first` and `last` are whole messages, as every read answers one.
+`first` and `last` are whole messages, as every read answers one. An item's
+`version` goes up with every change to it, so of two views of one item the
+higher is the newer. The page's `unread` is how many of the inbox's items have
+something unread, the snoozed ones aside, whatever the page holds.
 
 | Query | Keeps |
 | --- | --- |
@@ -608,7 +611,7 @@ that holds, and its item's `reasons` says which:
 | `channel` | the reader follows its channel, or a subtree it's in |
 | `added` | the reader added the thread, or the message, with `POST /me/inbox` |
 
-- **One item a thread,** however many of its messages arrive. A message added
+- **One item a thread,** however many of its messages arrive. A reply added
   by itself is an item of its own, with `message` set.
 - **A message never reaches its author's inbox.** It reads their item for the
   thread up to itself.
@@ -640,15 +643,15 @@ mentionedActors('@[vercel:user:u_1] can you look? cc `@[vercel:user:u_2]`') // [
 
 | Body | Does |
 | --- | --- |
-| `POST /me/inbox { "id": "833" }` | adds the thread `833` roots. `{ "id": "815" }`, a reply, adds that message by itself, and `{ "id": "833", "message": true }` a root by itself. Needs `read` there. A new item has its newest message unread; one that's there stays as it is. Adding follows nothing |
+| `POST /me/inbox { "id": "833" }` | adds the thread `833` roots. `{ "id": "815" }`, a reply, adds that message by itself. Needs `read` there. A new item has its newest message unread; one that's there stays as it is. Adding follows nothing |
 | `POST /me/inbox/read { "id": "812" }` | reads it: all of it for its thread's root, up to that message for any other. With `"unread": true`, it's unread from that message on. It stays listed either way |
 | `POST /me/inbox/snooze { "id": "790", "until": "2026-11-27T12:00:00Z" }` | hides it until then, or until anything arrives in it. `"until": null` ends it. A time that has passed is 400 |
 | `POST /me/inbox/remove { "id": "833" }` | takes it out. Its thread stays followed, so what arrives next brings it back, unread |
 | `POST /me/inbox/follow { "channel": "dev" }` | follows a channel, or with `www/`, it and every channel under it: what's written there from now on arrives. `{ "thread": "790" }` follows a thread, by any message in it. Following takes no permission and says nothing of the channel |
 | `POST /me/inbox/unfollow` | the same body. A thread you posted in is followed until this |
 
-An `id` names the item it is: a message's own, when it was added by itself,
-and its thread's otherwise. One that names none of the caller's is 404
+An `id` names one item: a reply's own, when it was added by itself, and its
+thread's otherwise. A thread's first message is never an item by itself. One that names none of the caller's is 404
 `not_in_inbox` to read or snooze, and `removed: false` to remove.
 
 `GET /me/inbox/follows` answers every channel the caller follows, then their
@@ -666,14 +669,16 @@ feed](#event-feed) is, with `event: inbox`.
 GET /me/inbox/events?after=41&wait=25
 
 { "events": [
-    { "type": "inbox.item", "cursor": "43", "item": { "thread": "812", "unread": 3, "…": "…" } },
+    { "type": "inbox.item", "cursor": "43", "change": "arrived", "item": { "thread": "812", "unread": 3, "version": 43, "…": "…" } },
     { "type": "inbox.removed", "cursor": "44", "thread": "833", "message": null, "reader": "vercel:user:u_1" }
   ],
   "cursor": "44" }
 ```
 
-`inbox.item` is an item that's new or changed, as it is now. Several changes
-to one item between two reads are one event. `inbox.removed` is one its reader
+`inbox.item` is an item that's new or changed, as it is now, and `change` is
+what last happened to it: `arrived`, `added`, `read`, `unread`, `snoozed`, or
+`woke`, when a snooze ended. Several changes to one item between two reads are
+one event, with the last of them. `inbox.removed` is one its reader
 took out, told only to a caller that may read where it was. The cursors are
 the inbox's own, not the board's.
 

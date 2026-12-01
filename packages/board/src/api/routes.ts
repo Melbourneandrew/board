@@ -768,8 +768,12 @@ export const InboxEventsQuery = z.strictObject({
   wait: z.coerce.number().min(0).max(300).optional(),
 })
 
-/** A thread to put in the caller's inbox, by any message in it, or with `message`, that one message as an item of its own. */
-export const AddInboxItemBody = z.strictObject({ id: Ref, message: z.boolean().optional() })
+/**
+ * What to put in the caller's inbox: a thread, by its first message, or a reply, which is an item of
+ * its own. A thread's first message is never one by itself, so an ID names one item: a reply's its
+ * own when it was added, and its thread's otherwise.
+ */
+export const AddInboxItemBody = z.strictObject({ id: Ref })
 /** The item `id` names: the message's own, when it was added by itself, and its thread's otherwise. */
 export const RemoveInboxItemBody = z.strictObject({ id: Ref })
 /** Reads the item up to message `id`, the whole of it for a thread's root, or with `unread`, makes it unread from that message on. */
@@ -1273,14 +1277,29 @@ export type InboxItemView = {
   snoozed: string | null
   /** When something last arrived in it, or it was added. */
   at: string
+  /**
+   * Higher with every change to it: of two views of one item, a page's, a write's answer, or an
+   * event's, the one with the higher version is the newer.
+   */
+  version: number
 }
 
-/** A page of an inbox. `cursor` is where the inbox is now, for `inboxEvents`; `older` reads the page before, as `before`, and is null on the last. */
-export type InboxPage = { items: InboxItemView[]; cursor: string; older: string | null }
+/**
+ * A page of an inbox. `cursor` is where the inbox is now, for `inboxEvents`; `older` reads the page
+ * before, as `before`, and is null on the last. `unread` is how many of the inbox's items have
+ * something unread, the snoozed ones aside, whatever the page holds or was narrowed to.
+ */
+export type InboxPage = { items: InboxItemView[]; cursor: string; older: string | null; unread: number }
 
-/** A change to an inbox: an item that's new or changed, as it is now, or one that's gone. */
+/**
+ * What last happened to an item: a message `arrived` in it, its reader `added` it, read it
+ * (`read`), made it `unread`, or `snoozed` it, or a snooze ended and it `woke`.
+ */
+export type InboxChange = 'arrived' | 'added' | 'read' | 'unread' | 'snoozed' | 'woke'
+
+/** A change to an inbox: an item that's new or changed, as it is now, with what last happened to it, or one that's gone. */
 export type InboxEventView =
-  | { type: 'inbox.item'; cursor: string; item: InboxItemView }
+  | { type: 'inbox.item'; cursor: string; change: InboxChange; item: InboxItemView }
   /** Its reader removed it. */
   | { type: 'inbox.removed'; cursor: string; thread: string; message: string | null; reader: string }
 
