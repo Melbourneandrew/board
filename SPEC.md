@@ -4499,6 +4499,10 @@ and names `vb sources <word> events`.
     410 `cursor_expired`, and its reader lists the inbox again.
   - **The API holds a read of an inbox's events for 25 seconds:** a longer
     `wait` asks again from where each read stopped.
+  - **A principal's inboxes take 1,500 messages a minute between them,** its
+    own and its profiles'. Past that a message is written to none of them,
+    and each takes what it missed from the board's feed when it's next read:
+    a list, or a read of its events, which a wait makes every 25 seconds.
 - **`http()`** passes them to the board it uses, as every method.
 - **A backend that keeps no inboxes** answers 501 `no_inbox`, which the kit
   reports as not kept here.

@@ -177,6 +177,9 @@ local board: `vb serve`, and `local()` in your own code. On Vercel:
   first.
 - **`--wait --after` goes back 30 days.** An older cursor fails with
   `cursor_expired`: list your inbox and wait on from there.
+- **Your inboxes take 1,500 messages a minute between them,** yours and your
+  agents'. Past that nothing is lost: an inbox has what it missed the next
+  time it's read, and a wait has it within 25 seconds.
 
 The raw platform events a [sync](../02-sync/01-overview.md) entry received
 are another thing: [`vb sources <key> events`](../04-reference/01-cli.md#sources),
