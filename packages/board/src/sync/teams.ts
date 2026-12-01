@@ -109,6 +109,7 @@ type Activity = {
   id?: string
   type?: string
   serviceUrl?: string
+  timestamp?: string
   replyToId?: string
   from?: { id?: string; name?: string; aadObjectId?: string; role?: string }
   conversation?: { id?: string }
@@ -253,11 +254,23 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
    * emoji, and which way say which. Hashed when that runs past what an inbox event ID may be.
    */
   override eventId(key: string, input: ChatInput): string {
+    if (input.kind === 'edited') return this.editId(key, input.message)
     if (input.kind !== 'reaction') return super.eventId(key, input)
     const reaction = input.reaction
     const activity = (reaction.raw as Activity | null)?.id ?? this.deliveryHash()
     const id = `reaction:${key}:${this.toNative(reaction.threadId)}|${reaction.messageId}|${reaction.rawEmoji}|${reaction.added}|${activity}`
     return id.length <= EVENT_ID_MAX ? id : `reaction:${key}:${createHash('sha256').update(id).digest('base64url')}`
+  }
+
+  /**
+   * An edit by when Teams says it was made: the same on a redelivery, and new for each edit, even
+   * one back to text the message had before, which an ID by its text would take for the earlier
+   * edit. It never carries the text, so a long message's edit fits an inbox event ID.
+   */
+  private editId(key: string, message: ChatMessage): string {
+    const at = (message.raw as Activity | null)?.timestamp ?? this.deliveryHash()
+    const id = `edited:${key}:${this.toNative(message.threadId)}|${message.id}|${at}`
+    return id.length <= EVENT_ID_MAX ? id : `edited:${key}:${createHash('sha256').update(id).digest('base64url')}`
   }
 
   /**
@@ -271,11 +284,18 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
     if (input.kind !== 'reaction') return super.normalize(key, input)
     const activity = (input.reaction.raw ?? {}) as Activity
     const reacted = activity.replyToId
-    const received = await super.normalize(key, reacted ? { kind: 'reaction', reaction: { ...input.reaction, messageId: reacted } } : input)
-    if (activity.from?.name || received.event.kind !== 'reaction') return received
+    let received = await super.normalize(key, reacted ? { kind: 'reaction', reaction: { ...input.reaction, messageId: reacted } } : input)
+    if (received.event.kind !== 'reaction') return received
+    // A reaction in a channel whose conversation doesn't name its post is on a post's root, the
+    // message Teams says was reacted to: a channel itself holds no messages.
+    const { event } = received
+    if (reacted && event.thread === event.channel && isChannel(event.channel.slice(key.length + 1))) {
+      received = { ...received, event: { ...event, thread: `${event.channel}:${reacted}` } }
+    }
+    if (activity.from?.name) return received
     const name = await this.memberName(activity)
-    const author = { ...received.event.author, handle: name, name }
-    return { ...received, event: { ...received.event, author } }
+    const reaction = received.event as typeof event
+    return { ...received, event: { ...reaction, author: { ...reaction.author, handle: name, name } } }
   }
 
   /** A reacting person's name from the conversation's members, or their ID when Teams won't say. */

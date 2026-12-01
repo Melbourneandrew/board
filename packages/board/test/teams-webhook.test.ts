@@ -261,3 +261,26 @@ it("takes a chat as one conversation: a thread to join, never a channel to mirro
   await vi.waitFor(() => expect(api.sent()).toHaveLength(1))
   expect(api.sent()[0]).toMatchObject({ method: 'POST', path: `/v3/conversations/19:${chat}/activities`, text: expect.stringContaining('for the chat') })
 })
+
+it("puts a reaction on its post when the activity's conversation doesn't name the post", async () => {
+  const { send, activity } = await setup()
+  // As an emulator may send it: the channel's bare ID, and the root it's on as `replyToId`.
+  const like = activity({ type: 'messageReaction', id: 'activity-9', from: reacting, replyToId: ROOT, reactionsAdded: [{ type: 'like' }] }, null)
+  const { received } = await send(like)
+  expect(received[0]!.event).toMatchObject({ kind: 'reaction', channel: `teams:${CHANNEL}`, thread: `teams:${CHANNEL}:${ROOT}`, message: ROOT })
+})
+
+it('knows each edit by when it was made: one back to earlier text is new, and a redelivery is the same', async () => {
+  const { send, activity } = await setup()
+  const edit = (text: string, timestamp: string) => activity({ type: 'messageUpdate', id: '1727000000002', text, timestamp, channelData: { eventType: 'editMessage' } })
+  const ids = []
+  for (const [text, at] of [['v1', '10:01'], ['v2', '10:02'], ['v1', '10:03'], ['v2', '10:04'], ['v2', '10:04']] as const) {
+    ids.push((await send(edit(text, `2026-11-30T${at}:00Z`))).received[0]!.dedupe)
+  }
+  expect(new Set(ids.slice(0, 4)).size).toBe(4)
+  expect(ids[4]).toBe(ids[3])
+  // A long message's edit still fits an inbox event ID.
+  const long = (await send(edit('x'.repeat(4000), '2026-11-30T10:05:00Z'))).received[0]!
+  expect(long.dedupe.length).toBeLessThanOrEqual(300)
+  expect(long.event).toMatchObject({ kind: 'edited', text: 'x'.repeat(4000) })
+})
