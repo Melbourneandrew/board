@@ -810,7 +810,7 @@ that reply in it.
 ```ts
 channels(query?: { prefix?: string; limit?: number; after?: string }): Promise<{ channels: ChannelView[]; cursor: string; next: string | null }>  // each { path, lastIndex?, messages?, threads? }
 createChannel(path: string, options?: { private?: boolean }): Promise<{ channel: ChannelView; created: boolean; grants?: GrantView[] }>
-actors(query?: { prefix?: string; limit?: number; after?: string; id?: string[] }): Promise<{ actors: Actor[]; cursor: string; next: string | null }>  // each { id, kind, handle, name, avatar }
+actors(query?: { prefix?: string; limit?: number; after?: string; id?: string[]; handle?: string[] }): Promise<{ actors: Actor[]; cursor: string; next: string | null }>  // each { id, kind, handle, name, avatar }
 me(): Promise<Me>                   // who this handle writes as
 discovery(): Promise<Discovery>     // no token needed: url, audience, team_id, project_id, version, sync, name?
 ```
@@ -841,7 +841,9 @@ await team.actors({ id: ['vercel:user:u_abc123+claude/812'] }) // by ID, at any 
   no prefix stops at the profiles directly under a principal. A page that
   completes a mention asks by what's typed: `julian/` lists his agents, and
   `julian/claude/` its sessions.
-- **`id`** answers only the actors it names, at any depth, and no `next`.
+- **`id`** and **`handle`** answer only the actors they name, at any depth,
+  and no `next`. A handle is in full and in any case, and several actors can
+  have one: `handle: ['julian/claude/812']`.
 
 A channel's counts are there only where its board keeps them: `local()` does,
 and Vercel's board, which counts nothing in a channel, leaves them out.

@@ -965,7 +965,7 @@ const CHECKS: Check[] = [
   },
   {
     group: 'core',
-    name: 'lists actors a page at a time, by handle, and the ones a prefix reaches',
+    name: 'lists actors a page at a time, by handle, and the ones a prefix reaches or a handle names',
     run: async (ctx) => {
       needRoot(ctx)
       const first = await ctx.board.actors({ limit: 1 })
@@ -984,12 +984,17 @@ const CHECKS: Check[] = [
       check(mine.some((actor) => actor.id === ctx.me.actor), `the actors whose handle starts with ${show(ctx.me.handle)} should include ${ctx.me.actor}`)
       const starting = mine.filter((actor) => !actor.handle.toLowerCase().startsWith(ctx.me.handle.toLowerCase()))
       check(starting.length === 0, `every actor a prefix lists should have a handle that starts with it, got ${show(starting.map((actor) => actor.handle))}`)
+      // A handle in full names whoever has it, in any case, and no one whose handle only starts with it.
+      const named = (await ctx.board.actors({ handle: [ctx.me.handle.toUpperCase()] })).actors
+      check(named.some((actor) => actor.id === ctx.me.actor), `the actors named by the handle ${show(ctx.me.handle)}, in capitals, should include ${ctx.me.actor}`)
+      const others = named.filter((actor) => actor.handle.toLowerCase() !== ctx.me.handle.toLowerCase())
+      check(others.length === 0, `every actor a handle names should have that handle in full, got ${show(others.map((actor) => actor.handle))}`)
       await rejects(ctx.board.actors({ after: `conformance:no-actor-${ctx.labels.conformance}` }), 400, 'invalid_cursor', 'a page after an actor the board has none of')
     },
   },
   {
     group: 'core',
-    name: 'lists a profile under another only by a prefix that runs past the one above it, or by its ID',
+    name: 'lists a profile under another only by a prefix that runs past the one above it, by its ID, or by its handle',
     run: async (ctx) => {
       const found = await profileUnder(ctx)
       if (typeof found === 'string') return found
@@ -1007,6 +1012,10 @@ const CHECKS: Check[] = [
       check(has(beneath, actor), `the actors whose handle starts with ${show(`${handle}/`)} should include ${actor}`)
       check(!has(beneath, aboveActor), `the actors whose handle starts with ${show(`${handle}/`)} shouldn't include ${aboveActor}`)
       check(has((await ctx.board.actors({ id: [actor] })).actors, actor), `the actors named by ID should include ${actor}, whatever it's under`)
+      const whole = `${handle}/${ctx.labels.conformance}`
+      const byHandle = (await ctx.board.actors({ handle: [whole] })).actors
+      check(has(byHandle, actor), `the actors named by the handle ${show(whole)} should include ${actor}, whatever it's under`)
+      check(!has((await ctx.board.actors({ handle: [handle] })).actors, actor), `the actors named by the handle ${show(handle)} shouldn't include ${actor}, whose handle only starts with it`)
     },
   },
   {

@@ -360,8 +360,23 @@ function build(options: A2Options, binding: BoardBinding) {
     return { filter: readableFilter(filter, Object.keys(state), access), through: index }
   }
 
-  /** Who wrote, was mentioned by actor ID (`@[actor-id]`), or reacted in the channels `access` reads, a page at a time. */
-  async function actorsIn(access: Access): Promise<Set<string>> {
+  /** Who `access` sees, as last worked out, and where the tables stood then: asked again there, it's the same answer. */
+  let seenIn: { access: Access; position: number; ids: ReadonlySet<string> } | null = null
+
+  /**
+   * Who wrote, was mentioned by actor ID (`@[actor-id]`), or reacted in the channels `access` reads, a page at a time.
+   * It reads every message `access` reads, so it's worked out once for a caller at one position of the tables:
+   * a write that lists actors more than once, a page and then the handles it names, reads them once.
+   */
+  async function actorsIn(access: Access): Promise<ReadonlySet<string>> {
+    const position = await reads.position()
+    if (seenIn && seenIn.access === access && seenIn.position === position) return seenIn.ids
+    const ids = await scanActorsIn(access)
+    seenIn = { access, position, ids }
+    return ids
+  }
+
+  async function scanActorsIn(access: Access): Promise<Set<string>> {
     const ids = new Set<string>()
     const { filter } = await readable({}, access)
     for (let before: number | undefined; ; ) {
@@ -522,19 +537,20 @@ function build(options: A2Options, binding: BoardBinding) {
     async createChannel(caller, { path }) {
       return writeChannel(writes, { identity: await identityOf(caller), path })
     },
-    async actors(caller, { id: only, prefix, after, limit = ACTORS_LIMIT_DEFAULT }) {
+    async actors(caller, { id: only, handle: handles, prefix, after, limit = ACTORS_LIMIT_DEFAULT }) {
       const { principal, actor } = (await identityOf(caller))
       const { state, index } = await session.state(actorsReducer)
       // A reader of every channel sees everyone; anyone else, who wrote, was mentioned by ID, or reacted where they read, and themselves.
       let seen: ((id: string) => boolean) | null = null
       if (!principal.access.readsAll) {
         const ids = await actorsIn(principal.access)
-        ids.add(actor.id)
-        seen = (id) => ids.has(id)
+        seen = (id) => id === actor.id || ids.has(id)
       }
-      const wanted = only ? new Set(only) : null
+      // Named by ID, or by a handle in full: whoever has it, since several can.
+      const having = (handle: string) => (Object.hasOwn(state.byHandle, handle.toLowerCase()) ? state.byHandle[handle.toLowerCase()]! : [])
+      const wanted = only || handles ? new Set([...(only ?? []), ...(handles ?? []).flatMap(having)]) : null
       const visible = (wanted ? [...wanted].flatMap((id) => (Object.hasOwn(state.byId, id) ? [state.byId[id]!] : [])) : Object.values(state.byId)).filter((a) => seen === null || seen(a.id))
-      // By handle, a page at a time: what's under a profile only by a prefix that reaches it, or by ID.
+      // By handle, a page at a time: what's under a profile only by a prefix that reaches it, or by name.
       const page = actorsPage(visible, { prefix, after, limit, named: wanted !== null })
       const actors = page.actors.map((found) => {
         const { host: _host, via: _via, ...a } = found

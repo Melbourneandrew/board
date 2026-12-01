@@ -1,4 +1,5 @@
 import {
+  ACTORS_BY_ID_MAX,
   ACTORS_LIMIT_MAX,
   AckBody,
   AssignTaskBody,
@@ -518,38 +519,29 @@ export async function createServe(context: BoardContext): Promise<Serve> {
    * several stays as typed, a mention of no one. Of several, one on the board wins over platform
    * users (a synced user's handle is their display name, theirs to set), and else it's the one who
    * wrote in `thread`, if exactly one did. The actors are read once, for the first text that has a handle: the
- * list down to the profiles directly under a principal, a page at a time, and for a handle that could name a
- * profile under another (`julian/claude/812`), which that list leaves out, whoever has it, asked by the handle as a prefix. A board behind
+ * list down to the profiles directly under a principal, a page at a time, and for the handles that could name a
+ * profile under another (`julian/claude/812`), which that list leaves out, whoever has them, asked by name in one read. A board behind
    * this one settles them itself, and a schedule's send goes as it was settled when it was made: a
    * handle that mentioned no one then mentions no one later. An ID is longer than a handle, so where
    * settling would take a text past what a message holds, it stays as typed, each handle's actor a
    * candidate: the writer is never refused for a length they didn't type.
    */
-  /**
-   * How many handles of one text are looked up among the profiles under another, each a read of its own: a text
-   * with more names the rest only where the list has them. It bounds what a write costs, whatever it says.
-   */
-  const DEEPER_HANDLES_MAX = 20
-
   function settler(caller: Caller, signal: AbortSignal) {
     let listed: Promise<MentionedActor[]> | null = null
-    const under = new Map<string, Promise<MentionedActor[]>>()
+    /** Each handle asked for by name, and the read that answers it. */
+    const named = new Map<string, Promise<MentionedActor[]>>()
     // Platform users, whose handle is whatever their platform calls them: see `prefer` below.
     const external = new Set<string>()
-    /**
-     * The pages of a list of actors, as who a mention could name, for as long as `more` says of each: every page of
-     * the list with no prefix, and of the list a handle leads, only as far as those who have that handle go.
-     */
-    const pages = async (query: { prefix?: string; limit?: number }, more: (page: readonly MentionedActor[]) => boolean = () => true) => {
+    /** Every page of a list of actors, as who a mention could name. */
+    const pages = async (query: { handle?: string[] }) => {
       const found: MentionedActor[] = []
       for (let after: string | undefined; ; ) {
-        const page = await backend.actors(caller, { ...query, ...(after !== undefined ? { after } : {}) }, signal)
-        const listed = page.actors.map(({ id, handle, name, kind }) => {
+        const page = await backend.actors(caller, { ...query, limit: ACTORS_LIMIT_MAX, ...(after !== undefined ? { after } : {}) }, signal)
+        for (const { id, handle, name, kind } of page.actors) {
           if (kind === 'external') external.add(id)
-          return { id, handle, name }
-        })
-        found.push(...listed)
-        if (!page.next || !more(listed)) return found
+          found.push({ id, handle, name })
+        }
+        if (!page.next) return found
         after = page.next
       }
     }
@@ -559,25 +551,31 @@ export async function createServe(context: BoardContext): Promise<Serve> {
         if (error instanceof HttpError && (error.status === 403 || error.status === 404)) return []
         throw error
       })
-    const listing = () => (listed ??= allowed(pages({ limit: ACTORS_LIMIT_MAX })))
-    /** Whoever has `handle` among the profiles under another: the list by that prefix starts with them, so it's read no further than they go. */
-    const having = (handle: string) => {
-      const has = (actor: MentionedActor) => actor.handle.toLowerCase() === handle
-      let read = under.get(handle)
-      if (!read) under.set(handle, (read = allowed(pages({ prefix: handle }, (page) => page.every(has))).then((found) => found.filter(has))))
-      return read
+    const listing = () => (listed ??= allowed(pages({})))
+    /**
+     * Whoever has one of `handles` in full, at any depth: the ones not asked for yet go in one read, a hundred a
+     * request as the list takes them, so a text costs the same read whether it names one or many.
+     */
+    const having = async (handles: readonly string[]) => {
+      const fresh = handles.filter((handle) => !named.has(handle))
+      for (let at = 0; at < fresh.length; at += ACTORS_BY_ID_MAX) {
+        const batch = fresh.slice(at, at + ACTORS_BY_ID_MAX)
+        const read = allowed(pages({ handle: batch }))
+        for (const handle of batch) named.set(handle, read)
+      }
+      return (await Promise.all([...new Set(handles.map((handle) => named.get(handle)!))])).flat()
     }
     /**
-     * Who the handles of `text` could name: the list, and for each handle long enough to be a profile under another,
-     * whoever has it, each actor once. One in the list is asked for too, since a profile under another can share its
-     * handle. No more than `DEEPER_HANDLES_MAX` of a text's are asked for: the rest name whoever the list has.
+     * Who the handles of `text` could name: the list, and whoever has a handle long enough to be a profile under
+     * another, which the list leaves out, each actor once. One in the list is asked for too, since a profile under
+     * another can share its handle.
      */
     const actors = async (text: string) => {
       const known = await listing()
-      const deeper = extractMentions(text).flatMap((token) => (token.kind === 'handle' && token.handle.split('/').length > 2 ? [token.handle] : [])).slice(0, DEEPER_HANDLES_MAX)
+      const deeper = extractMentions(text).flatMap((token) => (token.kind === 'handle' && token.handle.split('/').length > 2 ? [token.handle] : []))
       if (deeper.length === 0) return known
       const found = new Map(known.map((actor) => [actor.id, actor]))
-      for (const actor of (await Promise.all(deeper.map(having))).flat()) if (!found.has(actor.id)) found.set(actor.id, actor)
+      for (const actor of await having(deeper)) if (!found.has(actor.id)) found.set(actor.id, actor)
       return [...found.values()]
     }
     return async (text: string, thread: () => Promise<string | undefined>): Promise<{ text: string; mentions: Mentioned[] }> => {

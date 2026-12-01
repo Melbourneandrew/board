@@ -102,7 +102,7 @@ export const ChannelsQuery = z.strictObject({
   limit: z.coerce.number().int().min(1).max(CHANNELS_LIMIT_MAX).optional(),
 })
 
-/** How many actors one read of them by ID names at most. */
+/** How many actors one read of them names at most, by ID or by handle. */
 export const ACTORS_BY_ID_MAX = 100
 
 /** How many actors a list answers without a `limit`, and with one at most: as for channels. */
@@ -113,11 +113,12 @@ export const ACTORS_LIMIT_MAX = 500
  * A page of the board's actors, by handle: those whose handle starts with `prefix`, `limit` of them,
  * after a page's `next`. A profile under another (`julian/claude/812`) is listed only by a prefix
  * that runs past the profile above it (`julian/claude/`), so a list with no prefix stops at the
- * profiles directly under a principal. With `id`, only the ones it names, at any depth: someone the
- * board doesn't have is left out.
+ * profiles directly under a principal. With `id` or `handle`, only the ones they name, at any
+ * depth: by ID, or by a handle in full, in any case. Someone the board doesn't have is left out.
  */
 export const ActorsQuery = z.strictObject({
   id: repeated.pipe(z.array(z.string().min(1).max(300)).min(1).max(ACTORS_BY_ID_MAX)).optional(),
+  handle: repeated.pipe(z.array(z.string().min(1).max(300)).min(1).max(ACTORS_BY_ID_MAX)).optional(),
   prefix: z.string().min(1).max(300).optional(),
   after: z.string().min(1).max(1024).optional(),
   limit: z.coerce.number().int().min(1).max(ACTORS_LIMIT_MAX).optional(),

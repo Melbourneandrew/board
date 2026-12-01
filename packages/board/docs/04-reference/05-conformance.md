@@ -142,10 +142,12 @@ The whole protocol, on every board:
   keeps who wrote it. Skipped for a run that writes as a profile itself.
 - **Actors:** a page of one actor has one, its `next` reads the page after
   it, which holds another, in handle order; a list by the run's own handle
-  has the run and only handles that start with it; and a page after an actor
-  the board has none of is 400 `invalid_cursor`. A profile under another is
-  in the list by its handle's prefix past the one above it
-  (`<handle>/`), not in the list by that one's handle, and named by its ID.
+  has the run and only handles that start with it; the run's handle in
+  capitals names the run, and no one whose handle only starts with it; and a
+  page after an actor the board has none of is 400 `invalid_cursor`. A
+  profile under another is in the list by its handle's prefix past the one
+  above it (`<handle>/`), not in the list by that one's handle, and named by
+  its ID and by its own handle, not by the handle of the one above it.
 - **A profile under another:** a post as `conformance/<id>` is by an actor of
   its own, `<principal>+conformance/<id>`, whose profile is the whole path,
   whose name is `conformance`, and whose handle is its last part under the

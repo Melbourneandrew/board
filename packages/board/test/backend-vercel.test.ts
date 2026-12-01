@@ -103,8 +103,8 @@ describe('vercel()', () => {
       'core: deletes a message, leaving a tombstone': 'passed',
       'core: lists the channel and you in it': 'passed',
       // vercel() cuts a page from the API's list, and says a profile under another isn't kept there yet.
-      'core: lists actors a page at a time, by handle, and the ones a prefix reaches': 'passed',
-      'core: lists a profile under another only by a prefix that runs past the one above it, or by its ID': 'skipped',
+      'core: lists actors a page at a time, by handle, and the ones a prefix reaches or a handle names': 'passed',
+      'core: lists a profile under another only by a prefix that runs past the one above it, by its ID, or by its handle': 'skipped',
       'core: narrows a caller to what its x-board-can says': 'passed',
       // It reads x-board-profile as a name alone, and an avatar from x-board-avatar.
       [IDENTITY[0]!]: 'failed',
@@ -3731,6 +3731,38 @@ describe('naming the authors on a page', () => {
     const first = await julian.actors({ limit: 1 })
     await julian.actors({ limit: 1, after: first.next! })
     expect(lists).toHaveLength(2)
+  })
+
+  it("names by handle whoever has it, from the API's list as the handle shows it", async () => {
+    const { julian, lists } = await reading()
+    const page = await julian.actors({ handle: ['ADA', 'nobody'] })
+    expect(page.actors.map((actor) => [actor.id, actor.handle])).toEqual([['vercel:user:u_ada', 'ada']])
+    expect(page.next).toBeNull()
+    expect(lists).toHaveLength(1)
+  })
+
+  it("reads the API's list again when the read it would have reused was cut short", async () => {
+    const api = fakeMessageboard()
+    for (const principal of ['user:u_ada', 'user:u_jb']) await handleOn(api, principal).post('dev', { text: `from ${principal}` })
+    const inner = as(api, 'user:u_jb')
+    let lists = 0
+    // The first list is cut short after a moment, as a caller that gave up on it would cut it.
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/actors') && !url.searchParams.has('id') && ++lists === 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        throw new DOMException('This operation was aborted', 'AbortError')
+      }
+      return inner(input, init)
+    }
+    const julian = board({ backend: vercel({ team: 'team_test', api: API, fetch }) })
+    const first = julian.actors().then(() => 'answered', () => 'cut short')
+    // While the first is still reading: a page by a prefix would be cut from its list.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const second = await julian.actors({ prefix: 'a' })
+    expect(await first).toBe('cut short')
+    expect(second.actors.map((actor) => actor.handle)).toEqual(['ada'])
+    expect(lists).toBe(2)
   })
 
   it('names the actors asked for by ID in one request, or from the whole list on an API that answers no actors by ID', async () => {

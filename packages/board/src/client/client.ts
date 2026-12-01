@@ -52,7 +52,7 @@ import type {
   ThreadView,
   TypingResult,
 } from '../api/routes.ts'
-import { ACTORS_BY_ID_MAX } from '../api/routes.ts'
+import { ACTORS_BY_ID_MAX, ACTORS_LIMIT_MAX } from '../api/routes.ts'
 import type { Actor } from '../contract/folds.ts'
 import type { Mentioned } from '../contract/mentions.ts'
 import { ATTACHMENT_BYTES_MAX, DIRECT_UPLOAD_BYTES_MAX, typeOf } from '../contract/files.ts'
@@ -650,37 +650,57 @@ export function createBoardClient(options: ClientOptions) {
      * A page of the board's actors, by handle: `prefix` keeps the ones whose handle starts with it, `limit` is how
      * many (100 unless it says, 500 at most), and `after` takes a page's `next`, which is null on the last. A profile
      * under another (`julian/claude/812`) is listed only by a prefix that runs past the one above it
-     * (`julian/claude/`), so with no prefix a page stops at the profiles directly under a principal. With `id`, only
-     * the ones it names, at any depth, in a request a hundred: someone the board doesn't have, or you may not see, is
-     * left out.
+     * (`julian/claude/`), so with no prefix a page stops at the profiles directly under a principal. With `id` or
+     * `handle`, only the ones they name, at any depth, in a request a hundred: by ID, or by a handle in full, which
+     * several can have. Someone the board doesn't have, or you may not see, is left out.
      */
-    actors: async (query: { prefix?: string; limit?: number; after?: string; id?: readonly string[] } = {}): Promise<ActorsPage> => {
+    actors: async (query: { prefix?: string; limit?: number; after?: string; id?: readonly string[]; handle?: readonly string[] } = {}): Promise<ActorsPage> => {
       // A board from before pages answers them all, and no `next`.
-      const listed = (asked: object, ids: readonly string[] = []) => {
-        // Each ID is an `id` of its own, after whatever else narrows the page.
+      const listed = (asked: object, named: readonly (readonly [string, string])[] = []) => {
+        // Each name is a value of its own, after whatever else narrows the page.
         const params = new URLSearchParams(queryString(asked).slice(1))
-        for (const id of ids) params.append('id', id)
+        for (const [key, value] of named) params.append(key, value)
         const text = params.toString()
         return call<Omit<ActorsPage, 'next'> & { next?: string | null }>('GET', `/actors${text ? `?${text}` : ''}`).then((page) => ({ ...page, next: page.next ?? null }))
       }
-      const { id, ...rest } = query
-      if (id === undefined) return listed(rest)
-      const ids = [...new Set(id)]
-      const batches = Array.from({ length: Math.ceil(ids.length / ACTORS_BY_ID_MAX) }, (_, n) => ids.slice(n * ACTORS_BY_ID_MAX, (n + 1) * ACTORS_BY_ID_MAX))
-      const named = (batch: string[]) => listed(rest, batch)
-      // The first answer says whether the board narrows by ID: one that named someone it wasn't asked for answers
-      // everyone, so it's the whole answer, and the rest aren't asked for.
+      const { id, handle, ...rest } = query
+      if (id === undefined && handle === undefined) return listed(rest)
+      const batches = <T,>(all: T[]) => Array.from({ length: Math.ceil(all.length / ACTORS_BY_ID_MAX) }, (_, n) => all.slice(n * ACTORS_BY_ID_MAX, (n + 1) * ACTORS_BY_ID_MAX))
+      const ids = [...new Set(id ?? [])]
+      const handles = [...new Set((handle ?? []).map((one) => one.toLowerCase()))]
       // No one named: no one, and where the board is now.
-      if (batches.length === 0) return { actors: [], cursor: (await listed({ limit: 1 })).cursor, next: null }
-      const first = await named(batches[0]!)
-      const asked = new Set(batches[0])
-      const narrows = first.actors.every((actor) => asked.has(actor.id))
-      const pages = narrows ? [first, ...(await Promise.all(batches.slice(1).map(named)))] : [first]
-      const wanted = new Set(ids)
+      if (ids.length === 0 && handles.length === 0) return { actors: [], cursor: (await listed({ limit: 1 })).cursor, next: null }
+      const pages: ActorsPage[] = []
+      const found: ActorsPage['actors'] = []
+      if (ids.length > 0) {
+        const byId = batches(ids)
+        const named = (batch: string[]) => listed(rest, batch.map((one) => ['id', one] as const))
+        // The first answer says whether the board narrows by ID: one that named someone it wasn't asked for answers
+        // everyone, so it's the whole answer, and the rest aren't asked for.
+        const first = await named(byId[0]!)
+        const asked = new Set(byId[0])
+        const narrows = first.actors.every((actor) => asked.has(actor.id))
+        const answers = narrows ? [first, ...(await Promise.all(byId.slice(1).map(named)))] : [first]
+        const wanted = new Set(ids)
+        pages.push(...answers)
+        found.push(...answers.flatMap((page) => page.actors).filter((actor) => wanted.has(actor.id)))
+      }
+      // By handle, every page of each hundred: several actors can have one handle. A board that takes `handle`
+      // answers only them, and one from before refuses it.
+      await Promise.all(
+        batches(handles).map(async (batch) => {
+          for (let after: string | undefined; ; ) {
+            const page = await listed({ ...rest, limit: ACTORS_LIMIT_MAX, ...(after !== undefined ? { after } : {}) }, batch.map((one) => ['handle', one] as const))
+            pages.push(page)
+            found.push(...page.actors)
+            if (page.next === null) return
+            after = page.next
+          }
+        }),
+      )
       const seen = new Set<string>()
-      const actors = pages.flatMap((page) => page.actors).filter((actor) => wanted.has(actor.id) && !seen.has(actor.id) && Boolean(seen.add(actor.id)))
       // Whoever it named is the whole answer: there's no page after it.
-      return { actors, cursor: pages.at(-1)!.cursor, next: null }
+      return { actors: found.filter((actor) => !seen.has(actor.id) && Boolean(seen.add(actor.id))), cursor: pages.at(-1)!.cursor, next: null }
     },
 
     /**

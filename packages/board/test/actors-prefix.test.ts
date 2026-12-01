@@ -74,6 +74,21 @@ describe('listing actors', () => {
     expect((await julian('GET', '/actors?limit=500')).status).toBe(200)
   })
 
+  it('names by handle whoever has it in full, at any depth and in any case', async () => {
+    const { team, julian } = await written()
+    const page = await julian.actors({ handle: ['u_julian/claude/812', 'U_Ada', 'u_julian/claude/81', 'u_nobody'] })
+    expect(page.actors.map((actor) => actor.id).sort()).toEqual(['vercel:user:u_ada', `${JULIAN}+claude/812`])
+    expect(page.next).toBeNull()
+    // Over the route, each handle is a value of its own, in any case, and an ID beside them names its actor too.
+    // A handle names who has it whole: claude, and none of the profiles its handle leads.
+    const { body } = await caller(team.fetch, await personToken('u_julian'))('GET', `/actors?handle=U_Julian/Claude&handle=U_ADA&id=${encodeURIComponent(`${JULIAN}+claude/790`)}`)
+    expect(body.actors.map((actor: { handle: string }) => actor.handle)).toEqual(['u_ada', 'u_julian/claude', 'u_julian/claude/790'])
+    // More than a request holds goes in several, and answers as one.
+    const many = await julian.actors({ handle: [...Array.from({ length: 120 }, (_, n) => `u_nobody/${n}`), 'u_julian/claude/812/sub'] })
+    expect(many.actors.map((actor) => actor.id)).toEqual([`${JULIAN}+claude/812/sub`])
+    expect((await caller(team.fetch, await personToken('u_julian'))('GET', `/actors?${Array.from({ length: 101 }, (_, n) => `handle=h${n}`).join('&')}`)).status).toBe(400)
+  })
+
   it('names by ID at any depth, with no page after', async () => {
     const { julian } = await written()
     const page = await julian.actors({ id: [`${JULIAN}+claude/812/sub`, `${JULIAN}+claude`, 'vercel:user:u_nobody'] })
@@ -127,37 +142,29 @@ describe('a handle written in a text', () => {
     expect(shared.mentions![0]!.candidates.map((actor) => actor.id).sort()).toEqual(['github:repo:123456+claude', 'vercel:user:acme+web/claude'])
   })
 
-  it('asks for no more than twenty of the handles one text has', async () => {
+  /** A board whose backend notes each list of actors it's asked for: the handles named, or none for the list itself. */
+  function counting() {
     const backend = a2({ store: memory() })
-    const asked: (string | undefined)[] = []
-    const counting: typeof backend = { ...backend, actors: (asker, query, signal) => (asked.push(query.prefix), backend.actors(asker, query, signal)) }
-    const julian = await as(board({ backend: counting, url: BOARD_URL, authenticate: oidcTokens(testAuth) }), 'u_julian')
+    const asked: (string[] | undefined)[] = []
+    const noting: typeof backend = { ...backend, actors: (asker, query, signal) => (asked.push(query.handle as string[] | undefined), backend.actors(asker, query, signal)) }
+    return { team: board({ backend: noting, url: BOARD_URL, authenticate: oidcTokens(testAuth) }), asked }
+  }
+
+  it('asks once for all of the handles a text has that could be under a profile, a hundred a request', async () => {
+    const { team, asked } = counting()
+    const julian = await as(team, 'u_julian')
     const posted = await julian.post('dev', Array.from({ length: 30 }, (_, n) => `@a/b/c${n}`).join(' '))
     expect(posted.text).toContain('@a/b/c29')
-    expect(asked.filter((prefix) => prefix !== undefined)).toHaveLength(20)
-  })
-
-  it('reads the list a handle leads only as far as those who have it', async () => {
-    const backend = a2({ store: memory() })
-    const asked: (string | undefined)[] = []
-    // One a page, so every page after the first is a request that could have been spared.
-    const single: typeof backend = { ...backend, actors: (asker, query, signal) => (asked.push(query.prefix), backend.actors(asker, { ...query, limit: 1 }, signal)) }
-    const team = board({ backend: single, url: BOARD_URL, authenticate: oidcTokens(testAuth) })
-    const julian = await as(team, 'u_julian')
-    // Three whose handles start alike: the one named, and two it leads.
-    for (const profile of ['claude/8', 'claude/81', 'claude/812']) await (await as(team, 'u_julian', profile)).post('dev', 'hello')
+    // The list, then the thirty in one read.
+    expect(asked.map((handles) => handles?.length ?? null)).toEqual([null, 30])
     asked.length = 0
-    const posted = await julian.post('dev', '@u_julian/claude/8 can you look?')
-    expect(posted.text).toBe(`@[${JULIAN}+claude/8] can you look?`)
-    // The page with claude/8, then the one with claude/81, which isn't it: no third for claude/812.
-    expect(asked.filter((prefix) => prefix === 'u_julian/claude/8')).toHaveLength(2)
+    await julian.post('dev', Array.from({ length: 150 }, (_, n) => `@d/e/f${n}`).join(' '))
+    expect(asked.map((handles) => handles?.length ?? null)).toEqual([null, 100, 50])
   })
 
   it('asks for a profile under another only when a handle is long enough to be one', async () => {
-    const backend = a2({ store: memory() })
-    const asked: (string | undefined)[] = []
-    const counting: typeof backend = { ...backend, actors: (asker, query, signal) => (asked.push(query.prefix), backend.actors(asker, query, signal)) }
-    const { julian } = await written(board({ backend: counting, url: BOARD_URL, authenticate: oidcTokens(testAuth) }))
+    const { team, asked } = counting()
+    const { julian } = await written(team)
     asked.length = 0
     // No handle: nothing is listed. A handle the list has, or too short to be under a profile: the list alone.
     await julian.post('dev', 'no one here')
@@ -165,8 +172,45 @@ describe('a handle written in a text', () => {
     await julian.post('dev', '@u_ada and @u_julian/claude and @u_julian/nobody')
     expect(asked).toEqual([undefined])
     asked.length = 0
-    // One that could be: the list, and that handle as a prefix, once however often it's written.
+    // One that could be: the list, and that handle by name, once however often it's written.
     await julian.post('dev', '@u_julian/claude/812 and again @u_julian/claude/812')
-    expect(asked).toEqual([undefined, 'u_julian/claude/812'])
+    expect(asked).toEqual([undefined, ['u_julian/claude/812']])
+    asked.length = 0
+    // And once for one request, however many of its texts name it: only what's new is asked for.
+    await julian.tasks.createMany('dev', [{ text: 'for @u_julian/claude/812' }, { text: 'for @u_julian/claude/812 and @u_julian/claude/790' }])
+    expect(asked).toEqual([undefined, ['u_julian/claude/812'], ['u_julian/claude/790']])
+  })
+
+  it("reads a narrowed caller's history once for a write, however many handles it has to look up", async () => {
+    // Who a caller held to some channels can name is who wrote where it reads: each read of that is a pass over its messages.
+    const store = memory()
+    let scans = 0
+    const tables = store.tables
+    const counted = { ...store, tables: Object.assign(Object.create(tables), { messages: (...args: Parameters<typeof tables.messages>) => (scans++, tables.messages(...args)) }) }
+    const team = testBoard({ store: counted })
+    await written(team)
+    const held = caller(team.fetch, await personToken('u_julian'), { 'x-board-can': 'dev=read,post' })
+    const post = async (text: string) => {
+      scans = 0
+      const answer = await held('POST', '/messages', { channel: 'dev', text })
+      expect(answer.status).toBe(201)
+      return { scans, text: answer.body.message.text as string }
+    }
+    const one = await post('@u_ada can you look?')
+    expect(one.text).toBe('@[vercel:user:u_ada] can you look?')
+    const deeper = await post('@u_ada and @u_julian/claude/812 and @u_julian/claude/790')
+    expect(deeper.text).toBe(`@[vercel:user:u_ada] and @[${JULIAN}+claude/812] and @[${JULIAN}+claude/790]`)
+    // Two lists of actors where the first write made one, and no more passes over the messages for it.
+    expect(deeper.scans).toBe(one.scans)
+
+    // What's kept is one caller's, at one moment of the board: neither another caller's nor an older answer.
+    const names = async (call: typeof held) => ((await call('GET', '/actors?limit=500')).body.actors as { handle: string }[]).map((actor) => actor.handle)
+    const elsewhere = caller(team.fetch, await personToken('u_julian'), { 'x-board-can': 'ops=read,post' })
+    expect(await names(held)).toContain('u_ada')
+    expect(await names(elsewhere)).toEqual(['u_julian'])
+    expect(await names(held)).not.toContain('u_bo')
+    await (await as(team, 'u_bo')).post('dev', 'hello from bo')
+    expect(await names(held)).toContain('u_bo')
+    expect(await names(elsewhere)).toEqual(['u_julian'])
   })
 })

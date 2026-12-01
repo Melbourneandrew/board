@@ -3207,30 +3207,37 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const { created } = await ensureChannel(whoOf(caller), path)
       return { channel: { path }, created }
     },
-    async actors(caller, { id: only, prefix, after, limit = ACTORS_LIMIT_DEFAULT }, signal) {
+    async actors(caller, { id: only, handle: handles, prefix, after, limit = ACTORS_LIMIT_DEFAULT }, signal) {
       const who = whoOf(caller)
-      // The API lists its actors whole, so a page after the first, and a list by a prefix, are cut from the list the
-      // call just before read, for a few seconds: a write that settles its handles reads the API's list once.
-      const whole = async () => {
+      // The API lists its actors whole, so a page after the first, a list by a prefix, and the ones named by handle
+      // are cut from the list the call just before read, for a few seconds: a write that settles its handles reads
+      // the API's list once.
+      const whole = async (): Promise<ApiActorView[]> => {
         const key = JSON.stringify(who)
+        const fresh = async () => {
+          const read = { who: key, at: Date.now(), views: all<ApiActorView>(who, await onBoard(who, '/actors'), 'actors', {}, signal) }
+          actorsRead = read
+          // A read that failed is no one's to reuse.
+          read.views.catch(() => {
+            if (actorsRead === read) actorsRead = null
+          })
+          return read.views
+        }
         const kept = actorsRead
-        if ((prefix !== undefined || after !== undefined) && kept?.who === key && Date.now() - kept.at < ACTORS_KEPT_MS) return kept.views
-        const read = { who: key, at: Date.now(), views: all<ApiActorView>(who, await onBoard(who, '/actors'), 'actors', {}, signal) }
-        actorsRead = read
-        // A read that failed is no one's to reuse.
-        read.views.catch(() => {
-          if (actorsRead === read) actorsRead = null
-        })
-        return read.views
+        if ((prefix === undefined && after === undefined && handles === undefined) || kept?.who !== key || Date.now() - kept.at >= ACTORS_KEPT_MS) return fresh()
+        // The kept read is another call's, under its signal: one that was cut short is read again here.
+        return kept.views.catch(() => fresh())
       }
+      // Named by handle: whoever has one of them in full, as the API's list shows them here.
+      const byHandle = handles ? new Set(handles.map((handle) => handle.toLowerCase())) : null
       // A few by ID, asked for with everyone else named in this turn, or kept from a read that named them: never the
       // whole list, a request a page of it, for them. An API that doesn't answer by ID gives its list, kept to them.
       const wanted = only ? [...new Set(only)] : null
-      const named = wanted && namesById ? await Promise.all(wanted.map((id) => byId(who, id, true))) : null
+      const named = wanted && !byHandle && namesById ? await Promise.all(wanted.map((id) => byId(who, id, true))) : null
       const views =
         named && !named.includes(null)
           ? named.filter((view) => view !== undefined && view !== null)
-          : (await whole()).filter((view) => !wanted || wanted.includes(view.id))
+          : (await whole()).filter((view) => byHandle !== null || !wanted || wanted.includes(view.id))
       const names = projectNamesOf(views.map((view) => [view.id, view] as const))
       const listed = views.map((actor) => {
         const { profile } = actorParts(actor.id)
@@ -3252,8 +3259,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
           verified: true as const,
         }
       })
+      // A handle is as it shows here, which a project's or a platform user's isn't always as the API has it.
+      const asked = byHandle ? listed.filter((actor) => byHandle.has(actor.handle.toLowerCase()) || (wanted?.includes(actor.id) ?? false)) : listed
       // The API lists its actors whole: a page of them, by handle, is cut from that list here, until it pages by prefix itself.
-      const page = actorsPage(listed, { prefix, after, limit, named: wanted !== null })
+      const page = actorsPage(asked, { prefix, after, limit, named: wanted !== null || byHandle !== null })
       return { actors: page.actors, cursor: cursorOf({ t: Date.now(), feeds: {} }), next: page.next }
     },
     async channelMessages(caller, query, signal) {
