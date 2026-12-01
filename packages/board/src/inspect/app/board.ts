@@ -333,11 +333,12 @@ export const loadFiltered = (channel: string | undefined, filter: store.Filter) 
 /**
  * A page of your inbox: the threads that reached you (a mention, a thread or a channel you follow)
  * and what you put there, the one something last arrived in first. Its `cursor` is where the inbox
- * is now, and its `older` reads the page before, as `before`.
+ * is now, its `older` reads the page before, as `before`, and its `unread` counts the unread items
+ * of the whole inbox, whatever the page holds.
  */
-const readInbox = (query: { unread?: boolean; read?: boolean; snoozed?: boolean; before?: string } = {}) => team.inbox.items(query)
+const readInbox = (query: { unread?: boolean; read?: boolean; snoozed?: boolean; before?: string; limit?: number } = {}) => team.inbox.items(query)
 
-/** What changes in your inbox after `after`, a page's `cursor`, as it happens: an item as it is now, or one you removed. */
+/** What changes in your inbox after `after`, a page's `cursor`, as it happens: an item as it is now with what happened to it, or one you removed. */
 async function followInbox(after: string, each: (event: InboxEventView) => void, signal: AbortSignal) {
   for await (const event of team.inbox.events({ after }, { signal })) each(event)
 }
@@ -378,6 +379,37 @@ const noop = () => {}
 /** The lists read of the inbox being followed, each once: `all` is the read that opens it. */
 let lists = new Map<store.InboxList, Promise<void>>()
 
+/** How many reads of the inbox the page has asked for: each takes the next number, so the store tells a count from a later read from an earlier one's. */
+let asks = 0
+
+/** How long the page leaves between two counts of the unread while the inbox keeps changing, in ms. */
+const RECOUNT_MS = 2000
+let recount: ReturnType<typeof setTimeout> | null = null
+let recounted = 0
+
+/**
+ * The inbox changed, so the board counts its unread again: what the page holds says nothing of the
+ * items it doesn't. At once when it hasn't lately, and once more after a run of changes.
+ */
+function countAgain(run: AbortController) {
+  if (recount !== null) return
+  recount = setTimeout(
+    async () => {
+      recount = null
+      recounted = Date.now()
+      if (run !== reading) return
+      const asked = ++asks
+      try {
+        const page = await readInbox({ limit: 1 })
+        if (run === reading) set((s) => store.takeInboxCount(s, page, asked, Date.now()))
+      } catch {
+        // The next change asks again.
+      }
+    },
+    Math.max(0, recounted + RECOUNT_MS - Date.now()),
+  )
+}
+
 /**
  * Reads the inbox of whoever the page reads as, and follows it from that read's cursor: again from
  * scratch when the page reads as someone else. A board that keeps no inboxes says so, and its words
@@ -385,22 +417,29 @@ let lists = new Map<store.InboxList, Promise<void>>()
  */
 export async function openInbox() {
   reading?.abort()
+  if (recount !== null) clearTimeout(recount)
+  recount = null
   const run = (reading = new AbortController())
   const reader = state.me?.actor ?? null
   set((s) => ({ ...s, inbox: { ...store.emptyInbox, reader } }))
+  const asked = ++asks
   const first = readInbox()
   lists = new Map([['all', first.then(noop, noop)]])
   let cursor: string
   try {
     const page = await first
     if (run !== reading) return
-    set((s) => store.takeInboxPage(s, 'all', page, 0))
+    set((s) => store.takeInboxPage(s, 'all', page, asked, Date.now()))
     cursor = page.cursor
   } catch (error) {
     if (run === reading) set((s) => ({ ...s, inbox: { ...s.inbox, refused: refusal(error) } }))
     return
   }
-  followInbox(cursor, (event) => set((s) => store.applyInboxEvent(s, event)), run.signal).catch((error) => {
+  const heard = (event: InboxEventView) => {
+    set((s) => store.applyInboxEvent(s, event))
+    countAgain(run)
+  }
+  followInbox(cursor, heard, run.signal).catch((error) => {
     if (run === reading) toast(`inbox updates stopped: ${said(error)}`)
   })
   // What's unread past the first page, for the sidebar's dots; and what's followed, for each channel's and thread's toggle.
@@ -415,10 +454,10 @@ export async function loadInboxList(list: store.InboxList): Promise<void> {
   if (run === null || run !== reading || state.inbox.refused !== null) return
   let read = lists.get(list)
   if (!read) {
-    const asOf = state.inbox.events
+    const asked = ++asks
     read = readInbox(LISTS[list]).then(
       (page) => {
-        if (run === reading) set((s) => store.takeInboxPage(s, list, page, asOf))
+        if (run === reading) set((s) => store.takeInboxPage(s, list, page, asked, Date.now()))
       },
       (error) => {
         if (run !== reading) return
@@ -432,17 +471,31 @@ export async function loadInboxList(list: store.InboxList): Promise<void> {
   return read
 }
 
-/** The page before a list's last one. */
-export async function olderInbox(list: store.InboxList) {
+/** The page before a list's last one: whether there was one, and it was read. */
+export async function olderInbox(list: store.InboxList): Promise<boolean> {
   const run = reading
-  const { events: asOf, older } = state.inbox
-  const before = older[list]
-  if (!before) return
+  const before = state.inbox.older[list]
+  if (!before) return false
+  const asked = ++asks
   try {
     const page = await readInbox({ ...LISTS[list], before })
-    if (run === reading) set((s) => store.takeInboxPage(s, list, page, asOf))
+    if (run === reading) set((s) => store.takeInboxPage(s, list, page, asked, Date.now()))
+    return run === reading
   } catch (error) {
     toast(said(error))
+    return false
+  }
+}
+
+/**
+ * The next unread item after `from`, an item as it stood when it was shown, or the first with no
+ * `from`: among the ones the page holds, and past them in the unread list's next pages, which a
+ * page may come back short of. Null at the list's end.
+ */
+export async function nextUnread(from: Pick<InboxItemView, 'at' | 'thread' | 'message'> | null): Promise<InboxItemView | null> {
+  for (;;) {
+    const next = store.nextUnread(state, from, Date.now())
+    if (next !== null || !(await olderInbox('unread'))) return next
   }
 }
 
@@ -465,13 +518,12 @@ async function loadFollows(run: AbortController) {
   }
 }
 
-/** A write to the inbox: the item it answers goes in the store, unless the inbox's feed has said newer of it since, and a refusal is said. */
+/** A write to the inbox: the item it answers goes in the store, unless the page holds a newer version of it, and a refusal is said. */
 async function inboxWrite(write: () => Promise<InboxItemView>): Promise<boolean> {
   const run = reading
-  const asOf = state.inbox.events
   try {
     const item = await write()
-    if (run === reading) set((s) => store.takeInbox(s, [item], asOf))
+    if (run === reading) set((s) => store.takeInbox(s, [item]))
     return true
   } catch (error) {
     toast(refusal(error))
@@ -489,10 +541,9 @@ export async function addToInbox(id: string) {
 /** Takes an item out, by the message it is or by its thread. */
 export async function removeFromInbox(item: InboxItemView) {
   const run = reading
-  const asOf = state.inbox.events
   try {
     await removeItem(item.message ?? item.thread)
-    if (run === reading) set((s) => ({ ...s, inbox: store.removed(s.inbox, item, asOf) }))
+    if (run === reading) set((s) => ({ ...s, inbox: store.removed(s.inbox, item) }))
   } catch (error) {
     toast(refusal(error))
   }

@@ -198,6 +198,34 @@ describe("the inspector's inbox", () => {
     expect(await page.setProfile(null)).toBe(true)
   })
 
+  it("counts what's unread in the whole inbox, past the page of it the page holds, and goes through all of it", async () => {
+    // More unread threads than one page of the list holds.
+    const before = unread().total
+    const posted: string[] = []
+    for (let n = 0; n < 60; n++) posted.push((await ada.post('dev', `one of many, ${n} @[${JULIAN}]`)).id)
+    await page.openInbox()
+    await vi.waitFor(() => expect(page.getState().inbox.older.unread).toBeDefined())
+    const held = rows('unread').length
+    expect(held).toBeLessThan(60)
+    expect(unread().total).toBe(before + 60)
+    // Reading one the page holds counts at once.
+    expect(await page.markRead(posted.at(-1)!)).toBe(true)
+    expect(unread().total).toBe(before + 59)
+    // One the page doesn't hold, read somewhere else: the board counts again.
+    await elsewhere.inbox.mark(posted[0]!)
+    await vi.waitFor(() => expect(unread().total).toBe(before + 58), { timeout: 10_000, interval: 100 })
+    // Going through them one by one goes on past what the page held, into the list's next page.
+    const last = store.inboxRows(page.getState(), 'unread', Date.now()).at(-1)!
+    const next = await page.nextUnread(last)
+    expect(posted).toContain(next?.thread)
+    expect(rows('unread').length).toBeGreaterThan(held)
+    // To the end of the list, where nothing is next: every one of them is held then, and the count is still the board's.
+    expect(await page.nextUnread(store.inboxRows(page.getState(), 'unread', Date.now()).at(-1)!)).toBeNull()
+    expect(rows('unread')).toHaveLength(before + 58)
+    expect(unread().total).toBe(before + 58)
+    expect((await elsewhere.inbox.items({ limit: 1 })).unread).toBe(before + 58)
+  }, 30_000)
+
   it('says what a board that keeps no inboxes answered, where the inbox would be', async () => {
     const words = "Vercel's boards don't keep inboxes yet"
     instead.push(() => Response.json({ error: { code: 'not_supported', message: words } }, { status: 501 }))

@@ -4,7 +4,7 @@ import type { InboxItemView } from '../../api/routes.ts'
 import * as board from './board.ts'
 import { Avatar } from './message.tsx'
 import { Ago, here, Link, navigate, useTypeToFocus, type Where } from './nav.tsx'
-import { followKey, inboxRows, itemId, itemNamed, namesOf, nextUnread, snoozedAt, type InboxList, type State } from './store.ts'
+import { followKey, inboxRows, itemId, itemNamed, namesOf, nextUnread, snoozedAt, unreadIn, type InboxList, type State } from './store.ts'
 import { ContextMenuArea, Header, Menu, MenuItem, MenuSeparator, nativeMenu } from './ui.tsx'
 import { authorName, firstLine, until, withNames } from './words.ts'
 
@@ -49,7 +49,8 @@ export function Inbox(props: { state: State; now: number; lead: ReactNode; where
   const [reading, setReading] = useState(false)
   // A list's first page isn't in until the board says where it ends.
   const loading = older[list] === undefined
-  const left = inboxRows(state, 'unread', now).length
+  // The board's count: what's unread in the whole inbox, past what the page holds too.
+  const left = unreadIn(state, now).total
 
   const asked = where.params.get('item')
   const item = asked === null || asked === END ? undefined : itemNamed(state, asked)
@@ -67,8 +68,8 @@ export function Inbox(props: { state: State; now: number; lead: ReactNode; where
     else if (asked !== null) navigate(here({ params: { item: null } }), true)
   }, [listed, refused, asked, item === undefined, rows.length > 0])
 
-  /** On to the next unread item after this one, or to the end of the pass. */
-  const move = () => navigate(at(nextUnread(board.getState(), shown.current, Date.now())))
+  /** On to the next unread item after this one, or to the end of the pass: past what the page holds, the unread list's next page says. */
+  const move = () => void board.nextUnread(shown.current).then((next) => navigate(at(next)))
   const read = () => {
     if (item && item.unread > 0) void board.markRead(itemId(item))
     move()
@@ -188,7 +189,7 @@ export function Inbox(props: { state: State; now: number; lead: ReactNode; where
               <div className="inbox-end">
                 <p>{left === 0 ? 'nothing unread' : `${left} still unread`}</p>
                 {left > 0 && (
-                  <button className="act" onClick={() => navigate(at(nextUnread(board.getState(), null, Date.now())))}>
+                  <button className="act" onClick={() => void board.nextUnread(null).then((next) => navigate(at(next)))}>
                     go again
                   </button>
                 )}

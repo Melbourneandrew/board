@@ -233,11 +233,12 @@ const PAGE = 200
 /**
  * A page of your inbox: the threads that reached you (a mention, a thread or a channel you follow)
  * and what you put there, the one something last arrived in first. Its `cursor` is where the inbox
- * is now, and its `older` reads the page before, as `before`.
+ * is now, its `older` reads the page before, as `before`, and its `unread` counts the unread items
+ * of the whole inbox, whatever the page holds.
  */
-const readInbox = (query: { unread?: boolean; read?: boolean; snoozed?: boolean; before?: string } = {}) => team.inbox.items(query)
+const readInbox = (query: { unread?: boolean; read?: boolean; snoozed?: boolean; before?: string; limit?: number } = {}) => team.inbox.items(query)
 
-/** What changes in your inbox after `after`, a page's `cursor`, as it happens: an item as it is now, or one you removed. */
+/** What changes in your inbox after `after`, a page's `cursor`, as it happens: an item as it is now with what happened to it, or one you removed. */
 async function followInbox(after: string, each: (event: InboxEventView) => void, signal: AbortSignal) {
   for await (const event of team.inbox.events({ after }, { signal })) each(event)
 }
@@ -268,46 +269,63 @@ const readFollows = (before?: string) => team.inbox.follows({ limit: PAGE, ...(b
 ```
 
 A read, a write's answer, and the feed each bring an item as it was when
-they answered, and an item carries no version to order them by. Count the
-feed's events instead, and say with each answer how many you had folded when
-you asked:
+they answered, in any order. An item has a `version`, and so does its removal:
+keep the higher one.
 
 ```ts inspector/inbox-state.ts
 import type { InboxEventView, InboxItemView } from '@vercel/board'
 
-/** What a page keeps of an inbox: its items by key, where its feed is, and how many of the feed's events it has folded, in all and when each item was last in one. */
-export type Heard = { items: Record<string, InboxItemView>; cursor: string | null; events: number; heard: Record<string, number> }
+/** What a page keeps of an inbox: its items by key, the version each one it saw removed went at, and where its feed is. */
+export type Kept = { items: Record<string, InboxItemView>; gone: Record<string, number>; cursor: string | null }
 
 /** What an item is known by: whose inbox it's in, its thread, and the one message it is when it was added by itself. */
 export const itemKey = (item: Pick<InboxItemView, 'reader' | 'thread' | 'message'>) => `${item.reader} ${item.thread} ${item.message ?? ''}`
 
+/** The newest the page knows of an item: its version, or its removal's. */
+const known = (inbox: Kept, key: string) => inbox.items[key]?.version ?? inbox.gone[key] ?? 0
+
 /**
- * Folds in one event of the inbox's feed: an item as it is now, or one its reader removed. The
- * feed comes in order, so each event replaces what's known of its item, and is counted.
+ * Folds in one event of the inbox's feed: an item as it is now, or one its reader removed. Each
+ * has a version, so an event older than what the page holds moves only where the feed is.
  */
-export function heardOf<Kept extends Heard>(inbox: Kept, event: InboxEventView): Kept {
+export function heardOf<Inbox extends Kept>(inbox: Inbox, event: InboxEventView): Inbox {
   const key = itemKey(event.type === 'inbox.item' ? event.item : event)
+  const version = event.type === 'inbox.item' ? event.item.version : event.version
+  if (version < known(inbox, key)) return { ...inbox, cursor: event.cursor }
   const items = { ...inbox.items }
-  if (event.type === 'inbox.item') items[key] = event.item
-  else delete items[key]
-  const events = inbox.events + 1
-  return { ...inbox, items, events, heard: { ...inbox.heard, [key]: events }, cursor: event.cursor }
+  const gone = { ...inbox.gone }
+  if (event.type === 'inbox.item') {
+    items[key] = event.item
+    delete gone[key]
+  } else {
+    delete items[key]
+    gone[key] = version
+  }
+  return { ...inbox, items, gone, cursor: event.cursor }
 }
 
 /**
- * Takes in items a read or a write answered. An item carries no version, so nothing in it says
- * whether it's newer than what the feed brought: the page says when it asked, as how many events
- * it had folded by then (`asOf`), and an item the feed has spoken of since stays as the feed left it.
+ * Takes in items a read or a write answered, each unless the page holds newer of it: a later
+ * version, or its removal. So an answer that comes in late never undoes what the feed said since.
  */
-export function answered<Kept extends Heard>(inbox: Kept, views: InboxItemView[], asOf: number): Kept {
+export function answered<Inbox extends Kept>(inbox: Inbox, views: InboxItemView[]): Inbox {
   const items = { ...inbox.items }
-  for (const view of views) if ((inbox.heard[itemKey(view)] ?? 0) <= asOf) items[itemKey(view)] = view
-  return { ...inbox, items }
+  const gone = { ...inbox.gone }
+  for (const view of views) {
+    const key = itemKey(view)
+    if (view.version < known(inbox, key)) continue
+    items[key] = view
+    delete gone[key]
+  }
+  return { ...inbox, items, gone }
 }
 ```
 
-`answered(inbox, page.items, asOf)` takes a page in, and
-`answered(inbox, [item], asOf)` a write's answer, with `asOf` the
-`inbox.events` you read before asking. An unread dot is `item.unread > 0`, the
-same in every browser. See [your inbox on the handle](../04-reference/02-board.md#your-inbox)
-for every method.
+`answered(inbox, page.items)` takes a page in, and `answered(inbox, [item])`
+a write's answer. An unread dot is `item.unread > 0`, the same in every
+browser, and a page's `unread` counts the unread items of the whole inbox,
+past the ones you hold: read one again, `team.inbox.items({ limit: 1 })`,
+after the inbox changes. An event's `change` says what happened, so a
+notification is `event.change === 'arrived'`. See
+[your inbox on the handle](../04-reference/02-board.md#your-inbox) for every
+method.

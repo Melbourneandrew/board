@@ -54,10 +54,14 @@ const rowOf = (listing: Listing, root: string): Row | undefined => (Object.hasOw
 /** The lists of an inbox: everything in it, what's unread, what's read, and what's snoozed. */
 export type InboxList = 'all' | 'unread' | 'read' | 'snoozed'
 
-/** An inbox as the page knows it: one reader's items as its feed and its reads left them (`Heard`), what they follow, and how far each list is read. */
-export type Inbox = Heard & {
+/** An inbox as the page knows it: one reader's items as its feed and its reads left them (`Kept`), what they follow, and how far each list is read. */
+export type Inbox = Kept & {
   /** Whose it is: the actor the page reads as. */
   reader: string | null
+  /** How many unread items the inbox has past the ones the page holds, by the board's last count: null until it has counted. */
+  unseen: number | null
+  /** Which of the page's reads that count came with: an earlier read's, answered late, doesn't replace it. */
+  counted: number
   /** Where each list ends: the `older` of its last page, null at its end, unset until its first page is in. */
   older: Partial<Record<InboxList, string | null>>
   /** What the board answered instead of the inbox, when it refused. */
@@ -66,7 +70,7 @@ export type Inbox = Heard & {
   follows: Record<string, FollowView> | null
 }
 
-export const emptyInbox: Inbox = { reader: null, items: {}, events: 0, heard: {}, cursor: null, older: {}, refused: null, follows: null }
+export const emptyInbox: Inbox = { reader: null, items: {}, gone: {}, cursor: null, unseen: null, counted: 0, older: {}, refused: null, follows: null }
 
 export type State = {
   me: Me | null
@@ -848,44 +852,62 @@ export function threadSchedules(state: State, root: string): ScheduleView[] {
 // --- your inbox: what reached you, and what you follow --------------------------------------
 
 // #region guide inspector/inbox-state.ts
-/** What a page keeps of an inbox: its items by key, where its feed is, and how many of the feed's events it has folded, in all and when each item was last in one. */
-export type Heard = { items: Record<string, InboxItemView>; cursor: string | null; events: number; heard: Record<string, number> }
+/** What a page keeps of an inbox: its items by key, the version each one it saw removed went at, and where its feed is. */
+export type Kept = { items: Record<string, InboxItemView>; gone: Record<string, number>; cursor: string | null }
 
 /** What an item is known by: whose inbox it's in, its thread, and the one message it is when it was added by itself. */
 export const itemKey = (item: Pick<InboxItemView, 'reader' | 'thread' | 'message'>) => `${item.reader} ${item.thread} ${item.message ?? ''}`
 
+/** The newest the page knows of an item: its version, or its removal's. */
+const known = (inbox: Kept, key: string) => inbox.items[key]?.version ?? inbox.gone[key] ?? 0
+
 /**
- * Folds in one event of the inbox's feed: an item as it is now, or one its reader removed. The
- * feed comes in order, so each event replaces what's known of its item, and is counted.
+ * Folds in one event of the inbox's feed: an item as it is now, or one its reader removed. Each
+ * has a version, so an event older than what the page holds moves only where the feed is.
  */
-export function heardOf<Kept extends Heard>(inbox: Kept, event: InboxEventView): Kept {
+export function heardOf<Inbox extends Kept>(inbox: Inbox, event: InboxEventView): Inbox {
   const key = itemKey(event.type === 'inbox.item' ? event.item : event)
+  const version = event.type === 'inbox.item' ? event.item.version : event.version
+  if (version < known(inbox, key)) return { ...inbox, cursor: event.cursor }
   const items = { ...inbox.items }
-  if (event.type === 'inbox.item') items[key] = event.item
-  else delete items[key]
-  const events = inbox.events + 1
-  return { ...inbox, items, events, heard: { ...inbox.heard, [key]: events }, cursor: event.cursor }
+  const gone = { ...inbox.gone }
+  if (event.type === 'inbox.item') {
+    items[key] = event.item
+    delete gone[key]
+  } else {
+    delete items[key]
+    gone[key] = version
+  }
+  return { ...inbox, items, gone, cursor: event.cursor }
 }
 
 /**
- * Takes in items a read or a write answered. An item carries no version, so nothing in it says
- * whether it's newer than what the feed brought: the page says when it asked, as how many events
- * it had folded by then (`asOf`), and an item the feed has spoken of since stays as the feed left it.
+ * Takes in items a read or a write answered, each unless the page holds newer of it: a later
+ * version, or its removal. So an answer that comes in late never undoes what the feed said since.
  */
-export function answered<Kept extends Heard>(inbox: Kept, views: InboxItemView[], asOf: number): Kept {
+export function answered<Inbox extends Kept>(inbox: Inbox, views: InboxItemView[]): Inbox {
   const items = { ...inbox.items }
-  for (const view of views) if ((inbox.heard[itemKey(view)] ?? 0) <= asOf) items[itemKey(view)] = view
-  return { ...inbox, items }
+  const gone = { ...inbox.gone }
+  for (const view of views) {
+    const key = itemKey(view)
+    if (view.version < known(inbox, key)) continue
+    items[key] = view
+    delete gone[key]
+  }
+  return { ...inbox, items, gone }
 }
 // #endregion
 
-/** An item gone by its reader's own write, asked at `asOf`: unless the feed has brought it back since. */
-export function removed(inbox: Inbox, item: Pick<InboxItemView, 'reader' | 'thread' | 'message'>, asOf: number): Inbox {
+/**
+ * An item gone by its reader's own write: `item` is it as the page held it when it asked. One the
+ * page has heard newer of since stays, and the feed says what became of it.
+ */
+export function removed(inbox: Inbox, item: InboxItemView): Inbox {
   const key = itemKey(item)
-  if ((inbox.heard[key] ?? 0) > asOf || !inbox.items[key]) return inbox
+  if (inbox.items[key]?.version !== item.version) return inbox
   const items = { ...inbox.items }
   delete items[key]
-  return { ...inbox, items }
+  return { ...inbox, items, gone: { ...inbox.gone, [key]: item.version } }
 }
 
 /** The messages an item shows: its thread's first, and its newest, or the message it is. */
@@ -897,15 +919,27 @@ export function applyInboxEvent(state: State, event: InboxEventView): State {
   return { ...next, inbox: heardOf(next.inbox, event) }
 }
 
-/** Takes in what a read or a write of the inbox answered, asked at `asOf`: its items, and the messages they show. */
-export function takeInbox(state: State, items: InboxItemView[], asOf: number): State {
+/** Takes in what a read or a write of the inbox answered: its items, and the messages they show. */
+export function takeInbox(state: State, items: InboxItemView[]): State {
   const next = merge(state, shownBy(items))
-  return { ...next, inbox: answered(next.inbox, items, asOf) }
+  return { ...next, inbox: answered(next.inbox, items) }
 }
 
-/** Takes in a page of one of the inbox's lists, asked at `asOf`, and where the list goes on from. A list's first page says where the inbox is. */
-export function takeInboxPage(state: State, list: InboxList, page: InboxPage, asOf: number): State {
-  const next = takeInbox(state, page.items, asOf)
+/**
+ * Takes in a page of the inbox, the page's `asked`-th read of it: its items, and the board's count
+ * of the unread ones, which is of the whole inbox whatever the page holds. What's kept is how many
+ * of them the page doesn't hold, so reading one it does hold counts at once. A read asked before
+ * the one the count is from, and answered after it, leaves the count alone.
+ */
+export function takeInboxCount(state: State, page: InboxPage, asked: number, now: number): State {
+  const next = takeInbox(state, page.items)
+  if (asked < next.inbox.counted) return next
+  return { ...next, inbox: { ...next.inbox, unseen: Math.max(0, page.unread - inboxRows(next, 'unread', now).length), counted: asked } }
+}
+
+/** Takes in a page of one of the inbox's lists, the page's `asked`-th read of it, and where the list goes on from. A list's first page says where the inbox is. */
+export function takeInboxPage(state: State, list: InboxList, page: InboxPage, asked: number, now: number): State {
+  const next = takeInboxCount(state, page, asked, now)
   return { ...next, inbox: { ...next.inbox, older: { ...next.inbox.older, [list]: page.older }, cursor: next.inbox.cursor ?? page.cursor } }
 }
 
@@ -927,11 +961,12 @@ export function inboxRows(state: State, list: InboxList, now: number): InboxItem
 /** What names an item, in an address and to the board: the message it is, or its thread's first. */
 export const itemId = (item: Pick<InboxItemView, 'thread' | 'message'>) => item.message ?? item.thread
 
-/** The reader's item an ID names: a thread's, by its first message, or a message's own. */
+/** The reader's item an ID names, as the board names one: a reply's own, when it was added by itself, and its thread's otherwise. */
 export function itemNamed(state: State, id: string): InboxItemView | undefined {
   const { reader, items } = state.inbox
   if (reader === null) return undefined
-  return items[itemKey({ reader, thread: id, message: null })] ?? Object.values(items).find((item) => item.reader === reader && item.message === id)
+  const own = Object.values(items).find((item) => item.reader === reader && item.message === id)
+  return own ?? items[itemKey({ reader, thread: state.messages[id]?.re ?? id, message: null })]
 }
 
 /**
@@ -946,12 +981,16 @@ export function nextUnread(state: State, from: Pick<InboxItemView, 'at' | 'threa
   return rows.find((row) => itemId(row) !== itemId(from) && byArrival(from, row) < 0) ?? null
 }
 
-/** How many of the reader's items are unread now, in all and in each channel: what the sidebar counts beside the inbox and beside a channel. */
+/**
+ * How many of the reader's items are unread now: in all, the ones the page holds and the ones the
+ * board counted past them, which is what the sidebar says beside the inbox. And in each channel,
+ * among the ones the page holds.
+ */
 export function unreadIn(state: State, now: number): { total: number; channels: Map<string, number> } {
   const rows = inboxRows(state, 'unread', now)
   const channels = new Map<string, number>()
   for (const item of rows) channels.set(item.first.channel, (channels.get(item.first.channel) ?? 0) + 1)
-  return { total: rows.length, channels }
+  return { total: rows.length + (state.inbox.unseen ?? 0), channels }
 }
 
 /** The reader's item for a thread, as a thread: not a message of it added by itself. */

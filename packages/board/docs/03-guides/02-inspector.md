@@ -118,9 +118,10 @@ A thread opened from a channel, in the pane beside it, reads its item as it
 opens. On a narrow screen the list is the page, and a row opens its item
 over it.
 
-The sidebar counts what's unread beside `inbox`, and beside each channel how
-many of those are in it. Both come from the board, so they're the same in
-every browser, and in `vb inbox`. A channel with nothing unread shows its name
+The sidebar counts what's unread beside `inbox`. The count is the board's, of
+your whole inbox, so it's the same in every browser, and in `vb inbox`. Beside
+each channel is how many of the unread items the page has listed are in it:
+the newest, in a long inbox. A channel with nothing unread shows its name
 alone.
 
 The inbox is whoever the page reads as: switch to `claude`, and it's
