@@ -192,6 +192,8 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
 .message { position: relative; display: grid; grid-template-columns: 40px 1fr; gap: 8px; padding: 6px 20px 4px 8px; }
 .message.continued { padding-top: 1px; padding-bottom: 1px; }
 .message.active { background: var(--shade); }
+.message[data-target] { animation: target 2s ease-out; }
+@keyframes target { from { background: var(--accent-transparent); } }
 .message.pending { opacity: 0.5; }
 .message.failed { opacity: 1; }
 .gutter { display: flex; justify-content: center; align-items: flex-start; }
@@ -272,6 +274,8 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
   line-height: 16px;
 }
 .badge.slack, .badge.github { border-color: var(--accent-transparent); background: none; color: var(--accent); }
+.chips .label { max-width: 100%; }
+.label-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .label:hover, .chip:hover { color: var(--bright); background: var(--shade-hover); }
 .label button { color: var(--faint); display: inline-flex; }
 .label button:hover { color: var(--bright); }
@@ -598,8 +602,11 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .watch-row:hover { background: var(--shade); }
 .watch-id { color: var(--bright); }
 .watch-row code { color: var(--dim); overflow-wrap: anywhere; }
-.thread-facts { flex-shrink: 0; padding: 10px 20px; border-bottom: 1px solid var(--hairline); font-size: 12px; }
+.thread-facts { flex-shrink: 0; max-height: 33vh; overflow-y: auto; padding: 10px 20px; border-bottom: 1px solid var(--hairline); font-size: 12px; }
 .thread-facts .fact { display: contents; }
+.thread-facts .later { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.thread-facts .later-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-facts .later .clear { flex-shrink: 0; }
 .copies { display: flex; flex-wrap: wrap; gap: 2px 12px; }
 .label-add.end { justify-content: flex-end; gap: 12px; }
 .suggest input:disabled { opacity: 0.4; }

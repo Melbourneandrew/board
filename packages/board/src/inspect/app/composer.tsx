@@ -6,7 +6,7 @@ import { toast } from './chrome.ts'
 import { profilesOf, type State } from './store.ts'
 import { actorFor, taskIds } from './task.tsx'
 import { fieldMenu, LabelEditor, Panel, Suggest, type KnownLabels } from './ui.tsx'
-import { fileSize, laterFields, timingWords } from './words.ts'
+import { fileSize, laterFields, laterTiming, timingWords } from './words.ts'
 
 // Just Chat's composer: one outlined box, the textarea, a quiet toolbar.
 // Enter sends, Shift+Enter breaks a line, ⌘B / ⌘I / ⌘E format, lists continue,
@@ -84,7 +84,7 @@ export function Composer(props: {
   const area = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
 
-  /** Adds files from the picker or a paste, up to what a message can carry. */
+  /** Adds files from the picker, a paste or a drop, up to what a message can carry. */
   const attach = (added: File[]) => {
     const fitting = added.filter((file) => {
       if (file.size <= ATTACHMENT_BYTES_MAX) return true
@@ -192,6 +192,16 @@ export function Composer(props: {
           if ((event.target as HTMLElement).closest('button, input, [role="dialog"]')) return
           area.current?.focus()
         }}
+        onDragOver={(event) => {
+          // Taking a drag of files is what lets a drop land here instead of opening the file in the tab.
+          if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+        }}
+        onDrop={(event) => {
+          const dropped = [...event.dataTransfer.files]
+          if (dropped.length === 0) return
+          event.preventDefault()
+          attach(dropped)
+        }}
       >
         {props.channels && (
           <Suggest
@@ -271,7 +281,7 @@ export function Composer(props: {
           </div>
         )}
         <div className="composer-footer">
-          <button className="tool" title="attach files (or paste them)" onClick={() => picker.current?.click()}>
+          <button className="tool" title="attach files (or paste or drop them)" onClick={() => picker.current?.click()}>
             <Paperclip size={14} />
           </button>
           <input
@@ -378,12 +388,7 @@ function Later({ value, onSet }: { value: ScheduleTiming | null; onSet: (timing:
   const [at, setAt] = useState(start.at)
   const [every, setEvery] = useState(start.every)
   const [times, setTimes] = useState(start.times)
-  const set = () =>
-    onSet({
-      ...(after.trim() ? { in: after.trim() } : at ? { at: new Date(at).toISOString() } : {}),
-      ...(every.trim() ? { every: every.trim() } : {}),
-      ...(every.trim() && Number(times) > 0 ? { times: Number(times) } : {}),
-    })
+  const set = () => onSet(laterTiming({ after, at, every, times }))
   const ready = after.trim() !== '' || at !== '' || every.trim() !== ''
   return (
     <form
@@ -405,7 +410,7 @@ function Later({ value, onSet }: { value: ScheduleTiming | null; onSet: (timing:
         <Suggest className="grow" prefix="every" value={every} onChange={setEvery} items={['1h', '1d', '7d']} placeholder="never" onEnter={() => ready && set()} />
         <label className="suggest grow" title="stop after this many sends">
           <span className="prefix">times</span>
-          <input value={times} disabled={!every.trim()} onChange={(event) => setTimes(event.target.value.replace(/\D/g, ''))} placeholder="no limit" inputMode="numeric" />
+          <input value={times} disabled={!every.trim()} onChange={(event) => setTimes(event.target.value)} placeholder="no limit" inputMode="numeric" />
         </label>
       </div>
       <div className="label-add end">

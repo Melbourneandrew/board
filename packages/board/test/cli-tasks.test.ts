@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { MessageView } from '../src/api/routes.ts'
 import { serve } from './http.ts'
 import { personToken } from './harness.ts'
-import { url, useBoard, vb } from './cli-harness.ts'
+import { tmp, url, useBoard, vb } from './cli-harness.ts'
 import { asProfile, bo, claimOn, create, deployment, failure, ok, start, task, until } from './cli-tasks-harness.ts'
 
 useBoard()
@@ -120,6 +122,21 @@ describe('vb tasks', () => {
     })
   }, 60_000)
 
+  it('attaches files to a new task, as a post does, and refuses them on a thread that is there or a plan', async () => {
+    const dir = await tmp('board-task-files-')
+    const job = join(dir, 'job.json')
+    await writeFile(job, '{"build":"web"}')
+    const made = JSON.parse(await ok(['tasks', 'create', 'builds', 'build it', '--attach', job, '--json'])) as { task: MessageView }
+    expect(made.task.attachments).toMatchObject([{ name: 'job.json', size: 15 }])
+    const saved = join(dir, 'copy.json')
+    await ok(['download', made.task.attachments![0]!.id, saved])
+    expect(await readFile(saved, 'utf8')).toBe('{"build":"web"}')
+
+    const there = (await ok(['post', 'builds', 'build docs'])).trim()
+    expect(await vb(['tasks', 'create', there, '--attach', job])).toMatchObject({ code: 2, stderr: expect.stringMatching(new RegExp(`^error: #${there} becomes a task as it is: --attach is for a new thread\\.\n`)) })
+    expect(await vb(['tasks', 'create', 'builds', '--file', job, '--attach', job])).toMatchObject({ code: 2, stderr: expect.stringMatching(/^error: Can't use --attach with --file/) })
+  }, 30_000)
+
   it("says who a new task's text mentions, and warns for a handle that mentions no one", async () => {
     // A Vercel login's handle and name are its user ID, and it's known once it has written.
     await ok(['post', 'mentions', 'hello'])
@@ -227,6 +244,36 @@ describe('vb tasks', () => {
     const keyless = await vb(['tasks', 'claim', '--ready', 'roles', '--label', '=worker'])
     expect([keyless.code, keyless.stderr.split('\n')[0]]).toEqual([2, 'error: --label on claim --ready takes key=value, and =worker has no key before its =.'])
   }, 60_000)
+
+  it("says where a result or reason goes when the board refuses it as too long", async () => {
+    const id = await create('notes', 'run the suite')
+    await ok(['tasks', 'claim', id])
+    const long = 'a'.repeat(1001)
+    const reply = { argv: ['vb', 'reply', id, '-'] }
+    expect(failure(await vb(['tasks', 'complete', id, long, '--json']))).toMatchObject({
+      reason: 'payload_too_large',
+      message: `Can't complete task #${id}. Its result is too long for the board.`,
+      data: { error: { message: "result: a task's result is at most 1,000 characters" } },
+      next: [reply, { argv: ['vb', 'tasks', 'complete', id, '<A LINE OR TWO>'] }],
+    })
+    expect(failure(await vb(['tasks', 'fail', id, long, '--json']))).toMatchObject({ reason: 'payload_too_large', next: [reply, { argv: ['vb', 'tasks', 'fail', id, '<A LINE OR TWO>'] }] })
+    expect((await task(id)).task).toMatchObject({ state: 'claimed' })
+    expect(await ok(['tasks', 'complete', id, 'a'.repeat(1000)])).toBe(`completed ${id}\n`)
+    // The command ran: what's left is completing the task it still holds, not running it again.
+    const ran = await create('notes', 'run it again')
+    expect(failure(await vb(['tasks', 'run', ran, '--json', '--result', long, '--', 'true']))).toMatchObject({
+      reason: 'payload_too_large',
+      next: [{ argv: ['vb', 'reply', ran, '-'] }, { argv: ['vb', 'tasks', 'complete', ran, '<A LINE OR TWO>'] }],
+    })
+    expect(await ok(['tasks', 'complete', ran, 'tests pass'])).toBe(`completed ${ran}\n`)
+    // With --ready, the command line names a channel: the way on names the task it claimed.
+    const ready = await create('notes', 'one more')
+    expect(failure(await vb(['tasks', 'run', '--ready', 'notes', '--json', '--result', long, '--', 'true']))).toMatchObject({
+      reason: 'payload_too_large',
+      next: [{ argv: ['vb', 'reply', ready, '-'] }, { argv: ['vb', 'tasks', 'complete', ready, '<A LINE OR TWO>'] }],
+    })
+    expect(await ok(['tasks', 'complete', ready, 'tests pass'])).toBe(`completed ${ready}\n`)
+  }, 30_000)
 
   it('waits for a task that becomes ready, and stops quietly on Ctrl-C', async () => {
     const build = await create('pipeline', 'build the image')

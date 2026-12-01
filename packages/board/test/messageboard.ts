@@ -352,6 +352,18 @@ type Shared = {
 
 const STORAGE = 'http://storage.test/'
 
+/** The types Vercel's API shows inline, each held to its format's magic bytes; any other type takes any bytes. */
+const INLINE: Record<string, (bytes: Uint8Array) => boolean> = {
+  'image/png': (b) => starts(b, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  'image/jpeg': (b) => starts(b, [0xff, 0xd8, 0xff]),
+  'image/gif': (b) => starts(b, [0x47, 0x49, 0x46, 0x38]),
+  'image/webp': (b) => starts(b, [0x52, 0x49, 0x46, 0x46]) && starts(b.subarray(8), [0x57, 0x45, 0x42, 0x50]),
+  'video/mp4': (b) => starts(b.subarray(4), [0x66, 0x74, 0x79, 0x70]),
+  'video/webm': (b) => starts(b, [0x1a, 0x45, 0xdf, 0xa3]),
+}
+const starts = (bytes: Uint8Array, signature: number[]) => signature.every((byte, i) => bytes[i] === byte)
+const headerMatches = (type: string, bytes: Uint8Array) => !Object.hasOwn(INLINE, type) || INLINE[type]!(bytes)
+
 /** One board in the fake API, with its own channels, threads, files, watchers, and schedules. */
 function fakeBoard(shared: Shared, boardId: string) {
   const { teamId, accounts, now, stored } = shared
@@ -648,11 +660,14 @@ function fakeBoard(shared: Shared, boardId: string) {
     if (!channel || !mayRead(actor, channel.id)) throw new Refused(404, 'channel_not_found')
     return channel
   }
-  /** `include=channel` on a message or a thread: its channel with it, on an API that takes the parameter, to a caller who may read it. */
-  const withChannel = (url: URL, actor: Actor, channelId: string) => {
+  /**
+   * `include=channel` on a message, a thread, or a thread's messages: its channel with it, on an API that takes the
+   * parameter, to a caller who may read it. `always`: on a route that takes it whichever API this is.
+   */
+  const withChannel = (url: URL, actor: Actor, channelId: string, always = false) => {
     const include = url.searchParams.get('include')
     if (include === null) return {}
-    if (!shared.channelNames) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `include`.')
+    if (!always && !shared.channelNames) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `include`.')
     if (include !== 'channel') throw new Refused(400, 'invalid_request')
     if (!mayRead(actor, channelId)) throw new Refused(404, 'channel_not_found')
     return { channel: channelAt(channelId) }
@@ -2168,6 +2183,8 @@ function fakeBoard(shared: Shared, boardId: string) {
 
   /** The reads that answer the actors they name with `with=actors`: threads, messages, and a channel's changes. */
   const NAMING = /^\/(threads|messages|changes|messages\/[^/]+|threads\/[^/]+\/messages)$/
+  /** A thread's messages: a post there is a reply. */
+  const REPLY = /^\/threads\/[^/]+\/messages$/
   /** Everyone a read's answer names: who started each thread and wrote its messages, and who each change is by. */
   const namedIn = (read: { threads?: any[]; thread?: any; messages?: any[]; message?: any; events?: any[] }): Actor[] => [
     ...(read.threads ?? (read.thread ? [read.thread] : [])).flatMap((t) => [t.createdBy, ...[t.lastMessage, t.rootMessage, t.latestMessage].flatMap((m) => (m ? [m.createdBy] : []))]),
@@ -2179,12 +2196,16 @@ function fakeBoard(shared: Shared, boardId: string) {
     let found: RegExpExecArray | null
 
     if (url.searchParams.has('with')) {
-      // An API from before `with=actors` takes no `with`, as no route that names nobody does, and no other parameter it doesn't know.
-      if (!shared.inlineActors || method !== 'GET' || version !== 1 || !NAMING.test(rest)) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `with`.')
+      // A reply answers the actors it names whichever API this is: Vercel's takes `with` on a post, and board's client asks every reply for them.
+      const reply = method === 'POST' && version === 1 && REPLY.test(rest)
+      // An API from before `with=actors` takes no `with` on a read, as no route that names nobody does, and no other parameter it doesn't know.
+      if (!reply && (!shared.inlineActors || method !== 'GET' || version !== 1 || !NAMING.test(rest))) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `with`.')
       if (url.searchParams.get('with') !== 'actors') throw new Refused(400, 'invalid_request')
       const plain = new URL(url)
       plain.searchParams.delete('with')
       const read = (await route(method, rest, plain, body, actor, signal, version)) as Record<string, unknown>
+      // An answer of IDs alone names nobody.
+      if (reply && !('text' in (read.message as object))) return read
       // Each one once, as the actors route answers them by ID: one it has no view of is left out.
       return { ...read, actors: [...new Set(namedIn(read).map(({ id }) => id))].flatMap((id) => actors.get(id) ?? []) }
     }
@@ -2328,7 +2349,9 @@ function fakeBoard(shared: Shared, boardId: string) {
         if (!attachment || !own) throw new Refused(404, 'attachment_not_found')
         const bytes = stored.get(attachment.id)
         if (!bytes) throw new Refused(409, 'attachment_not_uploaded')
-        if (bytes.byteLength !== attachment.size) throw new Refused(422, 'attachment_mismatch')
+        // As Vercel's API checks them, and says which failed: its size, and an inline type's magic bytes.
+        const mismatch = bytes.byteLength !== attachment.size ? 'size' : !headerMatches(attachment.type, bytes) ? 'media_type' : undefined
+        if (mismatch) throw new Refused(422, 'attachment_mismatch', "The uploaded bytes don't match the attachment's size, SHA-256, or media type.", mismatch)
         attachment.state = 'ready'
         return { attachment }
       }
@@ -2409,14 +2432,19 @@ function fakeBoard(shared: Shared, boardId: string) {
         const listed = thread.messages.filter((m) => m.sequence > after)
         if (url.searchParams.get('order') === 'desc') listed.reverse()
         const { items, cursor } = page(listed, url.searchParams.get('cursor'), size)
-        return { messages: items.map(show), cursor }
+        // Every page answers the thread's channel with `include=channel`, whichever API this is: Vercel's takes it here, and board's client asks every read of a thread for it.
+        return { messages: items.map(show), cursor, ...withChannel(url, actor, thread.channelId, true) }
       }
+      // A reply answers its thread's channel with `include=channel`, as a read of a message does, to a caller who reads it and has more than IDs back.
+      const include = url.searchParams.get('include')
+      if (include !== null && include !== 'channel') throw new Refused(400, 'invalid_request')
+      const inChannel = include === 'channel' && mayRead(actor, thread.channelId) ? { channel: channelAt(thread.channelId) } : {}
       const again = repeat(actor, body.clientId)
-      if (again) return again
+      if (again) return { ...again, ...inChannel }
       // A reply's labels commit with it, and take `label` where it's posted.
       if (Object.keys(body.labels ?? {}).length) tokenMay(actor, 'label', thread.channelId)
       if (Object.keys(body.labels ?? {}).some((key) => key.startsWith('board.'))) throw new Refused(400, 'reserved_label', "Labels under board. are the board's own.")
-      return once(actor, body.operationId, () => ({ thread: showThread(thread), message: show(post(actor, thread, body as { text: string; replyTo?: number; clientId?: string; labels?: Record<string, string>; attachments?: string[]; after?: number; noSync?: boolean })) }))
+      return { ...once(actor, body.operationId, () => ({ thread: showThread(thread), message: show(post(actor, thread, body as { text: string; replyTo?: number; clientId?: string; labels?: Record<string, string>; attachments?: string[]; after?: number; noSync?: boolean })) })), ...inChannel }
     }
     if ((found = /^\/threads\/([^/]+)\/messages\/(\d+)(\/delete|\/reactions|\/labels)?$/.exec(rest))) {
       const thread = threadAt(found[1]!)

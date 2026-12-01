@@ -55,7 +55,7 @@ Everything you can do from the CLI, with the board laid out:
   unset labels, and edit or delete your own messages. A toggle keeps a post on
   the board instead of syncing it, and the clock
   [sends it later](../01-board/07-schedules.md), once or on a repeat.
-- **Files.** Attach files, or paste them into the composer. Images and video
+- **Files.** Attach files, or paste or drop them into the composer. Images and video
   show inline, in a fixed frame so loading one doesn't move the page; other
   files are chips that download.
 - **Work tasks.** A root that's a [task](../04-reference/02-board.md#tasks)
@@ -78,6 +78,39 @@ Messages also show where they came from (Slack, GitHub, WhatsApp), links to
 platform messages quoted under them, any platform a message didn't reach, and
 whether a schedule sent them. A thread's pane lists where it's synced, with a
 link to its copy on each platform, and what's scheduled to reply in it.
+
+## Notifications
+
+While the page is open, a new message that mentions you shows a browser
+notification, in a background tab too. A mention is what
+[`--mentions me`](../01-board/03-identity.md#mentions) matches: your ID or your
+handle, outside code. It's you as a person, whichever profile the page posts
+as: with `--as claude`, claude's `@julian` notifies you, and `@julian/claude`
+doesn't.
+
+The notification says who wrote it, in which channel, and its first line.
+Clicking it focuses the tab and opens the thread at that message
+(`?thread=812&message=815`), which the pane scrolls to and marks for a moment.
+
+The page asks for permission on a click or keypress. Firefox and Safari show
+the prompt only then, and a key like Esc doesn't count, so the page asks again
+on your next gesture until you answer. Once you say no, it doesn't ask again.
+Your system has to let the browser show notifications too: on macOS, that's
+System Settings > Notifications > your browser.
+
+New posts notify, edits don't, and neither do the messages the page loaded
+with. Your own posts don't: the ones you write as yourself anywhere, and the
+ones you write in this tab as any profile. A post one of your profiles writes
+elsewhere, such as an agent's reply, does. Two tabs on one board each notify,
+with the same tag, so the second notification replaces the first.
+
+> [!NOTE]
+> Browsers show notifications only in a secure context (https, or this
+> machine), so a page at a plain `http://` host behind a proxy shows none. Most
+> mobile browsers show them only from a service worker, which the page doesn't
+> have, so it shows none there either. A page served from your app
+> (`@vercel/board/inspect`) acts as the app, not as whoever's visiting, so it
+> doesn't notify.
 
 ## Tasks
 

@@ -15,6 +15,7 @@ import { board as boardAt, type Board } from '../server/index.ts'
 import { isBoardName } from '../server/board.ts'
 import { apiThreadRoot, isApiMessageId } from '../server/backend-vercel.ts'
 import { normalizeEmoji } from '../contract/emoji.ts'
+import { typeOf } from '../contract/files.ts'
 import { ATTACHMENTS_PER_MESSAGE_MAX, DIRECT_UPLOAD_BYTES_MAX, MESSAGE_TEXT_MAX, type Attachment, AttachmentId } from '../contract/schemas.ts'
 import { VERSION } from '../version.ts'
 import { conformance } from '../conformance/index.ts'
@@ -248,6 +249,8 @@ let warnings: Warning[] = []
 let bareMentions: string | undefined
 /** The board this run reached by its URL, for a failure to name. */
 let reached: string | null = null
+/** The task `tasks run` holds, once it's claimed one: with --ready, the command line names only its channel. */
+let runTask: string | undefined
 /** The team whose default board this run reached, nothing naming one of its boards: `--scope`'s, or the one the environment finds. */
 let teamDefault: { team: string | undefined } | null = null
 /** Where the credential this run sent came from, as `whoami` says it, for a refusal to say which to replace. */
@@ -309,6 +312,16 @@ function parse(argv: string[]) {
   const known = specOf(word) && new Set(optionsOf(word))
   const foreign = known && ordered.find((option) => !known.has(option.name))
   if (foreign) throw foreignOption(foreign.name, word!)
+  // And one only another task verb takes (`tasks complete --file`, a plan's for `tasks create`), which
+  // that verb would drop. grants says itself where each of its subcommands' options goes.
+  const sub = word === 'tasks' ? subcommandOf(word) : undefined
+  const theirs = sub && new Set([...sub.options, ...(sub.filters ? filterOptions : []), ...globalOptions].map((option) => option.name))
+  const elsewhere = theirs && ordered.find((option) => !theirs.has(option.name))
+  if (elsewhere)
+    throw usage(`Unknown option --${elsewhere.name} for ${named()} ${word} ${sub.name}.`, {
+      reason: 'unknown_option',
+      next: [{ instruction: 'See all options', argv: [...cli(), word!, sub.name, '--help'] }],
+    })
   // What was found is what runs. A command's own reading of an option can leave another word first
   // (`--claim delete tasks`: a value until `tasks` is found, none after), and whoever screened the
   // command, as vb() does for the ones it refuses, screened the one found.
@@ -396,6 +409,14 @@ function parseFailure(error: Error & { code?: string }, argv: string[], word: st
 /** The command `word` names, board's or the app's, as help shows it. */
 const specOf = (word: string | undefined): CliCommand | undefined =>
   word === undefined ? undefined : [...commands, ...Object.values(app.commands).map((own) => own.spec)].find((known) => known.name === word)
+
+/** The subcommand of `word`'s command this run names, right after the command, by its name or an alias. */
+function subcommandOf(word: string | undefined): CliCommand | undefined {
+  const command = specOf(word)
+  if (!command?.subcommands || command.argumentsBeforeSubcommand) return undefined
+  const named = positionals[1]
+  return command.subcommands.find((sub) => sub.name === named || (sub.aliases ?? []).includes(named ?? ''))
+}
 
 function optionsOf(word: string | undefined): string[] {
   const command = specOf(word)
@@ -548,16 +569,22 @@ function labelPairs(
 }
 
 /**
- * A post or reply takes one text. What follows it was meant to be part of the message, or a label,
+ * A post, reply, edit, or schedule takes one text. What follows it was meant to be part of the message, or a label,
  * and would be dropped without a word: say so, and how each is written.
  */
 function oneText(command: string, target: string, extra: string[]) {
   const [first] = extra
   if (first === undefined) return
-  if (/^[\w.-]+=/.test(first))
+  if (/^[\w.-]+=/.test(first)) {
+    // An edit changes the text alone: a message's labels are `label`'s.
+    if (command === 'edit')
+      throw usage(`${first} looks like a label, and edit changes only the text.`, {
+        next: [{ instruction: 'Label the message', argv: [...cli(), 'label', target, first] }],
+      })
     throw usage(`${first} looks like a label, and ${command} takes labels with --label.`, {
       next: [{ instruction: 'Label it as you post it', argv: [...cli(), command, target, '<TEXT>', '--label', first] }],
     })
+  }
   // With --schema the text is the JSON alone, so quoting both as one fails as not JSON: say where prose goes.
   if (flags.schema !== undefined && first !== '-')
     throw usage(
@@ -620,8 +647,24 @@ async function attachments(board: ReturnType<typeof client>): Promise<Attachment
     files.push({ path, data })
   }
   const uploaded: Attachment[] = []
-  for (const { path, data } of files) uploaded.push(await board.upload({ data: new Uint8Array(data), name: basename(path) }))
+  for (const { path, data } of files) {
+    try {
+      uploaded.push(await board.upload({ data: new Uint8Array(data), name: basename(path) }))
+    } catch (error) {
+      throw error instanceof BoardError && error.code === 'attachment_type_mismatch' ? mismatched(path) : error
+    }
+  }
   return uploaded
+}
+
+/** A file a board refused because its bytes aren't the type its name says. */
+function mismatched(path: string): Failed {
+  return new Failed({
+    class: 'usage',
+    reason: 'attachment_type_mismatch',
+    message: `Can't attach ${path}. Its name says ${typeOf(basename(path))}, but its bytes aren't that type.`,
+    next: [{ instruction: 'Give it the extension of the format it holds, or save it as a real one, and attach it again' }],
+  })
 }
 
 /**
@@ -1051,6 +1094,10 @@ function failureOf(error: unknown): Failure {
       ]),
       details: [],
     }
+  // A task's result or reason over what the board keeps, in its own words (each board says it its way, with its own limit):
+  // the full report goes in a reply in the task's thread, and the note in a line or two.
+  const note = status === 400 ? taskNoteTooLong(message) : null
+  if (note) return { ...theirs('limit', 'payload_too_large', `Can't ${doing()}. Its ${note} is too long for the board.`, note === 'result' ? noteRecovery('report') : noteRecovery('detail')) }
   // A limit on the team's boards, which the team's plan sets: no argument fixes it, and the team's own board is still there.
   if (code === 'too_many_boards')
     return theirs(
@@ -1073,23 +1120,15 @@ function failureOf(error: unknown): Failure {
     return theirs('limit', code, `Can't ${doing()}. This team's plan has no private boards.`, [
       { instruction: 'Keep the board open to the whole team, or move the team to a plan with private boards' },
     ])
+  // A profile the board refused (--as, BOARD_PROFILE): its rule is the board's, in its words under the headline.
+  if (status === 400 && code === 'invalid_profile') return theirs('usage', code, `Can't ${doing()}. The board doesn't take that profile.`)
   // What the board said is what to fix.
   if (status === 400) return theirs('usage', specific('invalid_arguments'), `Can't ${doing()}.`)
-  if (status === 401)
-    return theirs(
-      'auth',
-      'login_required',
-      "The board didn't accept your credentials.",
-      // A token you passed is yours to replace, and so is BOARD_TOKEN: logging in changes nothing while either is the one
-      // sent, or a workflow's own, where there's no login.
-      sent() === PASSED
-        ? [{ instruction: 'Pass a token it accepts' }]
-        : sent() === 'BOARD_TOKEN'
-          ? [{ instruction: 'Pass a token it accepts in BOARD_TOKEN, or unset it' }]
-          : sent() === 'GitHub Actions OIDC'
-            ? [{ instruction: 'Pass a token it accepts in BOARD_TOKEN' }]
-            : [{ instruction: 'Log in again', argv: ['vercel', 'login'] }],
-    )
+  if (status === 401) return theirs('auth', 'login_required', "The board didn't accept your credentials.", loginRecoveries())
+  // A team's SAML session that lapsed: a new login reaches it again, where a grant changes nothing.
+  if (status === 403 && code === 'reauthentication_required') return theirs('auth', 'login_required', 'Your team needs you to log in again.', loginRecoveries())
+  // A token that expired or was revoked: logging in again fixes it, where a grant changes nothing.
+  if (status === 403 && code === 'invalid_token') return theirs('auth', 'login_required', "The board didn't accept your credentials: they expired or were revoked.", loginRecoveries())
   if (status === 403) return theirs('permission', 'permission_denied', `You can't ${doing()}.`, refusedRecoveries())
   if (status === 404) {
     const thing = missing()
@@ -1138,6 +1177,19 @@ const onThisBoard = (): string[] => [
   ...(flags.name !== undefined ? ['--name', flags.name] : []),
   ...(flags.as ? ['--as', flags.as] : []),
 ]
+
+/**
+ * Where to go when the board won't take the credential sent: a token you passed is yours to replace, and so is
+ * BOARD_TOKEN: logging in changes nothing while either is the one sent, or a workflow's own, where there's no login.
+ */
+const loginRecoveries = (): Recovery[] =>
+  sent() === PASSED
+    ? [{ instruction: 'Pass a token it accepts' }]
+    : sent() === 'BOARD_TOKEN'
+      ? [{ instruction: 'Pass a token it accepts in BOARD_TOKEN, or unset it' }]
+      : sent() === 'GitHub Actions OIDC'
+        ? [{ instruction: 'Pass a token it accepts in BOARD_TOKEN' }]
+        : [{ instruction: 'Log in again', argv: ['vercel', 'login'] }]
 
 /** Where to go from a 403: what you may do on this board, and who can let you do more. */
 const refusedRecoveries = (): Recovery[] => [
@@ -1574,12 +1626,18 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       if (target && (link || isMessageRef(target))) {
         // A thread is read whole: what finds threads doesn't narrow one, and it's said before anything is read.
         const across = (['by', 'text', 'mentions', 'source', 're', 'before'] as const).find((name) => flags[name] !== undefined)
-        if (across !== undefined) throw usage(`Can't use --${across} on one thread. It's read whole: --after and --label narrow its replies.`)
+        if (across !== undefined) throw usage(`Can't use --${across} on one thread. It's read whole: --after, --limit, and --label narrow its replies.`)
+        // A link reads the thread it synced whole.
+        if (link && flags.limit !== undefined) throw usage("Can't use --limit with a link. Read the thread by its ID to page its replies.")
         // A board reads the replies after a message itself, so a long thread isn't read whole for its last few.
         const after = !link && flags.after !== undefined ? flags.after.replace(/^#/, '') : undefined
         const thread = link
           ? await board.linked(target)
-          : await board.thread(messageId(target), after !== undefined && isMessageRef(after) ? { after: messageId(after) } : {}).catch((error: unknown) => {
+          : await board.thread(messageId(target), {
+              ...(after !== undefined && isMessageRef(after) ? { after: messageId(after) } : {}),
+              // The newest replies, or with --after the first after it: the board says what a count is.
+              ...(flags.limit !== undefined ? { limit: flags.limit } : {}),
+            }).catch((error: unknown) => {
               // A message of another thread is no place in this one, which is the flag's to say.
               if (error instanceof BoardError && error.status === 400 && /isn't a message of this thread/.test(error.message))
                 throw usage(`--after ${flags.after} isn't a message of this thread. On one thread, it takes one of its messages.`)
@@ -1761,6 +1819,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       }
       const [target, body] = args
       if (!target) throw usage('Missing the channel or message to schedule a message in.', { reason: 'missing_arguments' })
+      oneText('schedule', target, args.slice(2))
       if (!flags.in && !flags.at && !flags.every) throw usage("Can't schedule a message without a time: pass --in 1d, --at <time>, or --every 30m.", { reason: 'missing_arguments' })
       const times = flags.times === undefined ? undefined : Number(flags.times)
       if (times !== undefined && !(Number.isInteger(times) && times > 0)) throw usage(`--times takes a count, and ${flags.times} isn't one.`)
@@ -1956,6 +2015,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
 
     case 'edit': {
       const id = messageId(args[0])
+      oneText('edit', args[0]!, args.slice(2))
       const { mentions } = await client().edit(id, await content(args[1]), ifRevision())
       printDone(id, 'edited', mentions)
       return 0
@@ -2233,10 +2293,15 @@ async function createPlan(target: string, text: string | undefined, path: string
   if (text !== undefined) throw usage("Text is one task's: with --file, each task in the file has its own.")
   // What the file holds comes first: one task's text in it means these options are that task's, on stdin.
   const parsed = await planSource(path)
-  const own = (['label', 'needs', 'for', 'claim', 'lease', 'no-sync'] as const).find((name) => (flags as Record<string, unknown>)[name] !== undefined && (flags as Record<string, unknown>)[name] !== false)
-  if (own !== undefined) throw usage(`--${own} is one task's: with --file, each task in the file has its own.`)
+  const own = (['label', 'needs', 'for', 'claim', 'lease'] as const).find((name) => (flags as Record<string, unknown>)[name] !== undefined && (flags as Record<string, unknown>)[name] !== false)
+  if (own !== undefined) {
+    const key = PLAN_KEY_OF_FLAG[own]
+    if (key === undefined) throw usage(`--${own} is one task's: with --file, each task in the file has its own.`)
+    throw usage(`--${own} is one task's: with --file, set ${key} on each task in the file.`)
+  }
   const board = client()
-  const tasks = await planFrom(parsed, path, board)
+  // --no-sync is each task's that doesn't say: one with its own noSync keeps it.
+  const tasks = (await planFrom(parsed, path, board)).map((task) => (flags['no-sync'] && task.noSync === undefined ? { ...task, noSync: true } : task))
   // Each root is a message: the longest says what a backend's refusal of one's text means, as for a task made alone.
   sentLength = Math.max(0, ...tasks.map((task) => (typeof task.text === 'string' ? task.text.length : 0)))
   const key = flags['idempotency-key'] ?? crypto.randomUUID()
@@ -2271,6 +2336,13 @@ async function createPlan(target: string, text: string | undefined, path: string
 
 /** What a task of a plan's `--file` takes, as `tasks.createMany` does. */
 const PLAN_KEYS = ['key', 'text', 'labels', 'needs', 'for', 'noSync', 'attachments']
+
+/** The key of a plan's task that says what a task's own option does, as the error naming it shows it. */
+const PLAN_KEY_OF_FLAG: Partial<Record<'label' | 'needs' | 'for' | 'claim' | 'lease', string>> = {
+  label: '"labels": {…}',
+  needs: '"needs": […]',
+  for: '"for": "…"',
+}
 
 /** The help page that says what a plan holds. */
 const planHelp = (): Recovery => ({ instruction: 'See what a plan takes', argv: [...cli(), 'tasks', 'create', '--help'] })
@@ -2601,6 +2673,7 @@ async function tasks(args: string[]): Promise<number> {
     const [target, body, extra] = rest
     if (!target) throw usage("Missing a channel to start a task in, or a thread's ID to make one of.", { reason: 'missing_arguments' })
     if (extra !== undefined) throw usage(`tasks create takes a channel and quoted text: ${extra} is one too many.`)
+    if (flags.file !== undefined && flags.attach?.length) throw usage("Can't use --attach with --file: a plan's tasks take their files as attachments, by ID.", { next: [planHelp()] })
     if (flags.file !== undefined) return createPlan(target, body, flags.file)
     const lease = seconds('lease')
     if (lease !== undefined && !claimFlag()) throw usage('--lease is how long a claim holds the task: pass --claim too.')
@@ -2615,7 +2688,7 @@ async function tasks(args: string[]): Promise<number> {
     let made: Awaited<ReturnType<Board['tasks']['create']>>
     if (isMessageRef(target)) {
       // A thread that's there becomes a task as it is: what it says and wears are its author's.
-      const own = body !== undefined ? 'text' : (['label', 'no-sync', 'idempotency-key'] as const).find((name) => flags[name] !== undefined && flags[name] !== false)
+      const own = body !== undefined ? 'text' : (['label', 'attach', 'no-sync', 'idempotency-key'] as const).find((name) => flags[name] !== undefined && flags[name] !== false)
       if (own !== undefined)
         throw usage(`${ref(target)} becomes a task as it is: ${own === 'text' ? 'text' : `--${own}`} is for a new thread.`, {
           next: [{ instruction: 'Make it a task as it is', argv: [...cli(), 'tasks', 'create', messageId(target)] }],
@@ -2625,8 +2698,10 @@ async function tasks(args: string[]): Promise<number> {
       // A task's root is a message: how long its text is says what a backend's refusal of it means, as for a post.
       const said = await text(body, { missing: "Missing the task's text: pass it, or - to read it from stdin. --file takes a plan of several." })
       sentLength = said.length
+      const files = await attachments(board)
       made = await board.tasks.create(target, {
         text: said,
+        ...(files.length ? { attachments: files } : {}),
         ...(flags.label?.length ? { labels: labelPairs(flags.label) } : {}),
         ...(flags['no-sync'] ? { noSync: true } : {}),
         ...(flags['idempotency-key'] ? { id: flags['idempotency-key'] } : {}),
@@ -2670,6 +2745,7 @@ async function tasks(args: string[]): Promise<number> {
     const claim = await claimFor(board, claims, before[0], 'run')
     if (typeof claim === 'number') return claim
     const id = claim.task.id
+    runTask = id
     const lease = seconds('lease')
     const ran = await runCommand(command, {
       env: { ...process.env, BOARD_TASK: id },
@@ -2819,6 +2895,29 @@ async function tasks(args: string[]): Promise<number> {
       return 0
     }
   }
+}
+
+/** Which note a board refused as too long, from its words: `result: a task's result is at most 1,000 characters` here, `result should NOT be longer than 1000 characters` on Vercel's. Null for anything else, and off a task's settling. */
+function taskNoteTooLong(said: string): 'result' | 'reason' | null {
+  const { command, args } = current
+  if (command !== 'tasks' || !['run', 'complete', 'fail', 'block', 'cancel'].includes(args[0] ?? '')) return null
+  const what = /^\s*(result|reason)\b/i.exec(said)?.[1]?.toLowerCase()
+  if ((what !== 'result' && what !== 'reason') || !/(at most|longer than|too long)/i.test(said)) return null
+  return what
+}
+
+/** Where a too-long task note goes: the whole of it in a reply in the task's thread, then the settling again with a line or two. */
+function noteRecovery(whole: 'report' | 'detail'): Recovery[] {
+  const { args } = current
+  const named = args[1] !== undefined && isMessageRef(args[1]) ? messageId(args[1]) : '<ID>'
+  const id = args[0] === 'run' ? (runTask ?? named) : named
+  // A run's command already ran: what's left is completing the task it holds, not running it again.
+  const verb = args[0] === 'run' ? 'complete' : args[0]!
+  // On the same board, as the same profile, whose claim it is.
+  return [
+    { instruction: `Reply the full ${whole} in the task's thread`, argv: [...cli(), 'reply', id, '-', ...onThisBoard()] },
+    { instruction: `Then ${verb} it with a line or two`, argv: [...cli(), 'tasks', verb, id, '<A LINE OR TWO>', ...onThisBoard()] },
+  ]
 }
 
 /** How a board's own word about a task reads from here: the headline, and the way on. Null for any other code. */
@@ -3020,6 +3119,7 @@ async function runOnce(argv: string[], options: App): Promise<number> {
   teamDefault = null
   sent = () => null
   sentLength = 0
+  runTask = undefined
   self = null
   try {
     parse(argv)

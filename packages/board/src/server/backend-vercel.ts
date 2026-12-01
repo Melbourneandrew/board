@@ -1,11 +1,11 @@
 import type { Protocol } from '../api/protocol.ts'
 import { CHANNELS_LIMIT_DEFAULT, CHANNELS_LIMIT_MAX, LEASE_DEFAULT_S, RegisterBody, type ActorView, type BoardEventView, type ChannelView, type Discovery, type GrantView, type InboxEntry, type ManagedSyncView, type MessageView, type RegistrationView, type ScheduleView, type SchemaView, type TaskClaim, type TaskView, type ThreadSummaryView } from '../api/routes.ts'
-import { duration, type ProfileOption } from '../client/client.ts'
+import { duration, refusalCode, type ProfileOption } from '../client/client.ts'
 import { sha256 } from '../client/ids.ts'
 import { IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, RemoteWatcherId, TASK_LABEL, type Attachment, type Author, type Labels, type TaskState } from '../contract/schemas.ts'
 import type { ExternalAuthor, Link, Origin } from '../contract/external.ts'
 import { blocksIn } from '../contract/blocks.ts'
-import { mentionTerm, mentionTerms, replaceMentions } from '../contract/mentions.ts'
+import { mentionTerm, mentionTerms, meTerms, replaceMentions } from '../contract/mentions.ts'
 import { actorParts, importedHandle, platformProfile, underPrincipal, type Via } from '../contract/profiles.ts'
 import { VERSION } from '../version.ts'
 import { compileAccess, parseCan, parsePattern, PERMISSIONS, type AccessSummary, type Permission } from './access.ts'
@@ -452,6 +452,8 @@ const apiKind = (kind: ApiActorView['kind']): ActorView['kind'] => (kind === 'ap
 
 /** How many more times a request goes out after the API puts it off. */
 const RETRIES = 4
+/** What the API or its gateway answers when it may answer the same request on another try: unavailable, or a gateway's lost answer. */
+const TRANSIENT = new Set([502, 503, 504])
 /** The first wait before sending again, doubling each time. */
 const RETRY_MS = 1000
 
@@ -777,8 +779,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
 
   /**
    * One request to the API, as `who`. Its errors are the API's own, with its status and code. One the
-   * API puts off (429, or a 503) waits and goes again as it was, so a write keeps its operation ID
-   * and lands once.
+   * API puts off (429, or a 503), or that its gateway lost (502, 504), waits and goes again as it was,
+   * so a write keeps its operation ID and lands once.
    */
   async function api<T>(who: Who, method: string, path: string, init: { query?: Record<string, string | readonly string[] | undefined>; body?: unknown; signal?: AbortSignal; version?: 2 } = {}): Promise<T> {
     // Everything is at version 1 of the API but its task routes, which are version 2.
@@ -796,9 +798,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const tag = method === 'GET' && TAGGED.test(path) ? JSON.stringify([url.href, headers]) : null
     const kept = tag === null ? undefined : tagged.get(tag)
     if (kept) headers['if-none-match'] = kept.etag
-    // A 429 did nothing. A 503 may have: only a request the API can tell it has seen goes again.
+    // A 429 did nothing. A 502, 503 or 504 may have: only a request the API can tell it has seen goes again.
     const repeatable = (method !== 'POST' && method !== 'PATCH') || typeof (init.body as { operationId?: unknown } | undefined)?.operationId === 'string'
     const started = Date.now()
+    let renewed = false
     for (let attempt = 0; ; attempt++) {
       let response: Response
       try {
@@ -839,14 +842,23 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         }
         return body as T
       }
-      if (attempt < RETRIES && !init.signal?.aborted && (response.status === 429 || (response.status === 503 && repeatable))) {
+      if (attempt < RETRIES && !init.signal?.aborted && (response.status === 429 || (TRANSIENT.has(response.status) && repeatable))) {
         await pause(retryWait(attempt, response.headers.get('retry-after')), init.signal)
         init.signal?.throwIfAborted()
         continue
       }
-      const error = (body as { error?: { code?: string; message?: string; reason?: unknown } } | undefined)?.error
+      const error = (body as { error?: { code?: string; message?: string; reason?: unknown; saml?: unknown; invalidToken?: unknown } } | undefined)?.error
+      // A token that expired while this ran, as a long wait outlives a login's access token: the API did nothing
+      // with it, and the credential is asked for again on each try, which refreshes a login. Once, so a token
+      // that's revoked or the one passed fails here as it is.
+      if (response.status === 403 && error?.invalidToken === true && !renewed && !init.signal?.aborted) {
+        renewed = true
+        await pause(retryWait(0, null), init.signal)
+        init.signal?.throwIfAborted()
+        continue
+      }
       if (response.status === 429) throw throttled(response, error?.code ?? 'rate_limited', attempt, Date.now() - started)
-      const refused = new HttpError(response.status, error?.code ?? 'remote_error', error?.message ?? `Vercel's API answered ${response.status}`)
+      const refused = new HttpError(response.status, refusalCode(response.status, error) ?? 'remote_error', error?.message ?? `Vercel's API answered ${response.status}`)
       // What a code says more of: why a claim was lost.
       if (typeof error?.reason === 'string' && /^[a-z_]{1,64}$/.test(error.reason)) reasons.set(refused, error.reason)
       throw refused
@@ -1221,16 +1233,28 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   /** A message's labels: a deleted message keeps none, though the API still holds them. */
   const labelsOf = (message: ApiMessage): Labels => (message.deletedAt === undefined ? { ...message.labels } : {})
 
-  const threadMessages = async (who: Who, threadId: string, signal?: AbortSignal) => {
+  /** A page of a thread's messages, with its channel when the read asks for it. */
+  type ThreadPage = { messages: ApiMessage[]; cursor: string | null; channel?: ApiChannel }
+  /** What a read of a thread found: its messages, its channel when the read asked for it, and `end`, its last message's sequence, 0 for a thread with none. */
+  type ThreadRead = { messages: ApiMessage[]; channel: ApiChannel | undefined; end: number }
+  /**
+   * A thread's messages, all of them, and with `include` its channel: the API answers it with a page of them
+   * (`include=channel`), so naming it costs no request of its own. The first page is asked for it, and it's kept
+   * as any channel an answer names. An API that doesn't take the parameter here refuses the read, and nothing
+   * is read in its place.
+   */
+  const threadMessages = async (who: Who, threadId: string, signal?: AbortSignal, include?: 'channel'): Promise<ThreadRead> => {
     const path = await onBoard(who, `/threads/${encodeURIComponent(threadId)}/messages`)
     const messages: ApiMessage[] = []
+    let channel: ApiChannel | undefined
     let cursor: string | undefined
     do {
-      const page = await reading<{ messages: ApiMessage[]; cursor: string | null }>(who, path, { query: { cursor }, ...(signal ? { signal } : {}) })
+      const page = await reading<ThreadPage>(who, path, { query: { cursor, include: channel ? undefined : include }, ...(signal ? { signal } : {}) })
       messages.push(...page.messages)
+      if (page.channel) learn(who, (channel = page.channel))
       cursor = page.cursor ?? undefined
     } while (cursor)
-    return messages
+    return { messages, channel, end: messages.at(-1)?.sequence ?? 0 }
   }
 
   /** Whether the API reads a thread's messages in a range (`after`, `limit`, `order`): until it refuses one, it's asked. */
@@ -1239,33 +1263,44 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * A thread's root, and its replies in a range: after the message at `after`, the first `limit` of them, or with no
    * `after`, the newest. The API reads the range itself, a page of 100 at most, and the root apart when the range
    * leaves it out; one from before ranges answers 400 for the parameter, and the whole thread is read and cut here.
+   * With `include`, the thread's channel too, from the first page it reads. `end` is the last message it read
+   * when the root is among them, and otherwise what the root's own read says: it answers its thread, which counts
+   * its messages.
    */
-  async function threadRange(who: Who, threadId: string, range: { after?: number; limit?: number }, signal?: AbortSignal): Promise<ApiMessage[]> {
-    const cut = ([root, ...replies]: ApiMessage[]) => {
+  async function threadRange(who: Who, threadId: string, range: { after?: number; limit?: number }, signal?: AbortSignal, include?: 'channel'): Promise<ThreadRead> {
+    const cut = ({ messages: [root, ...replies], channel, end }: ThreadRead): ThreadRead => {
       const rest = range.after === undefined ? replies : replies.filter((reply) => reply.sequence > range.after!)
-      return root ? [root, ...(range.limit === undefined ? rest : range.after === undefined ? rest.slice(-range.limit) : rest.slice(0, range.limit))] : []
+      return { messages: root ? [root, ...(range.limit === undefined ? rest : range.after === undefined ? rest.slice(-range.limit) : rest.slice(0, range.limit))] : [], channel, end }
     }
-    if (!threadRanges) return cut(await threadMessages(who, threadId, signal))
+    if (!threadRanges) return cut(await threadMessages(who, threadId, signal, include))
     const path = await onBoard(who, `/threads/${encodeURIComponent(threadId)}/messages`)
     // One more than asked for when it reads the newest: the root is among them when the thread is that short.
     const wanted = range.limit === undefined ? Infinity : range.after === undefined ? range.limit + 1 : range.limit
     const order = range.after === undefined ? { order: 'desc' } : { after: String(range.after) }
     const read: ApiMessage[] = []
+    let channel: ApiChannel | undefined
     try {
       let cursor: string | undefined
       do {
-        const page = await reading<{ messages: ApiMessage[]; cursor: string | null }>(who, path, { query: { ...order, limit: String(Math.min(PAGE_MAX, wanted - read.length)), cursor }, ...(signal ? { signal } : {}) })
+        const page = await reading<ThreadPage>(who, path, { query: { ...order, limit: String(Math.min(PAGE_MAX, wanted - read.length)), cursor, include: channel ? undefined : include }, ...(signal ? { signal } : {}) })
         read.push(...page.messages)
+        if (page.channel) learn(who, (channel = page.channel))
         cursor = page.cursor ?? undefined
       } while (cursor && read.length < wanted)
     } catch (error) {
       if (!['after', 'limit', 'order'].some((name) => unknownParameter(error, name))) throw error
       threadRanges = false
-      return cut(await threadMessages(who, threadId, signal))
+      return cut(await threadMessages(who, threadId, signal, include))
     }
     const replies = read.filter((message) => message.sequence > 1).sort((a, b) => a.sequence - b.sequence)
-    const root = read.find((message) => message.sequence === 1) ?? (await messageById(who, idAt(threadId, 1), signal)).message
-    return [root, ...(range.limit === undefined ? replies : range.after === undefined ? replies.slice(-range.limit) : replies.slice(0, range.limit))]
+    const among = read.find((message) => message.sequence === 1)
+    const apart = among ? null : await messageById(who, idAt(threadId, 1), signal)
+    return {
+      messages: [among ?? apart!.message, ...(range.limit === undefined ? replies : range.after === undefined ? replies.slice(-range.limit) : replies.slice(0, range.limit))],
+      channel,
+      // With the root among them, the thread is read to its end.
+      end: apart ? apart.thread.messageCount : (replies.at(-1)?.sequence ?? 1),
+    }
   }
 
   /** Who reacted with each emoji. The API counts them on the message and lists them apart. */
@@ -1427,17 +1462,21 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     } finally {
       answered()
     }
-    if (!read.actors) return read
-    const views = new Map(read.actors.map((view) => [view.id, view] as const))
+    return keepActors(who, read)
+  }
+  /** Keeps the actors an answer came with (`with=actors`), as if each one it names had been asked for by ID, one the API left out as one it doesn't have. */
+  function keepActors<T extends Named>(who: Who, answer: T): T {
+    if (!answer.actors) return answer
+    const views = new Map(answer.actors.map((view) => [view.id, view] as const))
     const { asked } = namesOf(who)
     const at = Date.now()
     if (asked.size >= 10_000) asked.clear()
-    for (const { id } of namedIn(read)) {
+    for (const { id } of namedIn(answer)) {
       const view = views.get(id)
       // Someone the API left out this time keeps a name read a moment ago.
       if (view || !asked.has(id) || at - asked.get(id)!.at > NAMES_FRESH_MS) asked.set(id, { at, view: Promise.resolve(view) })
     }
-    return read
+    return answer
   }
   /**
    * An actor as the API names them, asked for by ID with everyone else named in the same turn: the
@@ -1837,7 +1876,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     let prefixes: string[] = []
     if (value === 'me') {
       const found = await api<ApiMe>(who, 'GET', await onBoard(who, '/me'))
-      terms = [found.actor.id, ...(found.view?.handle ? [mentionTerm(found.view.handle)] : [])]
+      terms = meTerms({ id: found.actor.id, handle: found.view?.handle })
     } else {
       terms = [mentionTerm(value)]
       prefixes = [value.includes(':') ? `${value}+` : `${mentionTerm(value)}/`]
@@ -2079,7 +2118,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const named = (profile: ProfileOption): Who['profile'] => {
       if (profile === null) return null
       const name = typeof profile === 'string' ? profile : profile.name
-      if (!PROFILE.test(name)) throw new HttpError(400, 'invalid_request', `as: ${name}: profiles start with a letter and use up to 32 letters, numbers, and hyphens`)
+      if (!PROFILE.test(name)) throw new HttpError(400, 'invalid_profile', `as: ${name}: profiles start with a letter and use up to 32 letters, numbers, and hyphens`)
       return typeof profile === 'string' || !profile.avatar ? { name } : { name, avatar: profile.avatar }
     }
     if (caller.origin.via?.kind === 'client') {
@@ -2121,7 +2160,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const { thread, channel } = found
     if (filters.channel !== undefined && !inPattern(channel.name, filters.channel)) return none
     const feeds = await heads(who, [channel])
-    const all = await threadMessages(who, thread.id, signal)
+    const { messages: all } = await threadMessages(who, thread.id, signal)
     const labeled = labeledBy(thread, all.find((message) => message.sequence === 1))
     let newest = 0
     const messages: { message: ApiMessage; thread: ApiThread; channel: ApiChannel }[] = []
@@ -2921,6 +2960,18 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     return error
   }
 
+  /** Finishes an upload. The API says which check refused it, and bytes that aren't the type their name says are the uploader's to fix. */
+  async function completeUpload(who: Who, id: string): Promise<ApiAttachment> {
+    try {
+      return (await api<{ attachment: ApiAttachment }>(who, 'POST', await onBoard(who, `/attachments/${encodeURIComponent(id)}/complete`))).attachment
+    } catch (error) {
+      if (error instanceof HttpError && error.code === 'attachment_mismatch' && reasons.get(error) === 'media_type') {
+        throw new HttpError(422, 'attachment_type_mismatch', "the file's bytes aren't the image or video type its name says")
+      }
+      throw error
+    }
+  }
+
   /** One write to a task route, `/tasks` and `path` after it, with an operation ID of its own. */
   async function taskWrite(who: Who, path: string, body: Record<string, unknown>, about: { id?: string; signal?: AbortSignal } = {}): Promise<Made> {
     try {
@@ -3332,12 +3383,26 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
     async message(caller, { id, after, limit }, signal) {
       const who = whoOf(caller)
-      const { thread, channel } = await messageIn(who, id, signal)
+      const missing = () => notFound(`message not found: ${id}`, 'message_not_found')
+      // The message's ID says its thread, and the thread's messages answer their channel: no message is read first.
+      const at = locate(id)
+      if (!at) throw missing()
       const from = after === undefined ? undefined : locate(after)
-      if (after !== undefined && from?.threadId !== thread.id) throw new HttpError(400, 'invalid_request', `after: ${after} isn't a message of this thread`)
-      const [root, ...replies] =
-        from !== undefined || limit !== undefined ? await threadRange(who, thread.id, { ...(from ? { after: from.sequence } : {}), ...(limit !== undefined ? { limit } : {}) }, signal) : await threadMessages(who, thread.id, signal)
-      if (!root) throw notFound(`message not found: ${id}`, 'message_not_found')
+      if (after !== undefined && from?.threadId !== at.threadId) throw new HttpError(400, 'invalid_request', `after: ${after} isn't a message of this thread`)
+      const read = await (
+        from !== undefined || limit !== undefined
+          ? threadRange(who, at.threadId, { ...(from ? { after: from.sequence } : {}), ...(limit !== undefined ? { limit } : {}) }, signal, 'channel')
+          : threadMessages(who, at.threadId, signal, 'channel')
+      ).catch((error: unknown) => {
+        // No thread by the ID's, or one with no first message yet.
+        if (error instanceof HttpError && (error.code === 'thread_not_found' || error.code === 'message_not_found')) throw missing()
+        throw error
+      })
+      const [root, ...replies] = read.messages
+      // A thread that ends before the ID's sequence has no such message either.
+      if (!root || at.sequence > read.end) throw missing()
+      const { channel } = read
+      if (!channel) throw new HttpError(502, 'remote_error', "Vercel's API answered a thread's messages without their channel")
       // The root and its replies are named together: one after the other, they'd ask for their authors apart.
       const [message, ...shown] = await Promise.all([root, ...replies].map((each) => view(who, each, channel.name)))
       return {
@@ -3360,8 +3425,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       // A presigned URL: plain fetch, so this deployment's credentials never reach the bucket.
       const put = await filesFetch(started.upload.url, { method: started.upload.method, headers: started.upload.headers, body: bytes, redirect: 'error' })
       if (!put.ok) throw new HttpError(502, 'upload_failed', `the upload to Vercel's storage answered ${put.status}`)
-      const { attachment } = await api<{ attachment: ApiAttachment }>(who, 'POST', await onBoard(who, `/attachments/${encodeURIComponent(started.attachment.id)}/complete`))
-      return { attachment: fileOf(attachment) }
+      return { attachment: fileOf(await completeUpload(who, started.attachment.id)) }
     },
     // A file bigger than a request goes straight to Vercel's storage, on the URL the API signs for its size, type, and digest.
     async uploadStart(caller, { name, type, size, sha256 }) {
@@ -3374,8 +3438,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
     async uploadFinish(caller, { id }) {
       const who = whoOf(caller)
-      const { attachment } = await api<{ attachment: ApiAttachment }>(who, 'POST', await onBoard(who, `/attachments/${encodeURIComponent(id)}/complete`))
-      return { attachment: fileOf(attachment) }
+      return { attachment: fileOf(await completeUpload(who, id)) }
     },
     async attachment(caller, { id }, signal) {
       const who = whoOf(caller)
@@ -3399,24 +3462,33 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
           signal,
         })
       } else {
-        const { thread, message: to, channel } = await messageIn(who, input.re!, signal)
-        channelName = channel.name
+        // The message's ID says its thread and where it is in it, so nothing is read before the post.
+        const to = locate(input.re!)
+        if (!to) throw notFound(`message not found: ${input.re}`, 'message_not_found')
         // The API checks it with the post, as a sequence in the thread: an ID's says where it is.
         const after = input.after === undefined ? undefined : locate(input.after)
-        if (after !== undefined && after?.threadId !== thread.id) {
+        if (after !== undefined && after?.threadId !== to.threadId) {
           // A retry of one that landed gets it back, as the API gives it, whatever its `after` says now.
           const landed = clientId ? await api<{ thread: ApiThread; message: ApiMessage }>(who, 'GET', await onBoard(who, `/posts/${encodeURIComponent(clientId)}`), { signal }).catch(() => null) : null
-          if (landed?.thread.id === thread.id) return { message: await view(who, landed.message, channel.name) }
+          if (landed?.thread.id === to.threadId) return { message: await view(who, landed.message, (await channelById(who, landed.thread.channelId)).name) }
           throw badRequest(`after: ${input.after} isn't in ${input.re}'s thread`, 'invalid_after')
         }
-        const reply = await api<{ thread: ApiThread; message: ApiMessage }>(who, 'POST', await onBoard(who, `/threads/${encodeURIComponent(thread.id)}/messages`), {
+        // The API answers the post with its thread's channel and the actors it names, when asked: what a read of the message was for.
+        const reply = await api<({ thread: ApiThread; message: ApiMessage } | Posted) & { channel?: ApiChannel; actors?: ApiActorView[] }>(who, 'POST', await onBoard(who, `/threads/${encodeURIComponent(to.threadId)}/messages`), {
+          query: { include: 'channel', ...(namesById ? { with: 'actors' } : {}) },
           body: { operationId: operationId(), text: input.text, ...(input.labels && Object.keys(input.labels).length ? { labels: input.labels } : {}), ...(to.sequence > 1 ? { replyTo: to.sequence } : {}), ...(clientId ? { clientId } : {}), ...(input.attachments?.length ? { attachments: input.attachments } : {}), ...(after ? { after: after.sequence } : {}), ...(input.noSync ? { noSync: true } : {}) },
           signal,
         }).catch((error: unknown) => {
           // The API names messages by their sequence in the thread, which a board's IDs don't show.
           if (error instanceof HttpError && error.code === 'newer_message') throw new HttpError(409, 'newer_message', `a message came after ${input.after}`)
+          // No thread by the ID's, or one that ends before its sequence: the ID is no message's.
+          if (error instanceof HttpError && (error.code === 'thread_not_found' || error.code === 'invalid_reply')) throw notFound(`message not found: ${input.re}`, 'message_not_found')
           throw error
         })
+        if ('text' in reply.message) keepActors(who, reply as { thread: ApiThread; message: ApiMessage; actors?: ApiActorView[] })
+        if (reply.channel) learn(who, reply.channel)
+        // An answer without the channel is a retry's, in a channel the caller no longer reads, or IDs alone: it's read as it was before, by its ID or with the message.
+        channelName = (reply.channel ?? (reply.thread.channelId !== undefined ? await channelById(who, reply.thread.channelId) : (await messageIn(who, input.re!, signal)).channel)).name
         made = reply
       }
       channelName = await landedIn(who, made.thread.channelId, channelName, clientId)
