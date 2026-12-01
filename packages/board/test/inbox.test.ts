@@ -355,6 +355,37 @@ describe('what a reader does to their inbox', () => {
     expect(await glance(julian)).toEqual([{ thread: mine.id, message: null, reasons: ['thread'], unread: 1 }])
   })
 
+  it('what a reader follows now decides what reaches them, however much they followed and left before it', async () => {
+    const { julian, ada } = await people()
+    // A thread he posted in and left, and a channel he follows, under a long history of ones he followed and left.
+    const left = await ada.post('ops', 'one he leaves')
+    await julian.reply(left.id, 'here')
+    expect(await julian.inbox.unfollow({ thread: left.id })).toBe(true)
+    await julian.inbox.follow({ channel: 'dev' })
+    for (let n = 0; n < 40; n++) {
+      await julian.inbox.follow({ channel: `tmp/${n}` })
+      await julian.inbox.unfollow({ channel: `tmp/${n}` })
+    }
+    // Posts go by, and the board drops the history none of them can go by any more.
+    await ada.post('elsewhere', 'a post')
+    await ada.post('elsewhere', 'and another')
+    expect((await julian.inbox.follows()).follows.map((follow) => follow.channel ?? follow.thread)).toEqual(['dev'])
+    const inDev = await ada.post('dev', 'reaches him')
+    await ada.post('tmp/7', 'does not: he left it')
+    await ada.reply(left.id, 'nor this: he left the thread after he posted in it')
+    expect(await glance(julian)).toEqual([{ thread: inDev.id, message: null, reasons: ['channel'], unread: 1 }])
+    // Following one again holds from then on, and so does posting in the thread he left.
+    await julian.inbox.follow({ channel: 'tmp/7' })
+    const again = await ada.post('tmp/7', 'now it does')
+    await julian.reply(left.id, 'back')
+    await ada.reply(left.id, 'and this reaches him')
+    expect(await glance(julian)).toEqual([
+      { thread: left.id, message: null, reasons: ['thread'], unread: 1 },
+      { thread: again.id, message: null, reasons: ['channel'], unread: 1 },
+      { thread: inDev.id, message: null, reasons: ['channel'], unread: 1 },
+    ])
+  })
+
   it('adding by hand puts a thread, or one message by itself, in the inbox, and follows nothing', async () => {
     const { julian, ada } = await people()
     const root = await ada.post('dev', 'a thread Julian never posted in')

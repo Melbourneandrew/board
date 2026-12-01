@@ -399,6 +399,11 @@ export const readersContract = contract({
     /** `reader` left it at `at`: a post of theirs after that follows it again. */
     'thread.unfollowed': z.object({ reader: Reader, thread: MessageId, at: At }),
     /**
+     * (server) Every message at or before board index `through` has reached the inboxes it's for. Of
+     * a reader's follows and unfollows of one thing up to there, only the last decides anything more.
+     */
+    'follows.settled': z.object({ through: At }),
+    /**
      * (server) Message `arrived` reached `reader`, in the thread rooted at `thread`, for `reasons`:
      * the item is there, unread, and no longer snoozed. `at` is when it was written, where that
      * isn't when this event was: one passed on from `arriving:<principal>`.

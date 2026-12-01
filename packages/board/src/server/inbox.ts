@@ -45,27 +45,57 @@ type FollowsState = {
   channels: Record<string, Record<string, Toggle[]>>
   /** By the thread's root. */
   threads: Record<string, Record<string, Toggle[]>>
+  /** The lists that gained a toggle since the board last settled, each by what it is, its key, and its reader: the ones with history to drop. */
+  loose: ['channels' | 'threads', string, string][]
 }
+
+/** How many lists gain a toggle before the board settles them: the history a post reads through stays about this long. */
+const SETTLE_AFTER = 64
 
 const followsReducer = reducer({
   contract: readersContract,
-  name: 'board.follows.v1',
-  initialState: { channels: {}, threads: {} } as FollowsState,
+  name: 'board.follows.v2',
+  initialState: { channels: {}, threads: {}, loose: [] } as FollowsState,
 }).fold((state, event) => {
   const when = new Date(event.createdAt).getTime()
-  const toggle = (map: Record<string, Record<string, Toggle[]>>, key: string, reader: string, at: number, on: boolean, by?: 'mentioned') => {
-    const readers = own(map, key) ?? setOwn(map, key, {})
+  const toggle = (kind: 'channels' | 'threads', key: string, reader: string, at: number, on: boolean, by?: 'mentioned') => {
+    const readers = own(state[kind], key) ?? setOwn(state[kind], key, {})
     ;(own(readers, reader) ?? setOwn(readers, reader, [])).push({ at, on, when, ...(by ? { by } : {}) })
+    state.loose.push([kind, key, reader])
   }
   switch (event.type) {
     case 'channel.followed':
     case 'channel.unfollowed':
-      toggle(state.channels, event.payload.channel, event.payload.reader, event.payload.at, event.type === 'channel.followed')
+      toggle('channels', event.payload.channel, event.payload.reader, event.payload.at, event.type === 'channel.followed')
       break
     case 'thread.followed':
     case 'thread.unfollowed':
-      toggle(state.threads, String(event.payload.thread), event.payload.reader, event.payload.at, event.type === 'thread.followed', event.type === 'thread.followed' ? event.payload.by : undefined)
+      toggle('threads', String(event.payload.thread), event.payload.reader, event.payload.at, event.type === 'thread.followed', event.type === 'thread.followed' ? event.payload.by : undefined)
       break
+    case 'follows.settled': {
+      // Every message up to `through` is handled, and one after it goes by the last toggle before it:
+      // of the ones up to `through`, that's one. The rest decide nothing more, so a post never
+      // reads through everything a reader ever followed, only what they follow now.
+      const { through } = event.payload
+      const still: FollowsState['loose'] = []
+      for (const [kind, key, reader] of state.loose) {
+        const readers = own(state[kind], key)
+        const toggles = readers && own(readers, reader)
+        if (!toggles) continue
+        const held = toggleAt(toggles, through + 1)
+        const kept = toggles.filter((toggle) => toggle.at > through || toggle === held)
+        // A channel its reader left is as one never followed. A thread they left isn't: it says a post of theirs before it follows no more.
+        if (kind === 'channels' && kept.length === 1 && kept[0] === held && !held.on) {
+          delete readers[reader]
+          if (Object.keys(readers).length === 0) delete state.channels[key]
+          continue
+        }
+        toggles.splice(0, toggles.length, ...kept)
+        if (kept.some((toggle) => toggle.at > through)) still.push([kind, key, reader])
+      }
+      state.loose = still
+      break
+    }
   }
   return state
 })
@@ -332,6 +362,8 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     const mine = own(own((await sessionOf(author).state(readerReducer)).state.items, author) ?? {}, keyOf({ thread: root, message: null }))
     if (mine && mine.read < at)
       await once(sessionOf(author), { type: 'item.read', id: await idempotentId('board-arrival-read', author, event.id), payload: { reader: author, thread: root, message: null, through: at } })
+    // Every message before this one is handled, in the board's order. This one may be handled again, and goes by the same toggles then.
+    if (followed.loose.length >= SETTLE_AFTER) await once(follows, { type: 'follows.settled', id: await idempotentId('board-follows-settled', event.id), payload: { through: at - 1 } })
   }
 
   /** One lane, so each reader's items arrive in the board's order, and a read can wait for it by index. */
@@ -434,19 +466,25 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
   }
 
   /** `item` as its reader sees it now, or null for one whose thread the tables don't have. */
-  async function shown(identity: Identity, item: Item): Promise<{ view: InboxItemView; root: Message } | null> {
-    const { session, reads } = board()
+  /** Who the board knows of now: who wrote a message is shown by it. */
+  const actorsNow = async () => (await board().session.state(actorsReducer)).state
+
+  /**
+   * An item as answered, with its thread's first message and its newest. `known` is who the board
+   * knew of when the read began: a page reads it once for all of its items, and again only for an
+   * item whose message someone it hadn't met wrote since.
+   */
+  async function shown(identity: Identity, item: Item, known: { actors?: Awaited<ReturnType<typeof actorsNow>> } = {}): Promise<{ view: InboxItemView; root: Message } | null> {
+    const { reads } = board()
     // What arrived is on the board, and the tables may be a moment behind it.
     await reads.ensure(item.unread.at(-1) ?? item.message ?? item.thread)
-    const [{ threads }, alone, { state: actors }] = await Promise.all([
-      reads.tables.threads({ re: item.thread }, { limit: 1 }),
-      item.message === null ? null : reads.message(item.message),
-      session.state(actorsReducer),
-    ])
+    const [{ threads }, alone] = await Promise.all([reads.tables.threads({ re: item.thread }, { limit: 1 }), item.message === null ? null : reads.message(item.message)])
     const summary = threads[0]
     if (!summary) return null
     const last = item.message === null ? (summary.last ?? summary.root) : alone
     if (!last) return null
+    if (!known.actors || [summary.root, last].some((message) => !own(known.actors!.byId, message.by.actor))) known.actors = await actorsNow()
+    const actors = known.actors
     const reader = await reads.reader(identity.principal.access, [summary.root, last])
     return {
       root: summary.root,
@@ -516,6 +554,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     const { state } = await stateOf(identity)
     const { access } = identity.principal
     const events: InboxEventView[] = []
+    const known = {}
     for (const event of changed.values()) {
       const { reader, thread, message } = event.payload
       const item = own(own(state.items, reader) ?? {}, keyOf(event.payload))
@@ -526,7 +565,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
         continue
       }
       if (!access.readable(item.channel)) continue
-      const found = await shown(identity, item)
+      const found = await shown(identity, item, known)
       if (found) events.push({ type: 'inbox.item', cursor: ref(event.index), item: found.view })
     }
     return { events, cursor, full: backlog.length === PAGE }
@@ -559,8 +598,9 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       /** Where the page ends, once there's an item past it. */
       let last: Item | undefined
       let older: string | null = null
+      const known = {}
       for (const item of listed) {
-        const found = await shown(identity, item)
+        const found = await shown(identity, item, known)
         // A label is its thread's root's, where a task's state and a pull request's are.
         if (!found || !labels.every(([key, values]) => Object.hasOwn(found.root.labels, key) && (values === null || values.includes(found.root.labels[key]!)))) continue
         if (items.length === limit) {

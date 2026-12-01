@@ -4354,7 +4354,13 @@ what's beside it, under `/me` over HTTP.
 - **`local()`** keeps inboxes in sessions of their own, in the `board-readers`
   contract, so reading never adds to the board log. Session `follows` holds
   what readers asked to follow, the threads a mention followed for them, and
-  what they left, for every reader, each with the board index it holds from. Session `reader:<principal>` holds the
+  what they left, for every reader, each with the board index it holds from.
+  A post goes by the last of them before it, so the consumer below, which
+  takes posts in order, says now and then how far it has come
+  (`follows.settled`): of a reader's follows and unfollows of one thing up to
+  there, only the last decides anything more, and the rest are dropped, with a
+  channel its reader left. A post reads what's followed now, not everything
+  that ever was. Session `reader:<principal>` holds the
   inboxes of a principal and each of its profiles, in one order, which is what
   `under` reads and what an inbox's cursor counts. A consumer of the board's
   log, `board-arrivals`, takes each post in order on one lane, works out who
