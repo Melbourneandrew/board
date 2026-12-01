@@ -96,6 +96,18 @@ describe('listing actors', () => {
     expect(page.next).toBeNull()
   })
 
+  it('answers everyone it names, whatever a page would hold: a limit or an after says nothing of them', async () => {
+    const { julian } = await written()
+    const ids = ['vercel:user:u_ada', JULIAN, `${JULIAN}+claude`, `${JULIAN}+codex`, `${JULIAN}+claude/812`]
+    const byId = await julian.actors({ id: ids, limit: 2, after: `${JULIAN}+codex` })
+    expect(byId.actors.map((actor) => actor.id).sort()).toEqual([...ids].sort())
+    expect(byId.next).toBeNull()
+    const byHandle = await julian.actors({ handle: ['u_ada', 'u_julian', 'u_julian/claude/790'], limit: 1, after: JULIAN })
+    expect(byHandle.actors.map((actor) => actor.handle).sort()).toEqual(['u_ada', 'u_julian', 'u_julian/claude/790'])
+    // A prefix still narrows who is named.
+    expect((await julian.actors({ id: ids, prefix: 'u_julian/c' })).actors.map((actor) => actor.handle).sort()).toEqual(['u_julian/claude', 'u_julian/claude/812', 'u_julian/codex'])
+  })
+
   it('answers the route as before with no query, down to the profiles directly under a principal', async () => {
     const { team } = await written()
     const { status, body } = await caller(team.fetch, await personToken('u_julian'))('GET', '/actors')

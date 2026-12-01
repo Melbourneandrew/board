@@ -652,7 +652,8 @@ export function createBoardClient(options: ClientOptions) {
      * under another (`julian/claude/812`) is listed only by a prefix that runs past the one above it
      * (`julian/claude/`), so with no prefix a page stops at the profiles directly under a principal. With `id` or
      * `handle`, only the ones they name, at any depth, in a request a hundred: by ID, or by a handle in full, which
-     * several can have. Someone the board doesn't have, or you may not see, is left out.
+     * several can have. Someone the board doesn't have, or you may not see, is left out. That answer is whole, so
+     * `limit` and `after` say nothing of it.
      */
     actors: async (query: { prefix?: string; limit?: number; after?: string; id?: readonly string[]; handle?: readonly string[] } = {}): Promise<ActorsPage> => {
       // A board from before pages answers them all, and no `next`.
@@ -663,8 +664,10 @@ export function createBoardClient(options: ClientOptions) {
         const text = params.toString()
         return call<Omit<ActorsPage, 'next'> & { next?: string | null }>('GET', `/actors${text ? `?${text}` : ''}`).then((page) => ({ ...page, next: page.next ?? null }))
       }
-      const { id, handle, ...rest } = query
-      if (id === undefined && handle === undefined) return listed(rest)
+      const { id, handle, ...paged } = query
+      if (id === undefined && handle === undefined) return listed(paged)
+      // Whoever is named is the whole answer, however many a page would hold: only `prefix` still narrows it.
+      const { limit: _limit, after: _after, ...rest } = paged
       const batches = <T,>(all: T[]) => Array.from({ length: Math.ceil(all.length / ACTORS_BY_ID_MAX) }, (_, n) => all.slice(n * ACTORS_BY_ID_MAX, (n + 1) * ACTORS_BY_ID_MAX))
       const ids = [...new Set(id ?? [])]
       const handles = [...new Set((handle ?? []).map((one) => one.toLowerCase()))]

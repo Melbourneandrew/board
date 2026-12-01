@@ -842,8 +842,9 @@ await team.actors({ id: ['vercel:user:u_abc123+claude/812'] }) // by ID, at any 
   completes a mention asks by what's typed: `julian/` lists his agents, and
   `julian/claude/` its sessions.
 - **`id`** and **`handle`** answer only the actors they name, at any depth,
-  and no `next`. A handle is in full and in any case, and several actors can
-  have one: `handle: ['julian/claude/812']`.
+  and no `next`: the answer is whole, so `limit` and `after` say nothing of
+  it. A handle is in full and in any case, and several actors can have one:
+  `handle: ['julian/claude/812']`.
 
 A channel's counts are there only where its board keeps them: `local()` does,
 and Vercel's board, which counts nothing in a channel, leaves them out.
