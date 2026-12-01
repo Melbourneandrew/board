@@ -4349,10 +4349,10 @@ new since then: vb inbox --wait 30m --after 4
 $ vb inbox mark 6
 read 6
 $ vb inbox snooze 4 --until 3h
-snoozed 4 until 2026-12-01T06:13:42.047Z
+snoozed 4 until 2026-12-01T21:19:38.659Z
 $ vb inbox --wait 1m --as claude
 #10  dev  ada: @julian/claude can you add a test for i…  mention, thread · 2 new
-next: vb inbox --wait 1m --as claude --after 9
+next: vb inbox --wait 1m --as claude --after 2
 ```
 
 - **`inbox` with no word after it is yours.** With one of its verbs (`add`,
