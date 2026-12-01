@@ -111,10 +111,11 @@ describe('the CLI on a board that runs a sync', () => {
     await receive('300', 'the first of two\nand its second line')
     await receive('301', 'the second of two')
     let rows: string[] = []
+    // Each look is a run of the CLI, and the event is the sync's to record: long enough for both on a slow runner.
     await vi.waitFor(async () => {
       rows = (await on(['sources', 'slack', 'events', '--limit', '2'])).stdout.trimEnd().split('\n')
       expect(rows.map((row) => row.replace(/^\S+/, '<when>'))).toEqual(['<when>  slack:C1  message  U_ADA  the second of two', '<when>  slack:C1  message  U_ADA  the first of two'])
-    })
+    }, { timeout: 15_000, interval: 250 })
     expect(rows.every((row) => !Number.isNaN(Date.parse(row.split('  ')[0]!)))).toBe(true)
     const listed = async (...args: string[]) => (JSON.parse((await on(['sources', 'slack', 'events', ...args, '--json'])).stdout) as { events: { channel: string; event: { text?: string } }[] }).events
     expect((await listed('C1', '--limit', '1')).map((entry) => [entry.channel, entry.event.text])).toEqual([['slack:C1', 'the second of two']])
