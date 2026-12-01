@@ -4346,8 +4346,10 @@ mark #812                                   → still listed, as read
 
 An inbox's events are `{ type: 'inbox.item', cursor, change, item }`, for an
 item that's new or changed, as it is now, and `{ type: 'inbox.removed',
-cursor, thread, message, reader }` for one its reader removed, told only to a
-caller that may read where it was. `change` is what last happened to the
+cursor, version, thread, message, reader }` for one its reader removed, told
+only to a caller that may read where it was. A removal has a `version` as an
+item has, above every one the item had and below any it has when it's back,
+so a page that holds an answer from before it knows not to show it. `change` is what last happened to the
 item: a message `arrived` in it, its reader `added` it, `read` it, made it
 `unread`, or `snoozed` it, or a snooze ended and it `woke`. So a reader that
 waits for news tells an arrival from its own read. Several changes to one

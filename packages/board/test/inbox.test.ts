@@ -486,8 +486,16 @@ describe('what a reader does to their inbox', () => {
     // Added by hand, it says so.
     const other = await ada.post('dev', 'another thread')
     const before = (await julian.inbox.items()).cursor
-    await julian.inbox.add(other.id)
+    const added = await julian.inbox.add(other.id)
     expect((await happened(before)).events.map(([change]) => change)).toEqual(['added'])
+    // A removal has a version too, above the item's last: and the item is newer still when it's back.
+    const here = (await julian.inbox.items()).cursor
+    await julian.inbox.remove(other.id)
+    const [gone] = (await julian.inbox.poll({ after: here })).events
+    expect(gone).toMatchObject({ type: 'inbox.removed', thread: other.id })
+    const removedAt = gone?.type === 'inbox.removed' ? gone.version : 0
+    expect(removedAt).toBeGreaterThan(added.version)
+    expect((await julian.inbox.add(other.id)).version).toBeGreaterThan(removedAt)
   })
 
   it('a page says how many of the inbox’s items are unread, whatever it holds or was narrowed to', async () => {
@@ -674,7 +682,7 @@ describe('what changes in an inbox', () => {
     expect(read.events).toMatchObject([{ type: 'inbox.item', item: { thread: root.id, unread: 0 } }])
     await julian.inbox.remove(root.id)
     const removed = await julian.inbox.poll({ after: read.cursor })
-    expect(removed.events).toEqual([{ type: 'inbox.removed', cursor: removed.cursor, thread: root.id, message: null, reader: JULIAN }])
+    expect(removed.events).toEqual([{ type: 'inbox.removed', cursor: removed.cursor, version: expect.any(Number), thread: root.id, message: null, reader: JULIAN }])
   })
 
   it('says an item was removed only to a caller that may read where it was', async () => {

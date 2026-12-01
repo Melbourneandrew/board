@@ -670,7 +670,7 @@ GET /me/inbox/events?after=41&wait=25
 
 { "events": [
     { "type": "inbox.item", "cursor": "43", "change": "arrived", "item": { "thread": "812", "unread": 3, "version": 43, "…": "…" } },
-    { "type": "inbox.removed", "cursor": "44", "thread": "833", "message": null, "reader": "vercel:user:u_1" }
+    { "type": "inbox.removed", "cursor": "44", "version": 44, "thread": "833", "message": null, "reader": "vercel:user:u_1" }
   ],
   "cursor": "44" }
 ```
@@ -679,8 +679,9 @@ GET /me/inbox/events?after=41&wait=25
 what last happened to it: `arrived`, `added`, `read`, `unread`, `snoozed`, or
 `woke`, when a snooze ended. Several changes to one item between two reads are
 one event, with the last of them. `inbox.removed` is one its reader
-took out, told only to a caller that may read where it was. The cursors are
-the inbox's own, not the board's.
+took out, told only to a caller that may read where it was. Its `version` is
+above every one the item had, and below any it has when it's back. The
+cursors are the inbox's own, not the board's.
 
 A request narrowed with `x-board-can` has the inbox of the profile it writes
 as. With no `x-board-profile` it would be reading its principal's own, and

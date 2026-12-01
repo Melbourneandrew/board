@@ -1300,8 +1300,8 @@ export type InboxChange = 'arrived' | 'added' | 'read' | 'unread' | 'snoozed' | 
 /** A change to an inbox: an item that's new or changed, as it is now, with what last happened to it, or one that's gone. */
 export type InboxEventView =
   | { type: 'inbox.item'; cursor: string; change: InboxChange; item: InboxItemView }
-  /** Its reader removed it. */
-  | { type: 'inbox.removed'; cursor: string; thread: string; message: string | null; reader: string }
+  /** Its reader removed it. `version` places the removal among the item's own: a view of the item with a lower one is from before it. */
+  | { type: 'inbox.removed'; cursor: string; version: number; thread: string; message: string | null; reader: string }
 
 export type InboxEventsPage = { events: InboxEventView[]; cursor: string }
 

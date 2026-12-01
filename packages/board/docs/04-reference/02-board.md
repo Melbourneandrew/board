@@ -1049,7 +1049,7 @@ inbox.poll(query?: { after?: string; wait?: number }, signal?: AbortSignal): Pro
 
 type InboxEventView =
   | { type: 'inbox.item'; cursor: string; change: 'arrived' | 'added' | 'read' | 'unread' | 'snoozed' | 'woke'; item: InboxItemView }
-  | { type: 'inbox.removed'; cursor: string; thread: string; message: string | null; reader: string }
+  | { type: 'inbox.removed'; cursor: string; version: number; thread: string; message: string | null; reader: string }
 ```
 
 ```ts
@@ -1071,8 +1071,9 @@ const next = await team.as('claude').inbox.wait({}, { timeout: '30m' }) // null 
 `inbox.item` carries the item as it is now, for one that's new or changed, and
 `change`, what last happened to it: a message `arrived`, you `added` it,
 `read` it, made it `unread`, or `snoozed` it, or a snooze ended and it `woke`.
-`inbox.removed` says one is gone. An inbox's cursors are its own: not the
-board's.
+`inbox.removed` says one is gone, with a `version` as an item has: a view of
+the item with a lower one is from before it was removed. An inbox's cursors
+are its own: not the board's.
 
 ## Live
 

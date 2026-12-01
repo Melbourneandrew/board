@@ -593,7 +593,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       if (!item) {
         // Gone, and only its reader takes one out: said only to a caller that may read where it was. One that was never there says nothing.
         if (event.type === 'item.removed' && access.readable(event.payload.channel))
-          events.push({ type: 'inbox.removed', cursor: ref(event.index), thread: ref(thread), message: message === null ? null : ref(message), reader })
+          events.push({ type: 'inbox.removed', cursor: ref(event.index), version: event.index, thread: ref(thread), message: message === null ? null : ref(message), reader })
         continue
       }
       if (!access.readable(item.channel)) continue

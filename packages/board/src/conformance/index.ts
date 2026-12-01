@@ -2066,6 +2066,7 @@ const CHECKS: Check[] = [
         await reader.inbox.remove(root.id)
         const removed = await changes(ctx, reader, read.cursor, (event) => event.type === 'inbox.removed' && event.thread === root.id, `an inbox's changes should have #${root.id} removed`)
         check(removed.event.type === 'inbox.removed', 'a removal should be an inbox.removed')
+        check(removed.event.version > marked.version, `a removal's version should be above the item's last, got ${removed.event.version} after ${marked.version}`)
         same(removed.event.message, null, "the removed item's message")
         same(removed.event.reader, actor, "the removed item's reader")
         same((await reader.inbox.poll({ after: removed.cursor })).events.length, 0, 'the changes after the last one')
