@@ -22,7 +22,7 @@ describe("vercel()'s inbox", () => {
     const from = api.requests.length
 
     await jb.inbox.add(root.id)
-    await jb.inbox.add(root.id, { message: true })
+    await jb.inbox.add(reply.id)
     await jb.inbox.mark(reply.id)
     await jb.inbox.mark(root.id, { unread: true })
     await jb.inbox.snooze(root.id, new Date(Date.now() + 60_000).toISOString())
@@ -35,7 +35,7 @@ describe("vercel()'s inbox", () => {
     const writes = asked(api, from).filter((request) => request.startsWith('POST '))
     expect(writes).toEqual([
       `POST /me/inbox/items/${root.id}`,
-      `POST /me/inbox/items/${root.id}`,
+      `POST /me/inbox/items/${reply.id}`,
       `POST /me/inbox/items/${reply.id}/read`,
       `POST /me/inbox/items/${root.id}/read`,
       `POST /me/inbox/items/${root.id}/snooze`,
@@ -64,7 +64,6 @@ describe("vercel()'s inbox", () => {
     const alone = await jb.inbox.add(reply.id)
     expect(alone).toMatchObject({ thread: root.id, message: reply.id, unread: 1 })
     expect([alone.first.text, alone.last.text]).toEqual(['new empty states', 'mock attached'])
-    expect(await jb.inbox.add(root.id, { message: true })).toMatchObject({ thread: root.id, message: root.id })
 
     const until = new Date(Date.now() + 3_600_000).toISOString()
     expect((await jb.inbox.snooze(root.id, until)).snoozed).toBe(until)

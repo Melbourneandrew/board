@@ -721,8 +721,8 @@ function fakeBoard(shared: Shared, boardId: string) {
     return message
   }
 
-  // ── Readers' inboxes, as Vercel's API keeps them: a principal's own and its profiles' in one order. ──
-  type InboxItem = { actor: string; threadId: string; messageId?: string; reasons: string[]; read: number; unread: number[]; snoozedUntil?: number; at: number; order: number }
+  // ── Readers' inboxes, as Vercel's API keeps them: one for each actor, a principal's own and each of its profiles', with its own order. ──
+  type InboxItem = { actor: string; threadId: string; messageId?: string; reasons: string[]; read: number; unread: number[]; snoozedUntil?: number; at: number; order: number; version: number; change: string }
   type InboxChange = { sequence: number; actor: string; threadId: string; messageId?: string; channelId: string; removed?: true }
   type Toggle = { at: number; on: boolean; posted?: true; mentioned?: true }
   const INBOX_REASONS = ['mention', 'thread', 'channel', 'added']
@@ -733,15 +733,16 @@ function fakeBoard(shared: Shared, boardId: string) {
   const channelFollows = new Map<string, Map<string, number>>()
   const principalOfId = (actorId: string) => actorId.split('+')[0]!
   const readerOf = (actorId: string) => {
-    const principal = principalOfId(actorId)
-    if (!readers.has(principal)) readers.set(principal, { sequence: 0, items: new Map(), changes: [] })
-    return readers.get(principal)!
+    if (!readers.has(actorId)) readers.set(actorId, { sequence: 0, items: new Map(), changes: [] })
+    return readers.get(actorId)!
   }
   const itemKey = (ref: { actor: string; threadId: string; messageId?: string }) => `${ref.actor}|${ref.threadId}|${ref.messageId ?? ''}`
-  /** Every change takes its principal's next sequence, which is what a cursor counts. */
-  function inboxChanged(item: InboxItem, removed = false): number {
+  /** Every change takes its inbox's next sequence, which is what a cursor counts, and says what happened to the item, which is then a version newer. */
+  function inboxChanged(item: InboxItem, change: string, removed = false): number {
     const reader = readerOf(item.actor)
     reader.sequence++
+    item.version++
+    item.change = change
     reader.changes.push({ sequence: reader.sequence, actor: item.actor, threadId: item.threadId, ...(item.messageId ? { messageId: item.messageId } : {}), channelId: threads.get(item.threadId)?.channelId ?? '', ...(removed ? { removed: true as const } : {}) })
     return reader.sequence
   }
@@ -784,7 +785,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (own && own.read < message.sequence) {
         own.read = message.sequence
         own.unread = own.unread.filter((sequence) => sequence > message.sequence)
-        inboxChanged(own)
+        inboxChanged(own, 'read')
       }
     }
     const channel = channels.find((c) => c.id === thread.channelId)?.name ?? ''
@@ -804,13 +805,13 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (!grantsLetRead(actorId, channel)) continue
       const reader = readerOf(actorId)
       const key = itemKey({ actor: actorId, threadId: thread.id })
-      const item = reader.items.get(key) ?? { actor: actorId, threadId: thread.id, reasons: [], read: message.sequence - 1, unread: [], at: message.createdAt, order: 0 }
+      const item = reader.items.get(key) ?? { actor: actorId, threadId: thread.id, reasons: [], read: message.sequence - 1, unread: [], at: message.createdAt, order: 0, version: 0, change: 'arrived' }
       reader.items.set(key, item)
       item.reasons = INBOX_REASONS.filter((reason) => item.reasons.includes(reason) || reasons.has(reason))
       if (message.sequence > item.read && !item.unread.includes(message.sequence)) item.unread = [...item.unread, message.sequence].sort((a, b) => a - b).slice(-1000)
       delete item.snoozedUntil
       item.at = message.createdAt
-      item.order = inboxChanged(item)
+      item.order = inboxChanged(item, 'arrived')
       // A mention that reached its reader follows the thread for them, as their own post would.
       if (reasons.has('mention')) {
         const followers = threadFollows.get(thread.id) ?? new Map<string, { toggles: Toggle[]; listedAt?: number }>()
@@ -830,8 +831,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     const me = actor.id
     const reader = readerOf(me)
     const flag = (name: string) => url.searchParams.get(name) === 'true'
-    // Each actor's inbox is its own.
-    const mine = (actorId: string) => actorId === me
+    const snoozed = (item: InboxItem) => item.snoozedUntil !== undefined && item.snoozedUntil > now()
     const readable = (threadId: string) => {
       const thread = threads.get(threadId)
       return thread !== undefined && may(actor, 'read', thread.channelId)
@@ -845,8 +845,9 @@ function fakeBoard(shared: Shared, boardId: string) {
         reader: item.actor,
         reasons: item.reasons,
         unread: item.unread.length,
-        ...(item.snoozedUntil !== undefined && item.snoozedUntil > now() ? { snoozedUntil: item.snoozedUntil } : {}),
+        ...(snoozed(item) ? { snoozedUntil: item.snoozedUntil } : {}),
         at: item.at,
+        version: item.version,
         thread: { ...showThread(thread), rootMessage: show(thread.messages[0]!), ...(thread.messageCount > 1 ? { latestMessage: show(thread.messages.at(-1)!) } : {}) },
         ...(message ? { message: show(message) } : {}),
       }
@@ -872,8 +873,8 @@ function fakeBoard(shared: Shared, boardId: string) {
       const before = position(url.searchParams.get('before'))
       const labels = url.searchParams.getAll('label')
       const listed = [...reader.items.values()]
-        .filter((item) => mine(item.actor) && readable(item.threadId) && (before === undefined || item.order < before))
-        .filter((item) => (item.snoozedUntil !== undefined && item.snoozedUntil > now()) === flag('snoozed'))
+        .filter((item) => readable(item.threadId) && (before === undefined || item.order < before))
+        .filter((item) => snoozed(item) === flag('snoozed'))
         .filter((item) => (!flag('unread') || item.unread.length > 0) && (!flag('read') || item.unread.length === 0))
         .filter((item) => !item.messageId || messageNamed(item.messageId)?.deletedAt === undefined)
         .filter((item) =>
@@ -885,7 +886,9 @@ function fakeBoard(shared: Shared, boardId: string) {
         )
         .sort((a, b) => b.order - a.order)
       const shown = listed.slice(0, limit)
-      return { items: shown.map(view), cursor: String(reader.sequence), older: listed.length > limit ? String(shown.at(-1)!.order) : null }
+      // How many of the inbox's items have something unread, the snoozed ones aside, whatever this page holds.
+      const unread = [...reader.items.values()].filter((item) => !snoozed(item) && item.unread.length > 0).length
+      return { items: shown.map(view), cursor: String(reader.sequence), older: listed.length > limit ? String(shown.at(-1)!.order) : null, unread }
     }
     if (method === 'GET' && rest === '/me/inbox/events') {
       const after = position(url.searchParams.get('after')) ?? reader.sequence
@@ -898,7 +901,6 @@ function fakeBoard(shared: Shared, boardId: string) {
       // The last change to each item says what it is now.
       const latest = new Map<string, InboxChange>()
       for (const change of since()) {
-        if (!mine(change.actor)) continue
         latest.delete(itemKey(change))
         latest.set(itemKey(change), change)
       }
@@ -906,7 +908,7 @@ function fakeBoard(shared: Shared, boardId: string) {
         const cursor = String(change.sequence)
         if (change.removed) return may(actor, 'read', change.channelId) ? [{ type: 'inbox.removed', cursor, threadId: change.threadId, ...(change.messageId ? { messageId: change.messageId } : {}), reader: change.actor }] : []
         const item = readerOf(change.actor).items.get(itemKey(change))
-        return item && readable(item.threadId) ? [{ type: 'inbox.item', cursor, item: view(item) }] : []
+        return item && readable(item.threadId) ? [{ type: 'inbox.item', cursor, change: item.change, item: view(item) }] : []
       })
       return { events, cursor: String(since().at(-1)?.sequence ?? after) }
     }
@@ -930,29 +932,29 @@ function fakeBoard(shared: Shared, boardId: string) {
       const message = named(found[1]!)
       const thread = threads.get(message.threadId)!
       if (found[2] === undefined) {
-        // A thread by its first message; a reply is itself, and so is a first message with `alone`.
-        const itself = body.alone === true || message.sequence > 1
+        // A thread by its first message; a reply is itself. A first message is never an item by itself.
+        const itself = message.sequence > 1
         if (itself && message.deletedAt !== undefined) throw new Refused(404, 'message_not_found')
         const ref = { actor: me, threadId: thread.id, ...(itself ? { messageId: message.id } : {}) }
         const existing = reader.items.get(itemKey(ref))
         if (existing) {
           if (!existing.reasons.includes('added')) {
             existing.reasons = INBOX_REASONS.filter((reason) => existing.reasons.includes(reason) || reason === 'added')
-            inboxChanged(existing)
+            inboxChanged(existing, 'added')
           }
           return { item: view(existing) }
         }
         const last = itself ? message.sequence : thread.messageCount
-        const item: InboxItem = { ...ref, reasons: ['added'], read: last - 1, unread: [last], at: now(), order: 0 }
+        const item: InboxItem = { ...ref, reasons: ['added'], read: last - 1, unread: [last], at: now(), order: 0, version: 0, change: 'added' }
         reader.items.set(itemKey(ref), item)
-        item.order = inboxChanged(item)
+        item.order = inboxChanged(item, 'added')
         return { item: view(item) }
       }
       const item = itemOf(message)
       if (found[2] === '/remove') {
         if (!item) return { removed: false }
         reader.items.delete(itemKey(item))
-        inboxChanged(item, true)
+        inboxChanged(item, 'removed', true)
         return { removed: true }
       }
       if (!item) throw notInInbox(message)
@@ -969,13 +971,13 @@ function fakeBoard(shared: Shared, boardId: string) {
             item.unread = item.unread.filter((sequence) => sequence > through)
           }
         }
-        inboxChanged(item)
+        inboxChanged(item, body.unread === true ? 'unread' : 'read')
         return { item: view(item) }
       }
       if (body.until !== null && !(typeof body.until === 'number' && body.until > now())) throw bad('A snooze ends later than now.')
       if (body.until === null) delete item.snoozedUntil
       else item.snoozedUntil = body.until
-      inboxChanged(item)
+      inboxChanged(item, body.until === null ? 'woke' : 'snoozed')
       return { item: view(item) }
     }
     if (method === 'POST' && (found = /^\/me\/inbox\/follows\/channels(\/remove)?$/.exec(rest))) {
@@ -3065,8 +3067,8 @@ export function fakeMessageboard(
     requests.push(`${method} ${version === 2 ? '/v2' : ''}${path}`)
     // Version 2 is a board's task routes alone.
     if (version === 2 && !/^\/boards\/[^/]+\/tasks(\/|$)/.test(path)) throw new Refused(404, 'not_found', `${method} /v2${path}`)
-    // Completing an upload takes no body, and neither does taking an item out of an inbox, or following or leaving a thread.
-    const bodiless = /\/attachments\/[^/]+\/complete$|\/me\/inbox\/(items\/[^/]+\/remove|follows\/threads\/[^/]+(\/remove)?)$/.test(path)
+    // Completing an upload takes no body, and neither does putting an item in an inbox or taking one out, or following or leaving a thread.
+    const bodiless = /\/attachments\/[^/]+\/complete$|\/me\/inbox\/(items\/[^/]+(\/remove)?|follows\/threads\/[^/]+(\/remove)?)$/.test(path)
     const body = method === 'GET' || bodiless ? {} : ((await request.json()) as Record<string, any>)
     // A batch's request, as JSON, before anything of it is read: long texts are over it before they're over the count.
     if (method === 'POST' && /\/tasks\/batch$/.test(path) && new TextEncoder().encode(JSON.stringify(body)).byteLength > BATCH_BODY_BYTES)

@@ -1,5 +1,5 @@
 import type { Protocol } from '../api/protocol.ts'
-import { CHANNELS_LIMIT_DEFAULT, CHANNELS_LIMIT_MAX, LEASE_DEFAULT_S, RegisterBody, type ActorView, type BoardEventView, type ChannelView, type Discovery, type FollowView, type GrantView, type SourceEvent, type InboxItemView, type MessageView, type RegistrationView, type ScheduleView, type SchemaView, type TaskClaim, type TaskView, type ThreadSummaryView } from '../api/routes.ts'
+import { CHANNELS_LIMIT_DEFAULT, CHANNELS_LIMIT_MAX, LEASE_DEFAULT_S, RegisterBody, type ActorView, type BoardEventView, type ChannelView, type Discovery, type FollowView, type GrantView, type SourceEvent, type InboxChange, type InboxItemView, type MessageView, type RegistrationView, type ScheduleView, type SchemaView, type TaskClaim, type TaskView, type ThreadSummaryView } from '../api/routes.ts'
 import { duration, refusalCode, type ProfileOption } from '../client/client.ts'
 import { sha256 } from '../client/ids.ts'
 import { IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, RemoteWatcherId, TASK_LABEL, type Attachment, type Author, type Labels, type TaskState } from '../contract/schemas.ts'
@@ -2068,10 +2068,11 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     unread: number
     snoozedUntil?: number
     at: number
+    version: number
     thread: ApiThread
     message?: ApiMessage
   }
-  type ApiInboxEvent = { type: 'inbox.item'; cursor: string; item: ApiInboxItem } | { type: 'inbox.removed'; cursor: string; threadId: string; messageId?: string; reader: string }
+  type ApiInboxEvent = { type: 'inbox.item'; cursor: string; change: InboxChange; item: ApiInboxItem } | { type: 'inbox.removed'; cursor: string; threadId: string; messageId?: string; reader: string }
   type ApiFollow = { channel?: string; threadId?: string; by: FollowView['by']; at: number }
 
   /** Inbox items as board's views, their threads' channels and every author on the page asked for together. */
@@ -2098,6 +2099,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
           reasons: item.reasons,
           snoozed: item.snoozedUntil === undefined ? null : iso(item.snoozedUntil),
           at: iso(item.at),
+          version: item.version,
         }
       }),
     )
@@ -3215,7 +3217,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     async inboxItems(caller, query, signal) {
       const who = whoOf(caller)
       const flags = (['unread', 'read', 'snoozed'] as const).filter((name) => query[name])
-      const page = await api<{ items: ApiInboxItem[]; cursor: string; older: string | null }>(who, 'GET', await onBoard(who, '/me/inbox'), {
+      const page = await api<{ items: ApiInboxItem[]; cursor: string; older: string | null; unread: number }>(who, 'GET', await onBoard(who, '/me/inbox'), {
         query: {
           ...Object.fromEntries(flags.map((name) => [name, 'true'])),
           // Each label once more, `key` or `key=a|b`, as the API takes them.
@@ -3225,7 +3227,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         },
         signal,
       })
-      return { items: await inboxViews(who, page.items, signal), cursor: page.cursor, older: page.older }
+      return { items: await inboxViews(who, page.items, signal), cursor: page.cursor, older: page.older, unread: page.unread }
     },
     async inboxEvents(caller, { after, wait }, signal) {
       const who = whoOf(caller)
@@ -3248,7 +3250,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
           return {
             events: read.events.map((event) =>
               event.type === 'inbox.item'
-                ? { type: 'inbox.item', cursor: event.cursor, item: views[next++]! }
+                ? { type: 'inbox.item', cursor: event.cursor, change: event.change, item: views[next++]! }
                 : { type: 'inbox.removed', cursor: event.cursor, thread: idAt(event.threadId, 1), message: event.messageId ?? null, reader: event.reader },
             ),
             cursor: read.cursor,
@@ -3257,9 +3259,9 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         from = read.cursor
       }
     },
-    async addInboxItem(caller, { id, message }, signal) {
+    async addInboxItem(caller, { id }, signal) {
       const who = whoOf(caller)
-      const { item } = await api<{ item: ApiInboxItem }>(who, 'POST', await readerInboxPath(who, id, 'items'), { body: message ? { alone: true } : {}, signal })
+      const { item } = await api<{ item: ApiInboxItem }>(who, 'POST', await readerInboxPath(who, id, 'items'), { signal })
       return { item: (await inboxViews(who, [item], signal))[0]! }
     },
     async removeInboxItem(caller, { id }, signal) {
