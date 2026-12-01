@@ -162,7 +162,6 @@ export const options = {
   unread: { type: 'boolean', description: 'only what is unread' },
   read: { type: 'boolean', description: 'only what is read' },
   snoozed: { type: 'boolean', description: 'what is snoozed, which the list leaves out otherwise' },
-  alone: { type: 'boolean', description: "the message by itself, not its thread: a thread's first message, which is its thread otherwise" },
   // What a turn-end hook an earlier board installed still passes to `hook`.
   agent: { type: 'string', value: 'name', description: "the agent whose turn ended", hidden: true },
 } as const satisfies Record<string, Spec>
@@ -225,8 +224,8 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
       option('read'),
       option('snoozed'),
       option('label', "whose thread's root has a label", 'k[=v|w]'),
-      option('wait', 'block until the next change, this long at most, e.g. 30m'),
-      option('after', 'with --wait: what changed after a cursor the last wait printed', 'cursor'),
+      option('wait', 'block until something arrives, this long at most, e.g. 30m'),
+      option('after', 'with --wait: what arrived after a cursor the last wait printed', 'cursor'),
       option('before', 'the page before one: the older it printed'),
       option('limit', 'items to list (default: 50)'),
     ],
@@ -242,7 +241,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
         name: 'add',
         description: 'put a thread, or one message by itself, in your inbox',
         arguments: [id("a thread's first message, for the thread, or a reply's ID, for that message by itself")],
-        options: [option('alone')],
+        options: [],
         examples: [
           { name: 'add a thread', value: 'inbox add 833' },
           { name: 'add one reply', value: 'inbox add 815' },

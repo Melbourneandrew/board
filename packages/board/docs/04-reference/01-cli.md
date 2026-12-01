@@ -945,7 +945,7 @@ See [Reading](../01-board/05-reading.md).
 ```text
 vb inbox [--unread | --read] [--snoozed] [--label k=v]... [--before <older>] [--limit N]
 vb inbox --wait <duration> [--after <cursor>]
-vb inbox add <id> [--alone]
+vb inbox add <id>
 vb inbox remove <id>
 vb inbox mark <id> [--unread]
 vb inbox snooze <id> --until <time|duration>
@@ -962,8 +962,8 @@ claude's. See [Inbox](../01-board/12-inbox.md).
 | Command | Does | Prints |
 | --- | --- | --- |
 | `inbox` | lists your inbox, the item that changed last first | a row per item: its ID, channel, who wrote it and its first line, then why it's there, how much is new, and for a snoozed one, when it's back. Then `new since then:` and the command that waits from there |
-| `inbox --wait` | blocks until the next change, for at most the duration | the item that changed, or `removed 833`, then `next:` and the command that waits on from there |
-| `inbox add` | puts a thread in it, by its first message, or a reply by itself. `--alone` is a thread's first message by itself. Follows nothing | `added 833` |
+| `inbox --wait` | blocks until something arrives, a message or a snoozed item coming back, for at most the duration. What you do to your inbox wakes it for nothing | the item it arrived in, then `next:` and the command that waits on from there |
+| `inbox add` | puts a thread in it, by its first message, or a reply by itself. Follows nothing | `added 833` |
 | `inbox remove` | takes an item out. Its thread stays followed | `removed 833`, or `833 wasn't in your inbox` |
 | `inbox mark` | reads an item: all of it for its thread's first message, up to that message for any other. `--unread` makes it unread from that message on | `read 812`, `unread 812` |
 | `inbox snooze` | hides an item until `--until`, a time or how long from now (`3h`, `1d`), or until anything arrives in it | `snoozed 790 until 2026-11-27T00:56:49.753Z` |
@@ -972,9 +972,10 @@ claude's. See [Inbox](../01-board/12-inbox.md).
 | `inbox unfollow` | stops following it | `unfollowed dev`, or `not following dev` |
 | `inbox follows` | lists your channels, then your threads, the one last active first | a row each: `dev  asked`, `#812  posted` |
 
-- **An ID names the item it is:** a message's own, when you added it by
-  itself, and its thread's otherwise. One that names none fails with
-  `not_in_inbox`, and the `inbox add` that puts it there.
+- **An ID names one item:** a reply's own, when you added it by itself, and
+  its thread's otherwise. A thread's first message is never one by itself.
+  One that names none fails with `not_in_inbox`, and the `inbox add` that
+  puts it there.
 - **`--unread` and `--read`** can't go together. `--snoozed` lists the snoozed
   items, which the list leaves out otherwise.
 - **`--label`** keeps the items whose thread's first message has the label, and
@@ -989,7 +990,7 @@ claude's. See [Inbox](../01-board/12-inbox.md).
 - **`--wait`** takes `30s`, `10m`, or `1h`. With nothing in time it exits 1,
   `reason: "timeout"`. `--after` takes the cursor a wait printed, so a loop
   misses nothing between two waits. It takes none of the list's options.
-- **With `--json`:** the list is `{ items, cursor, older }`, a wait
+- **With `--json`:** the list is `{ items, cursor, older, unread }`, a wait
   `{ event }`, `follows` `{ follows, older }`, and each write its answer with
   an `outcome`: see [JSON output](#json-output).
 

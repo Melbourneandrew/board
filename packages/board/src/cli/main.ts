@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { basename } from 'node:path'
 import { parseArgs } from 'node:util'
-import { CHANNELS_LIMIT_MAX, GRANT_BATCH_MAX, THREADS_LIMIT_DEFAULT, THREADS_LIMIT_MAX, type FollowView, type GrantInput, type InboxItemView, type Me, type MessageView } from '../api/routes.ts'
+import { CHANNELS_LIMIT_MAX, GRANT_BATCH_MAX, THREADS_LIMIT_DEFAULT, THREADS_LIMIT_MAX, type FollowView, type GrantInput, type InboxEventView, type InboxItemView, type Me, type MessageView } from '../api/routes.ts'
 import { everyChannel } from '../client/channels.ts'
 import { mentionValue, withMentions } from '../api/tail.ts'
 import { BoardError, type ClaimedTask, type Filters, type ProfileOption, type TaskInBatch, type Written } from '../client/client.ts'
@@ -2305,25 +2305,39 @@ async function inbox(args: string[]): Promise<number> {
     if (flags.unread && flags.read) throw usage('--unread and --read contradict each other: pass one.')
     if (flags.wait !== undefined) {
       for (const option of ['unread', 'read', 'snoozed', 'label', 'before', 'limit'] as const)
-        if (flags[option] !== undefined && flags[option] !== false && !(Array.isArray(flags[option]) && flags[option].length === 0)) throw usage(`--${option} is for the list: --wait answers the next change, whatever it is.`)
+        if (flags[option] !== undefined && flags[option] !== false && !(Array.isArray(flags[option]) && flags[option].length === 0)) throw usage(`--${option} is for the list: --wait answers the next thing to arrive, whatever it is.`)
       const wait = seconds('wait')!
       const controller = new AbortController()
       const stop = stopOn(controller)
-      const event = await board.inbox.wait(flags.after !== undefined ? { after: flags.after } : {}, { timeout: wait * 1000, signal: controller.signal }).finally(stop.release)
+      // What arrives is what a wait is for: a message, or a snoozed item coming back. What its reader did to the
+      // inbox, here or in another session of theirs, is no news to them: it's passed over, and the wait goes on.
+      const deadline = Date.now() + wait * 1000
+      let after = flags.after
+      let event: Extract<InboxEventView, { type: 'inbox.item' }> | null = null
+      try {
+        for (let left = wait * 1000; left > 0 && event === null; left = deadline - Date.now()) {
+          const next = await board.inbox.wait(after !== undefined ? { after } : {}, { timeout: left, signal: controller.signal })
+          if (!next) break
+          if (next.type === 'inbox.item' && (next.change === 'arrived' || next.change === 'woke')) event = next
+          else after = next.cursor
+        }
+      } finally {
+        stop.release()
+      }
       if (!event) {
         if (controller.signal.aborted) return stop.interrupted() ? 130 : 0
         throw new Failed({
           class: 'timeout',
           reason: 'timeout',
-          message: `Nothing changed in ${whoseInbox()} inbox within ${flags.wait}.`,
-          details: [flags.after === undefined ? '--wait sees only what changes after it starts. For what is already there, list it.' : `Nothing changed after ${flags.after}.`],
+          message: `Nothing arrived in ${whoseInbox()} inbox within ${flags.wait}.`,
+          details: [flags.after === undefined ? '--wait sees only what arrives after it starts. For what is already there, list it.' : `Nothing arrived after ${flags.after}.`],
           next: [{ instruction: 'See what is there now', argv: [...cli(), 'inbox', ...onThisBoard()] }],
         })
       }
       if (flags.json) result({ event })
       else {
-        out(event.type === 'inbox.item' ? await inboxRows(board, [event.item]) : `removed ${messageRef(event.message ?? event.thread)}`)
-        // One change a wait: this is where it stopped, so the next wait misses nothing after it.
+        out(await inboxRows(board, [event.item]))
+        // One arrival a wait: this is where it stopped, so the next wait misses nothing after it.
         out(`next: ${commandLine(rerunWithout(['--after'], '--after', event.cursor))}`)
       }
       return 0
@@ -2377,7 +2391,7 @@ async function inbox(args: string[]): Promise<number> {
   const id = messageId(rest[0])
   switch (verb) {
     case 'add': {
-      const item = await board.inbox.add(id, flags.alone ? { message: true } : {})
+      const item = await board.inbox.add(id)
       if (flags.json) result({ item, outcome: 'added' })
       else out(`added ${messageRef(item.message ?? item.thread)}`)
       return 0

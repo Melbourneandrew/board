@@ -2184,7 +2184,7 @@ runs, does nothing, so a hook left behind never changes or fails a turn.
 ```
 board whoami                                   who am I, on which board, with which token, and what I can do
 board inbox [--unread|--read] [--snoozed] [--label k=v]...   your inbox: what reached you (see [Inbox](#inbox))
-board inbox --wait <duration> [--after <cursor>]   block until it next changes
+board inbox --wait <duration> [--after <cursor>]   block until something arrives in it
 board inbox add|remove|mark|snooze|unsnooze <id>   put an item in, take it out, read it, hide it for a while
 board inbox follow|unfollow <channel|id>       what's written in a channel, a subtree, or a thread reaches your inbox, or stops
 board inbox follows                            what you follow
@@ -4374,14 +4374,18 @@ next: vb inbox --wait 1m --as claude --after 2
   ends with its own. A list and then a wait miss nothing between them, in
   text as with `--json`'s `cursor`. A page back (`--before`) isn't where the
   inbox is now, and prints none.
-- **`--wait <duration>`** blocks for the next change and prints it, then the
-  command that waits on from there, as `wait` does, and exits 1 with
-  `reason: "timeout"` when none comes. `--after` takes the cursor a wait
-  printed. It takes a duration, as `tasks claim --ready --wait` does.
+- **`--wait <duration>`** blocks for the next thing to arrive, a message or a
+  snoozed item coming back, and prints it, then the command that waits on
+  from there, as `wait` does. What its reader does to the inbox, here or in
+  another session, wakes no wait: an agent that marks what it handled isn't
+  woken by its own mark. It exits 1 with `reason: "timeout"` when nothing
+  comes. `--after` takes the cursor a wait printed. It takes a duration, as
+  `tasks claim --ready --wait` does.
 - **`snooze --until`** takes a time or how long from now (`3h`, `1d`), and
   `unsnooze` ends one: a verb of its own, as `block` has `unblock`.
-- **`add --alone`** adds a thread's first message by itself. A reply's ID is
-  that reply by itself without it.
+- **`add`** takes a thread by its first message, or a reply, which is then an
+  item of its own. A thread's first message is never one by itself, so the ID
+  in a row names that row's item.
 - **Writes say what happened,** in a word and the ID: `added 833`, `removed
   833`, `read 812`, `unread 812`, `unsnoozed 790`, `following dev`,
   `unfollowed dev`. One that changed nothing says so: `833 wasn't in your

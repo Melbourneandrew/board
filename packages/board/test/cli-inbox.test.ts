@@ -69,7 +69,8 @@ describe('vb inbox', () => {
     expect(listed(await vb(['inbox', '--label', 'board.task=blocked']))).toBe('nothing in your inbox with board.task=blocked')
     // One document with --json, as the board answered it.
     const page = JSON.parse((await vb(['inbox', '--unread', '--json'])).stdout)
-    expect(Object.keys(page)).toEqual(['items', 'cursor', 'older'])
+    expect(Object.keys(page)).toEqual(['items', 'cursor', 'older', 'unread'])
+    expect(page.unread).toBe(2)
     expect(page.items.map((item: { thread: string }) => item.thread)).toEqual([followed, mention])
     await vb(['inbox', 'unfollow', 'inbox-list'])
   })
@@ -94,18 +95,18 @@ describe('vb inbox', () => {
     expect(JSON.parse((await vb(['inbox', 'remove', root, '--json'])).stdout)).toEqual({ removed: false, outcome: 'unchanged' })
   })
 
-  it('adds a thread, or a message by itself, and follows and leaves channels and threads', async () => {
+  it('adds a thread, or a reply by itself, and follows and leaves channels and threads', async () => {
     const root = await adaPosts('inbox-follow', 'a thread Julian never posted in')
     const reply = await adaReplies(root, 'its reply')
     expect(said(await vb(['inbox', 'add', root]))).toBe(`added ${root}`)
     expect(said(await vb(['inbox', 'add', reply]))).toBe(`added ${reply}`)
-    expect(said(await vb(['inbox', 'add', root, '--alone']))).toBe(`added ${root}`)
     expect(await items()).toEqual([
-      { thread: root, message: root, reasons: ['added'], unread: 1 },
       { thread: root, message: reply, reasons: ['added'], unread: 1 },
       { thread: root, message: null, reasons: ['added'], unread: 1 },
     ])
-    for (const id of [root, root, reply]) await vb(['inbox', 'remove', id])
+    // A thread's first message is never an item by itself: the option that made it one is gone.
+    expect(await vb(['inbox', 'add', root, '--alone'])).toMatchObject({ code: 2, stdout: '', stderr: expect.stringContaining('Unknown option --alone') })
+    for (const id of [root, reply]) await vb(['inbox', 'remove', id])
     // A thread by any message of it, a channel, and a subtree.
     expect(said(await vb(['inbox', 'follow', `#${reply}`]))).toBe(`following ${root}`)
     expect(said(await vb(['inbox', 'follow', 'inbox-follow/']))).toBe('following inbox-follow/')
@@ -165,21 +166,35 @@ describe('vb inbox', () => {
     }
   }, 120_000)
 
-  it('waits for the next change, and says where the next wait goes on from', async () => {
+  it('waits for the next thing to arrive, passes over what its reader did, and says where the next wait goes on from', async () => {
     const waiting = vb(['inbox', '--wait', '20s'])
     await new Promise((resolve) => setTimeout(resolve, 1500))
     const root = await adaPosts('inbox-wait', `one for @[${JULIAN}]`)
     const [row, next] = said(await waiting).split('\n')
     expect(row).toBe(`#${root}  inbox-wait  u_ada: one for @u_julian  mention · 1 new`)
     expect(next).toMatch(/^next: vb inbox --wait 20s --after \d+$/)
-    // From where it stopped: the removal after it, and then nothing in time.
+    // From where it stopped: what he does to his inbox wakes no wait, and the next thing to arrive does.
     const after = next!.split(' ').at(-1)!
+    await vb(['inbox', 'mark', root])
+    await vb(['inbox', 'snooze', root, '--until', '3h'])
     await vb(['inbox', 'remove', root])
-    expect(said(await vb(['inbox', '--wait', '20s', '--after', after])).split('\n')[0]).toBe(`removed ${root}`)
-    const none = await vb(['inbox', '--wait', '1s', '--json'])
-    expect(none.code).toBe(1)
-    expect(JSON.parse(none.stderr)).toMatchObject({ status: 'error', reason: 'timeout', message: 'Nothing changed in your inbox within 1s.' })
-  })
+    const again = vb(['inbox', '--wait', '20s', '--after', after])
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    const second = await adaPosts('inbox-wait', `two for @[${JULIAN}]`)
+    expect(said(await again).split('\n')[0]).toBe(`#${second}  inbox-wait  u_ada: two for @u_julian  mention · 1 new`)
+    // With --json, the event says it arrived.
+    const third = vb(['inbox', '--wait', '20s', '--json'])
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    await adaReplies(second, 'and a reply')
+    expect(JSON.parse((await third).stdout)).toMatchObject({ event: { type: 'inbox.item', change: 'arrived', item: { thread: second, unread: 2 } } })
+    // Nothing arrives in time: his own read in the meantime isn't it.
+    const none = vb(['inbox', '--wait', '3s', '--json'])
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    await vb(['inbox', 'mark', second])
+    const timed = await none
+    expect(timed.code).toBe(1)
+    expect(JSON.parse(timed.stderr)).toMatchObject({ status: 'error', reason: 'timeout', message: 'Nothing arrived in your inbox within 3s.' })
+  }, 60_000)
 
   it('ends a list with the command that waits on from where it read, so nothing arrives unseen between the two', async () => {
     const first = await adaPosts('inbox-next', `first for @[${JULIAN}]`)
