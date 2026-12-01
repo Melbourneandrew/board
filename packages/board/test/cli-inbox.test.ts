@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { personToken } from './harness.ts'
+import { createBoardClient } from '../src/client/client.ts'
 import { url, useBoard, vb } from './cli-harness.ts'
 
 useBoard()
@@ -19,7 +20,7 @@ const said = (run: { code: number; stdout: string; stderr: string }) => {
 /** A list's rows or what it says in their place, apart from how the newest page ends: a blank line, then the command that waits on from it. */
 const listed = (run: { code: number; stdout: string; stderr: string }) => {
   const [rows, next, ...more] = said(run).split('\n\n')
-  expect(next).toMatch(/^new since then: vb inbox (--as \S+ |--under )?--wait 30m --after \d+$/)
+  expect(next).toMatch(/^new since then: vb inbox (--as \S+ )?--wait 30m --after \d+$/)
   expect(more).toEqual([])
   return rows!
 }
@@ -128,18 +129,41 @@ describe('vb inbox', () => {
     expect(said(await vb(['inbox', 'follows', '--limit', '1', '--before', before]))).toBe(`#${kept}  posted`)
   })
 
-  it('reads the inbox of the profile it runs as, and with --under, yours with your agents’', async () => {
+  it('reads the inbox of the profile it runs as: an agent’s is its own, and yours holds none of it', async () => {
     // Claude has written, so the board knows the handle a mention of it shows by.
     said(await vb(['post', 'inbox-elsewhere', 'here', '--as', 'claude']))
-    const forClaude = await adaPosts('inbox-under', `@[${JULIAN}+claude] can you look?`)
-    const forJulian = await adaPosts('inbox-under', `@[${JULIAN}] and you?`)
+    const forClaude = await adaPosts('inbox-agent', `@[${JULIAN}+claude] can you look?`)
+    const forJulian = await adaPosts('inbox-agent', `@[${JULIAN}] and you?`)
     expect(await items('--as', 'claude')).toEqual([{ thread: forClaude, message: null, reasons: ['mention'], unread: 1 }])
-    expect(listed(await vb(['inbox', '--as', 'claude']))).toBe(`#${forClaude}  inbox-under  u_ada: @u_julian/claude can you look?  mention · 1 new`)
-    expect(listed(await vb(['inbox', '--under'])).split('\n')).toEqual([
-      `you     #${forJulian}  inbox-under  u_ada: @u_julian and you?              mention · 1 new`,
-      `claude  #${forClaude}  inbox-under  u_ada: @u_julian/claude can you look?  mention · 1 new`,
-    ])
+    expect(listed(await vb(['inbox', '--as', 'claude']))).toBe(`#${forClaude}  inbox-agent  u_ada: @u_julian/claude can you look?  mention · 1 new`)
+    expect(listed(await vb(['inbox']))).toBe(`#${forJulian}  inbox-agent  u_ada: @u_julian and you?  mention · 1 new`)
+    // There's no reading the two at once: the option that did is gone.
+    expect(await vb(['inbox', '--under'])).toMatchObject({ code: 2, stdout: '', stderr: expect.stringContaining('Unknown option --under') })
   })
+
+  it('says where the rest is when a page holds none of what it was narrowed to, and isn’t the last', async () => {
+    // 502 threads in a channel Julian follows, written over HTTP as Ada: the oldest is the only one with the label, and a read looks at 500.
+    const ada = createBoardClient({ url, token: await personToken('u_ada', url) })
+    const julian = createBoardClient({ url, token: await personToken('u_julian', url) })
+    await julian.inbox.follow({ channel: 'inbox-long' })
+    const bug = await ada.post('inbox-long', { text: 'the one', labels: { kind: 'bug' } })
+    for (let n = 0; n < 501; n++) await ada.post('inbox-long', `one of many, ${n}`)
+    try {
+      const first = said(await vb(['inbox', '--label', 'kind=bug'])).split('\n')
+      expect(first[0]).toMatch(/^\(more not shown: vb inbox --label kind=bug --before \d+\)$/)
+      expect(first.slice(1)).toEqual(['', expect.stringMatching(/^new since then: vb inbox --wait 30m --after \d+$/)])
+      // The command it printed reads the page before: the one, and nothing after it.
+      expect(said(await vb(first[0]!.slice('(more not shown: vb '.length, -1).split(' ')))).toBe(`#${bug.id}  inbox-long  u_ada: the one  channel · 1 new`)
+    } finally {
+      // Out again over HTTP: the next test empties the inbox a command an item.
+      await julian.inbox.unfollow({ channel: 'inbox-long' })
+      for (;;) {
+        const { items: left } = await julian.inbox.items({ limit: 500 })
+        if (left.length === 0) break
+        for (const item of left) await julian.inbox.remove(item.message ?? item.thread)
+      }
+    }
+  }, 120_000)
 
   it('waits for the next change, and says where the next wait goes on from', async () => {
     const waiting = vb(['inbox', '--wait', '20s'])

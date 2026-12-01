@@ -215,23 +215,23 @@ const INBOX_TEXT_MIN = 24
 /**
  * An inbox's items, one a row: the ID that names it, its channel, who wrote its thread's first
  * message and that message's first line (for a message added by itself, its own), then why it's
- * there, how much of it is unread, and for a snoozed one, how long until it's back. With `under`,
- * whose inbox it's in comes first: `you`, or the profile. The text is cut so a row fits 80 columns.
+ * there, how much of it is unread, and for a snoozed one, how long until it's back. The text is cut
+ * so a row fits 80 columns.
  */
-export function formatInbox(items: InboxItemView[], options: { me?: string; under?: boolean; handles?: Map<string, string> } = {}): string {
+export function formatInbox(items: InboxItemView[], options: { handles?: Map<string, string> } = {}): string {
   const handles = handlesOf(items.flatMap((item) => [item.first, item.last]), options.handles)
   const cells = items.map((item) => {
     const shown = inboxShown(item)
     const note = [item.reasons.join(', '), ...(item.unread > 0 ? [`${item.unread} new`] : []), ...(item.snoozed ? [`back in ${leaseLeft(item.snoozed)}`] : [])].join(' · ')
-    return { whose: options.under ? [item.reader === options.me ? 'you' : profileOf(item.reader)] : [], id: `#${item.message ?? item.thread}`, channel: item.first.channel, shown, note }
+    return { id: `#${item.message ?? item.thread}`, channel: item.first.channel, shown, note }
   })
   const widest = (of: (cell: (typeof cells)[number]) => string) => cells.reduce((most, cell) => Math.max(most, of(cell).length), 0)
-  const taken = widest((cell) => cell.whose.join('')) + (options.under ? 2 : 0) + widest((cell) => cell.id) + 2 + widest((cell) => cell.channel) + 2 + 2 + widest((cell) => cell.note)
+  const taken = widest((cell) => cell.id) + 2 + widest((cell) => cell.channel) + 2 + 2 + widest((cell) => cell.note)
   const room = Math.max(INBOX_TEXT_MIN, 80 - taken)
   return table(
     cells.map((cell) => {
       const text = `${authorName(cell.shown)}: ${firstLine(cell.shown, room, handles)}`
-      return [...cell.whose, cell.id, cell.channel, text.length > room ? `${text.slice(0, room - 1)}…` : text, cell.note]
+      return [cell.id, cell.channel, text.length > room ? `${text.slice(0, room - 1)}…` : text, cell.note]
     }),
   )
 }

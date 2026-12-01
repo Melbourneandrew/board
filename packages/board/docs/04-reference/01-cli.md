@@ -943,8 +943,8 @@ See [Reading](../01-board/05-reading.md).
 ### inbox
 
 ```text
-vb inbox [--unread | --read] [--snoozed] [--under] [--label k=v]... [--before <older>] [--limit N]
-vb inbox --wait <duration> [--after <cursor>] [--under]
+vb inbox [--unread | --read] [--snoozed] [--label k=v]... [--before <older>] [--limit N]
+vb inbox --wait <duration> [--after <cursor>]
 vb inbox add <id> [--alone]
 vb inbox remove <id>
 vb inbox mark <id> [--unread]
@@ -977,12 +977,12 @@ claude's. See [Inbox](../01-board/12-inbox.md).
   `not_in_inbox`, and the `inbox add` that puts it there.
 - **`--unread` and `--read`** can't go together. `--snoozed` lists the snoozed
   items, which the list leaves out otherwise.
-- **`--under`** adds the inboxes of the profiles under you, and a first column
-  that says whose each row is: `you`, or the profile.
 - **`--label`** keeps the items whose thread's first message has the label, and
   may be repeated.
-- **A page is 50 items,** 500 at most with `--limit`. A full one ends with
-  `(more not shown: …)`, the command that reads the page before it.
+- **A page is 50 items,** 500 at most with `--limit`. One with more before
+  it ends with `(more not shown: …)`, the command that reads the page before.
+  A narrowed list looks at a set number of items, so a page can hold fewer
+  than asked, even none, and still end with it.
 - **The list ends with `new since then:`** and the `--wait --after <cursor>`
   command for what changes after it, so a list and then a wait miss nothing
   in between. A page back (`--before`) prints none.

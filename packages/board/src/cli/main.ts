@@ -2286,7 +2286,7 @@ async function inboxRows(board: Board, items: InboxItemView[]): Promise<string> 
   const wrote = new Set(items.flatMap((item) => [item.first.by.actor, item.last.by.actor]))
   const unnamed = mentionedIn(items.map(inboxShown)).filter((id) => !wrote.has(id) && id !== me.actor)
   const handles = new Map([[me.actor, me.handle], ...(unnamed.length ? (await board.actors({ id: unnamed }).catch(() => [])).map((actor) => [actor.id, actor.handle] as [string, string]) : [])])
-  return formatInbox(items, { me: me.actor, under: flags.under === true, handles })
+  return formatInbox(items, { handles })
 }
 
 /** A follow as a line names it: `dev`, `www/`, or a thread by its ID. */
@@ -2303,14 +2303,13 @@ async function inbox(args: string[]): Promise<number> {
   if (extra !== undefined) throw usage(`${named()} inbox${verb ? ` ${verb}` : ''} takes ${verb === undefined || verb === 'follows' ? 'no more arguments' : 'one argument'}, and got ${extra} too.`)
   if (verb === undefined) {
     if (flags.unread && flags.read) throw usage('--unread and --read contradict each other: pass one.')
-    const under = flags.under ? { under: true } : {}
     if (flags.wait !== undefined) {
       for (const option of ['unread', 'read', 'snoozed', 'label', 'before', 'limit'] as const)
         if (flags[option] !== undefined && flags[option] !== false && !(Array.isArray(flags[option]) && flags[option].length === 0)) throw usage(`--${option} is for the list: --wait answers the next change, whatever it is.`)
       const wait = seconds('wait')!
       const controller = new AbortController()
       const stop = stopOn(controller)
-      const event = await board.inbox.wait({ ...under, ...(flags.after !== undefined ? { after: flags.after } : {}) }, { timeout: wait * 1000, signal: controller.signal }).finally(stop.release)
+      const event = await board.inbox.wait(flags.after !== undefined ? { after: flags.after } : {}, { timeout: wait * 1000, signal: controller.signal }).finally(stop.release)
       if (!event) {
         if (controller.signal.aborted) return stop.interrupted() ? 130 : 0
         throw new Failed({
@@ -2334,20 +2333,19 @@ async function inbox(args: string[]): Promise<number> {
       ...(flags.unread ? { unread: true } : {}),
       ...(flags.read ? { read: true } : {}),
       ...(flags.snoozed ? { snoozed: true } : {}),
-      ...under,
       ...(flags.label?.length ? { label: flags.label } : {}),
       ...(flags.before !== undefined ? { before: flags.before } : {}),
       ...(flags.limit ? { limit: Number(flags.limit) } : {}),
     })
     if (flags.json) return result(page), 0
-    if (page.items.length === 0) {
+    // A page can hold none and not be the last: a narrowed read looks at so many items and no more. Only the last one says there's nothing.
+    if (page.items.length > 0) out(await inboxRows(board, page.items))
+    else if (page.older === null) {
       const which = flags.snoozed ? ' snoozed' : flags.unread ? ' unread' : flags.read ? ' read' : ''
-      out(`nothing${which} in ${whoseInbox()} inbox${flags.label?.length ? ` with ${flags.label.join(' ')}` : ''}`)
-    } else {
-      out(await inboxRows(board, page.items))
-      // A command to paste for the page before, as `read` prints its own.
-      if (page.older !== null) out(`(more not shown: ${commandLine(rerunWithout(['--before'], '--before', page.older))})`)
+      out(flags.before === undefined ? `nothing${which} in ${whoseInbox()} inbox${flags.label?.length ? ` with ${flags.label.join(' ')}` : ''}` : 'no more')
     }
+    // A command to paste for the page before, as `read` prints its own.
+    if (page.older !== null) out(`(more not shown: ${commandLine(rerunWithout(['--before'], '--before', page.older))})`)
     // A page back from one isn't where the inbox is now. The newest says where a wait reads on from, as
     // `read` does, so one that follows this list misses nothing that changed since: whatever it is, so
     // without the list's filters.

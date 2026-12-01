@@ -162,7 +162,6 @@ export const options = {
   unread: { type: 'boolean', description: 'only what is unread' },
   read: { type: 'boolean', description: 'only what is read' },
   snoozed: { type: 'boolean', description: 'what is snoozed, which the list leaves out otherwise' },
-  under: { type: 'boolean', description: "with the inboxes of the actors under you: your agents'" },
   alone: { type: 'boolean', description: "the message by itself, not its thread: a thread's first message, which is its thread otherwise" },
   // What a turn-end hook an earlier board installed still passes to `hook`.
   agent: { type: 'string', value: 'name', description: "the agent whose turn ended", hidden: true },
@@ -225,7 +224,6 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
       option('unread'),
       option('read'),
       option('snoozed'),
-      option('under'),
       option('label', "whose thread's root has a label", 'k[=v|w]'),
       option('wait', 'block until the next change, this long at most, e.g. 30m'),
       option('after', 'with --wait: what changed after a cursor the last wait printed', 'cursor'),

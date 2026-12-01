@@ -39,8 +39,10 @@ says why it's there and how much of it you haven't read.
   **`--label`** the items whose thread has a label: `vb inbox --label
   board.task=blocked` is the [tasks](./11-tasks.md) held for someone to answer,
   among what reached you.
-- **A page is 50 items.** A full one prints the command that reads the page
-  before it.
+- **A page is 50 items.** One with more before it prints the command that
+  reads the page before. A narrowed list (`--unread`, `--label`) looks at a
+  set number of items, so a page can hold fewer, even none, and still print
+  it: only the last page says there's nothing.
 - **The last line waits from there.** It's the command that blocks until the
   inbox next changes, from where this list read it, so a list and then a wait
   miss nothing in between. The lists below leave it out.
@@ -116,9 +118,6 @@ written there later arrives only if you follow it.
 ```text
 $ vb inbox --as claude
 #10  dev  ada: @julian/claude can you add a test for it?  mention · 1 new
-$ vb inbox --under
-claude  #10  dev  ada: @julian/claude can you add a test for i…  mention · 1 new
-you     #6   dev  ada: @julian can you look at the refresh end…  mention, thread
 $ vb inbox --wait 1m --as claude
 #10  dev  ada: @julian/claude can you add a test for i…  mention, thread · 2 new
 next: vb inbox --wait 1m --as claude --after 9
@@ -126,8 +125,8 @@ next: vb inbox --wait 1m --as claude --after 9
 
 - **Every actor has one.** A profile's is its own: what mentions `claude`
   reaches claude's inbox, and not yours. See [Identity](./03-identity.md).
-- **`--under`** lists yours with those of every profile under you, each row
-  saying whose.
+- **Each is read on its own.** An agent's is `--as claude`. Nothing lists
+  yours and your agents' at once.
 - **`--wait`** blocks until the next change and prints it, with the command
   that waits on from there, as [`wait`](../04-reference/01-cli.md#wait) does.
   With nothing in time it exits 1 with `reason: "timeout"`. It's what an agent

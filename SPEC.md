@@ -2183,7 +2183,7 @@ runs, does nothing, so a hook left behind never changes or fails a turn.
 
 ```
 board whoami                                   who am I, on which board, with which token, and what I can do
-board inbox [--unread|--read] [--snoozed] [--under] [--label k=v]...   your inbox: what reached you (see [Inbox](#inbox))
+board inbox [--unread|--read] [--snoozed] [--label k=v]...   your inbox: what reached you (see [Inbox](#inbox))
 board inbox --wait <duration> [--after <cursor>]   block until it next changes
 board inbox add|remove|mark|snooze|unsnooze <id>   put an item in, take it out, read it, hide it for a while
 board inbox follow|unfollow <channel|id>       what's written in a channel, a subtree, or a thread reaches your inbox, or stops
@@ -4362,7 +4362,9 @@ next: vb inbox --wait 1m --as claude --after 9
   names. Under `inbox`, as `tasks` keeps its verbs, so one page of help says
   everything about what reaches you.
 - **Whose.** The inbox of whoever the run writes as: you, or with `--as`, that
-  profile. `--under` lists yours with your profiles', a column saying whose.
+  profile. Each is read on its own.
+- **A page that holds none and isn't the last** prints only where the rest
+  is, `(more not shown: …)`. `nothing in your inbox` is the last page's to say.
 - **A row** is the ID that names the item, its channel, who wrote its
   thread's first message and that message's first line (for a message added
   by itself, its own), then why it's there, how much is new, and for a snoozed
