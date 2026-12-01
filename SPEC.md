@@ -4345,8 +4345,9 @@ board: a thread posted in counts toward neither), 400 `invalid_cursor`, and
 501 `no_inbox` on a board that keeps none.
 
 Sync's own inbox, the raw platform events an entry received, keeps its
-routes (`/inbox/:key…`) and its handle method (`inbox(key)`): the reader's is
-under `/me`, and on the handle `inbox.items()` and what's beside it.
+routes (`/inbox/:key…`). On the handle it's `sourceEvents(key)`, beside
+`readSource`, so `inbox` there is the reader's alone: `inbox.items()` and
+what's beside it, under `/me` over HTTP.
 
 ### Inbox on each backend
 

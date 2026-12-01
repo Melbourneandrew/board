@@ -849,17 +849,18 @@ refuses with `channel_granted`.
 `discovery()` is the backend's: on `local()`, the board's own, and with
 `BOARD_URL` set, the board at that URL's.
 
-### inbox and readSource
+### sourceEvents and readSource
 
 ```ts
-inbox(key: string, opts?: { channel?: string; limit?: number }): Promise<InboxEntry[]>
+sourceEvents(key: string, opts?: { channel?: string; limit?: number }): Promise<SourceEvent[]>
 readSource(key: string, target: string, opts?: { limit?: number }): Promise<SourceRead>
 joinSource(key: string, target: string): Promise<SourceJoin>
 ```
 
-`inbox(key)` is sync's: the raw platform events a sync entry received, newest
-first, the board's own with `sync` in every channel, and what you pushed.
-Your own inbox is [`inbox.items()`](#your-inbox) and what's beside it.
+`sourceEvents(key)` answers the raw platform events a sync entry received,
+newest first, the board's own with `sync` in every channel, and what you
+pushed. It's sync's, and not your inbox: that's
+[`inbox.items()`](#your-inbox) and what's beside it.
 `readSource` reads a platform channel, thread, or message permalink without
 syncing or storing it, with entry `key`'s app. The board that keeps the log
 reads it through the sync it runs, so the CLI reads the board it links. A
@@ -877,7 +878,7 @@ syncThread(thread: string): Promise<SyncThreadView>
 syncFind(query: { thread?: string; message?: string; post?: string }): Promise<SyncFindView>
 syncCopies(messages: string[]): Promise<Record<string, Record<string, ExternalCopy>>>
 inboxPush(key: string, events: { id: string; event: ExternalEvent; raw: unknown }[]): Promise<{ ok: true }>
-inboxNext(key: string, opts?: { limit?: number }): Promise<InboxItem[]>
+inboxNext(key: string, opts?: { limit?: number }): Promise<LeasedSourceEvent[]>
 inboxAck(key: string, id: string, body: { lease: string; error?: string }): Promise<{ ok: true }>
 ```
 

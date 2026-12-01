@@ -445,6 +445,17 @@ describe('what a reader does to their inbox', () => {
   })
 })
 
+describe('the handle', () => {
+  it("keeps `inbox` for the reader's alone: sync's raw platform events are `sourceEvents(key)`", async () => {
+    const { julian } = await people()
+    // No longer a function that takes a sync entry's key: an object, with the reader's methods.
+    expect(typeof julian.inbox).toBe('object')
+    expect(Object.keys(julian.inbox).sort()).toEqual(['add', 'events', 'follow', 'follows', 'items', 'mark', 'poll', 'remove', 'snooze', 'unfollow', 'wait'])
+    // What it answered with a key, a source's events: none, on a board that syncs nothing.
+    expect(await julian.sourceEvents('slack')).toEqual([])
+  })
+})
+
 describe('what a reader follows', () => {
   it('lists the channels asked for and the threads posted in, mentioned in, or asked for, less what was left', async () => {
     const { julian, ada } = await people()

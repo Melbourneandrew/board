@@ -525,7 +525,7 @@ export const SchemaBody = z.strictObject({
 })
 
 export const SyncBody = z.object({ target: z.string().min(3).max(300) })
-export const InboxQuery = z.object({
+export const SourceEventsQuery = z.object({
   channel: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 })
@@ -1138,8 +1138,8 @@ export type SyncFindView = {
 }
 /** A message's copies, by target: where it went, or came from, on each platform. */
 export type SyncCopiesView = { copies: Record<string, Record<string, ExternalCopy>> }
-/** A platform event pulled from the caller's inbox, leased to it until it acks. */
-export type InboxItem = {
+/** A platform event pulled from a sync entry's queue, leased to the caller until it acks. */
+export type LeasedSourceEvent = {
   id: string
   key: string
   /** The platform thread: its events come one at a time, in order. */
@@ -1292,8 +1292,8 @@ export type FollowView = ({ channel: string; thread?: undefined } | { thread: st
 /** A failure: `code` to branch on, `message` to read, and `hint`, when the board knows one, for what fixes it. */
 export type ApiError = { error: { code: string; message: string; hint?: string } }
 
-/** A raw platform event, as `GET /inbox/:key` returns it. */
-export type InboxEntry = {
+/** A raw platform event a sync entry received, as `GET /inbox/:key` returns it: what `sourceEvents(key)` answers. */
+export type SourceEvent = {
   id: string
   channel: string
   createdAt: string
@@ -1394,7 +1394,7 @@ export const routes = {
   /** The caller's own post with the client ID it gave: what `POST /messages` answered, for telling a retry before posting. */
   posted: { method: 'GET', path: '/posts/:id' },
   /** Raw platform events in a sync key's inbox, newest first: the caller's own, and the board's with `sync` everywhere. */
-  inbox: { method: 'GET', path: '/inbox/:key', query: InboxQuery },
+  inbox: { method: 'GET', path: '/inbox/:key', query: SourceEventsQuery },
   /** Pushes platform events into the caller's inbox for a sync key, deduplicated by their platform IDs. */
   inboxPush: { method: 'POST', path: '/inbox/:key', body: InboxPushBody },
   /** The caller's next inbox events, leased to it, one platform thread at a time and in order. */

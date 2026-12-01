@@ -6,7 +6,7 @@ import { externalMessageKey, isThreadTarget } from '../contract/external.ts'
 import type { ExternalAuthor, ExternalEvent, ExternalFile, ExternalLink, Origin } from '../contract/external.ts'
 import { fileSize, importedFileName, typeOf } from '../contract/files.ts'
 import { ATTACHMENT_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX, IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, toStorable, type Attachment } from '../contract/schemas.ts'
-import type { BoardEventView, InboxItem, LinkView, MessageView, SyncThreadView } from '../api/routes.ts'
+import type { BoardEventView, LeasedSourceEvent, LinkView, MessageView, SyncThreadView } from '../api/routes.ts'
 import type { Method, Protocol } from '../api/protocol.ts'
 import { afterRetry } from '../server/attempts.ts'
 import type { Caller, InboxDelivery, ProtocolMethods } from '../server/backend.ts'
@@ -420,7 +420,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     return ran
   }
 
-  async function runItem(key: string, item: InboxItem) {
+  async function runItem(key: string, item: LeasedSourceEvent) {
     let error: string | undefined
     try {
       await inbound(key, { event: item.event, raw: item.raw }, { id: item.id, attempt: item.attempt + 1 })

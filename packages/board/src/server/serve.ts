@@ -20,7 +20,7 @@ import {
   InboxAckBody,
   InboxNextQuery,
   InboxPushBody,
-  InboxQuery,
+  SourceEventsQuery,
   InboxItemsQuery,
   InboxEventsQuery,
   AddInboxItemBody,
@@ -260,7 +260,7 @@ async function inputOf(name: Method, request: Request, url: URL, params: Record<
     case 'inboxAck':
       return { key, id, ...InboxAckBody.parse(await body()) }
     case 'inbox':
-      return { key, ...InboxQuery.parse(queryObject(url)) }
+      return { key, ...SourceEventsQuery.parse(queryObject(url)) }
     case 'inboxItems':
       return InboxItemsQuery.parse(queryObject(url))
     case 'inboxEvents': {

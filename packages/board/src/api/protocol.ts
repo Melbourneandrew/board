@@ -44,16 +44,16 @@ import type {
   Explanation,
   EventsQuery,
   InboxAckBody,
-  InboxEntry,
+  SourceEvent,
   InboxEventsPage,
   InboxEventsQuery,
-  InboxItem,
+  LeasedSourceEvent,
   InboxItemsQuery,
   InboxItemView,
   InboxPage,
   InboxNextQuery,
   InboxPushBody,
-  InboxQuery,
+  SourceEventsQuery,
   LinkedQuery,
   LabelBody,
   MarkInboxItemBody,
@@ -247,10 +247,10 @@ export type Protocol = {
   /** Platform events into the caller's inbox, deduplicated by their platform IDs. */
   inboxPush: { input: Key & Input<typeof InboxPushBody>; output: { ok: true } }
   /** The caller's next inbox events, leased, one platform thread at a time and in order. */
-  inboxNext: { input: Key & Input<typeof InboxNextQuery>; output: { items: InboxItem[] } }
+  inboxNext: { input: Key & Input<typeof InboxNextQuery>; output: { items: LeasedSourceEvent[] } }
   inboxAck: { input: Key & Id & Input<typeof InboxAckBody>; output: { ok: true } }
   /** Raw platform events, newest first, for debugging sync. */
-  inbox: { input: Key & Input<typeof InboxQuery>; output: { events: InboxEntry[] } }
+  inbox: { input: Key & Input<typeof SourceEventsQuery>; output: { events: SourceEvent[] } }
 }
 
 export type Method = keyof Protocol

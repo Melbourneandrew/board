@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import type { BoardEventView, Explanation, GrantInput, GrantWriteOptions, InboxEntry, Me, MessageView, SchemaInput, SyncedView, TaskView } from '../../api/routes.ts'
+import type { BoardEventView, Explanation, GrantInput, GrantWriteOptions, SourceEvent, Me, MessageView, SchemaInput, SyncedView, TaskView } from '../../api/routes.ts'
 // `@vercel/board/access`, in an app of yours.
 import { compileAccess } from '../../server/access.ts'
 import { board, BoardError, type Attachment, type EventsState, type ExplainPrincipal, type PostOptions, type ScheduleTiming } from '../../server/index.default.ts'
@@ -288,7 +288,7 @@ export const loadThread = (id: string) =>
     set((s) => store.merge(s, [root, ...replies]))
   })
 
-export const loadInbox = (key: string): Promise<InboxEntry[]> => team.inbox(key, { limit: 100 })
+export const loadInbox = (key: string): Promise<SourceEvent[]> => team.sourceEvents(key, { limit: 100 })
 
 /** Threads a filtered view asks the board for, and how many of them it reads whole. */
 const FILTERED = 50

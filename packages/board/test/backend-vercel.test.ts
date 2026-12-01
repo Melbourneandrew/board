@@ -2934,8 +2934,8 @@ describe('vercel()', () => {
     const author = { id: 'slack:user:U1', handle: 'jb', name: 'Julián', avatar: null, isBot: false }
     const pushed = (channel: string, message: string) => ({ id: `${channel}/${message}`, event: { kind: 'message' as const, channel, thread: `${channel}:1`, subthread: null, message, isRoot: true, text: 'hi', context: null, author }, raw: null })
     await pong.inboxPush('slack', [pushed('slack:C1', '1'), pushed('slack:C2', '1'), pushed('slack:C2', '2')])
-    expect((await pong.inbox('slack', { channel: 'slack:C1', limit: 1 })).map((entry) => entry.id)).toEqual(['slack:C1/1'])
-    expect((await pong.inbox('slack', { limit: 2 })).map((entry) => entry.id)).toEqual(['slack:C2/2', 'slack:C2/1'])
+    expect((await pong.sourceEvents('slack', { channel: 'slack:C1', limit: 1 })).map((entry) => entry.id)).toEqual(['slack:C1/1'])
+    expect((await pong.sourceEvents('slack', { limit: 2 })).map((entry) => entry.id)).toEqual(['slack:C2/2', 'slack:C2/1'])
   })
 
   it('says when an inbox event was pushed as an ISO time, from the milliseconds the API answers', async () => {
@@ -2945,7 +2945,7 @@ describe('vercel()', () => {
     const author = { id: 'slack:user:U1', handle: 'jb', name: 'Julián', avatar: null, isBot: false }
     const before = Date.now()
     await pong.inboxPush('slack', [{ id: 'e1', event: { kind: 'message' as const, channel: 'slack:C1', thread: 'slack:C1:1', subthread: null, message: '1', isRoot: true, text: 'hi', context: null, author }, raw: null }])
-    const [entry] = await pong.inbox('slack')
+    const [entry] = await pong.sourceEvents('slack')
     expect(entry!.createdAt).toBe(new Date(entry!.createdAt).toISOString())
     expect(Date.parse(entry!.createdAt)).toBeGreaterThanOrEqual(before)
   })

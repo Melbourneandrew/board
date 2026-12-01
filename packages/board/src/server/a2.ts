@@ -13,7 +13,7 @@ import { type Actor, type ExternalCopy, type Message } from '../contract/folds.t
 import { importedHandle, shownName, userIdOf } from '../contract/profiles.ts'
 import { extractMentions, isEmail, replaceMentions } from '../contract/mentions.ts'
 import { ATTACHMENT_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX, IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, platformAvatar, RemoteWatcherId, type Labels } from '../contract/schemas.ts'
-import { CHANNELS_LIMIT_DEFAULT, INBOX_EVENT_ID_MAX, REGISTERED_WATCHERS_MAX, type Discovery, type InboxEntry, type Me, type ScheduleView } from '../api/routes.ts'
+import { CHANNELS_LIMIT_DEFAULT, INBOX_EVENT_ID_MAX, REGISTERED_WATCHERS_MAX, type Discovery, type SourceEvent, type Me, type ScheduleView } from '../api/routes.ts'
 import type { Protocol } from '../api/protocol.ts'
 import { FULL_ACCESS, parseCan, type Access, type Permission } from './access.ts'
 import { authenticates, type Granted } from './auth.ts'
@@ -1161,13 +1161,13 @@ function build(options: A2Options, binding: BoardBinding) {
       // x-board-can reads, as a sandbox's policy never reaches them.
       const { principal } = (await needSync(caller, 'read an inbox', true))
       const everywhere = principal.access.everywhere('sync')
-      const entries: InboxEntry[] = []
+      const entries: SourceEvent[] = []
       if (everywhere) {
         const channels = channel !== undefined ? [channel] : Object.keys((await inboxes.state(inboxesReducer)).state).filter((found) => found.startsWith(`${key}:`))
         for (const found of channels)
           for (const event of await inboxServer.session(inboxSession(found)).history())
             if (event.type === 'external.received' && event.payload.sync === key)
-              entries.push({ id: event.id, channel: found, createdAt: new Date(event.createdAt).toISOString(), sync: key, event: event.payload.event, raw: rawOf(event.payload) } as InboxEntry)
+              entries.push({ id: event.id, channel: found, createdAt: new Date(event.createdAt).toISOString(), sync: key, event: event.payload.event, raw: rawOf(event.payload) } as SourceEvent)
       }
       const pushers = new Set([principal.id, ...(everywhere ? Object.keys((await registry.state()).byOwner) : [])])
       for (const pusher of pushers)
@@ -1175,7 +1175,7 @@ function build(options: A2Options, binding: BoardBinding) {
           const pushed = event.payload as { inbox?: string; event?: { sync: string; event: PlatformEvent } & KeptRaw }
           if (event.type !== 'watch.matched' || pushed.inbox !== key || !pushed.event) continue
           if (channel !== undefined && pushed.event.event.channel !== channel) continue
-          entries.push({ id: event.id, channel: pushed.event.event.channel, createdAt: new Date(event.createdAt).toISOString(), sync: pushed.event.sync, event: pushed.event.event, raw: rawOf(pushed.event) } as InboxEntry)
+          entries.push({ id: event.id, channel: pushed.event.event.channel, createdAt: new Date(event.createdAt).toISOString(), sync: pushed.event.sync, event: pushed.event.event, raw: rawOf(pushed.event) } as SourceEvent)
         }
       return { events: entries.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)).slice(0, limit ?? 50) }
     },
