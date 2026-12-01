@@ -617,15 +617,46 @@ describe('what changes in an inbox', () => {
 
   it('says an item was removed only to a caller that may read where it was', async () => {
     const board = testBoard()
-    const { julian, ada } = await people(board)
+    const { ada, claude } = await people(board)
+    await claude.post('general', 'hello')
     const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
-    // Julian again, as a proxy holding his token narrows it: to another channel, and to this one.
-    const narrowed = async (can: string) => createBoardClient({ url: BOARD_URL, token: await personToken('u_julian'), fetch, profile: null, headers: { 'x-board-can': can } })
-    const root = await ada.post('dev', `@[${JULIAN}] one`)
-    const { cursor } = await julian.inbox.items()
-    await julian.inbox.remove(root.id)
+    // Claude again, as a proxy holding its token narrows it: to another channel, and to this one.
+    const narrowed = async (can: string) => createBoardClient({ url: BOARD_URL, token: await personToken('u_julian'), fetch, profile: 'claude', headers: { 'x-board-can': can } })
+    const root = await ada.post('dev', `@[${CLAUDE}] one`)
+    const { cursor } = await claude.inbox.items()
+    await claude.inbox.remove(root.id)
     expect((await (await narrowed('ops=read')).inbox.poll({ after: cursor })).events).toEqual([])
     expect((await (await narrowed('dev=read')).inbox.poll({ after: cursor })).events).toMatchObject([{ type: 'inbox.removed', thread: root.id }])
+  })
+
+  it('gives a caller narrowed with `can` the inbox of the profile it writes as, and none when it names no profile', async () => {
+    const board = testBoard()
+    const { julian, ada, claude } = await people(board)
+    await claude.post('general', 'hello')
+    const root = await ada.post('dev', `@[${JULIAN}] @[${CLAUDE}] one for each`)
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
+    const narrowed = async (profile: string | null) => createBoardClient({ url: BOARD_URL, token: await personToken('u_julian'), fetch, profile, headers: { 'x-board-can': 'dev=read' } })
+    // As Julian himself, narrowed, it would be reading his own inbox: every part of it is refused.
+    const me = await narrowed(null)
+    const refused = { status: 403, code: 'forbidden' }
+    await expect(me.inbox.items()).rejects.toMatchObject(refused)
+    await expect(me.inbox.poll()).rejects.toMatchObject(refused)
+    await expect(me.inbox.add(root.id)).rejects.toMatchObject(refused)
+    await expect(me.inbox.mark(root.id)).rejects.toMatchObject(refused)
+    await expect(me.inbox.snooze(root.id, null)).rejects.toMatchObject(refused)
+    await expect(me.inbox.remove(root.id)).rejects.toMatchObject(refused)
+    await expect(me.inbox.follow({ channel: 'dev' })).rejects.toMatchObject(refused)
+    await expect(me.inbox.unfollow({ channel: 'dev' })).rejects.toMatchObject(refused)
+    await expect(me.inbox.follows()).rejects.toMatchObject(refused)
+    const stream = me.inbox.events()[Symbol.asyncIterator]()
+    await expect(stream.next()).rejects.toMatchObject(refused)
+    // His inbox is as it was.
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    // As his agent, narrowed the same way, it has the agent's own.
+    const agent = await narrowed('claude')
+    expect(await glance(agent)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect(await agent.inbox.mark(root.id)).toMatchObject({ reader: CLAUDE, unread: 0 })
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
   })
 
   it('holds a read until the next change, and answers nothing when none comes', async () => {

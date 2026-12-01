@@ -677,6 +677,10 @@ to one item between two reads are one event. `inbox.removed` is one its reader
 took out, told only to a caller that may read where it was. The cursors are
 the inbox's own, not the board's.
 
+A request narrowed with `x-board-can` has the inbox of the profile it writes
+as. With no `x-board-profile` it would be reading its principal's own, and
+every route here answers 403 `forbidden`.
+
 Errors: 404 `message_not_found` and `not_in_inbox`, 400 `too_many_follows`
 past what a board lets one reader follow (200 channels and subtrees, and 500
 threads asked for, on `local()`), 400 `invalid_cursor`, and 501 on a board

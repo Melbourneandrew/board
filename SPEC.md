@@ -4231,7 +4231,11 @@ for await (const event of claude.inbox.events()) {
   agent's (`team.as('claude')`, `--as claude`). Nobody reads another
   principal's. A profile's is its own, apart from its principal's and from
   every other profile's: its own items, its own cursor, and no read of two at
-  once. Platform users have none: they're told on their platform.
+  once. A caller narrowed with a `can` has the inbox of the profile it writes
+  as: `team.as('fixer', { can })` is fixer's, with what it can't read left
+  out. One that names no profile would be reading its principal's own, so it
+  has none: every inbox route answers it 403 `forbidden`. Platform users have
+  none: they're told on their platform.
 - **An item says** its `thread` (the root's ID), the `message` it is when it
   was added by itself (null for a thread), its `reader`, the thread's `first`
   message and its `last` (the newest, or the message itself), how many of the

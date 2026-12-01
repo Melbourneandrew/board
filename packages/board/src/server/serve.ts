@@ -73,7 +73,7 @@ import { SYNC, type Caller, type InboxDelivery, type ProtocolMethods, type SelfC
 import { hostTrusted, type Board, type BoardContext } from './board.ts'
 import { derivedId, sha256 } from '../client/ids.ts'
 import { claimsOf, KNOWN_AGENTS, viaOf } from './actors.ts'
-import { importedHandle, userIdOf } from '../contract/profiles.ts'
+import { actorParts, importedHandle, userIdOf } from '../contract/profiles.ts'
 import type { CallerRequest } from './auth.ts'
 import { avatarSvg } from './avatars.ts'
 import { badRequest, batchTooLarge, forbidden, HttpError, json, notFound, toErrorResponse } from './errors.ts'
@@ -428,6 +428,20 @@ export async function createServe(context: BoardContext): Promise<Serve> {
     'identity' in caller ? caller.identity.principal.access : caller.can !== undefined ? FULL_ACCESS.narrow(parseCan(caller.can)) : null
   /** Whether `caller` is narrowed with a `can`: a request's x-board-can, or a handle's from `as()`. */
   const narrowed = (caller: Caller) => ('identity' in caller ? caller.identity.principal.scope !== undefined : caller.can !== undefined)
+
+  /** The methods of a caller's own inbox. */
+  const INBOX_METHODS: ReadonlySet<string> = new Set(['inboxItems', 'inboxEvents', 'addInboxItem', 'removeInboxItem', 'markInboxItem', 'snoozeInboxItem', 'follow', 'unfollow', 'follows'])
+
+  /**
+   * An inbox is its actor's own. A caller narrowed with a `can` has the inbox of the profile it
+   * writes as: `as('fixer', { can })` is fixer's. With no profile it would be reading its
+   * principal's own, which isn't a narrowed caller's to read, so there it has none.
+   */
+  function ownInbox(caller: Caller): void {
+    if (!narrowed(caller)) return
+    const profile = 'identity' in caller ? actorParts(caller.identity.actor.id).profile : (caller.profile ?? null)
+    if (profile === null) throw forbidden("a caller narrowed with `can` has the inbox of the profile it writes as, and this one names none: its principal's inbox isn't its to read")
+  }
 
   /**
    * Whether board() may work for a write of `caller`'s that lands in `channel`, or in the thread of
@@ -1073,6 +1087,7 @@ export async function createServe(context: BoardContext): Promise<Serve> {
         return backend.inbox(caller, query, signal)
       }
       default: {
+        if (INBOX_METHODS.has(name)) ownInbox(caller)
         const method = backend[name] as unknown
         if (typeof method !== 'function') throw notFound(`no route: ${name}`)
         return (method as (caller: Caller, input: unknown, signal: AbortSignal) => Promise<unknown>).call(backend, caller, input, signal)
@@ -1122,6 +1137,7 @@ export async function createServe(context: BoardContext): Promise<Serve> {
   async function sse<Name extends 'events' | 'inboxEvents'>(name: Name, caller: Caller, query: Protocol[Name]['input'], request: Request, identify: (() => Promise<Caller>) | null): Promise<Response> {
     // The board's feed as `board` events, an inbox's as `inbox` events.
     const kind = name === 'events' ? 'board' : 'inbox'
+    if (name === 'inboxEvents') ownInbox(caller)
     type Page = { events: readonly { cursor: string }[]; cursor: string }
     const read = (as: Caller, input: object, signal: AbortSignal) => (backend[name] as (caller: Caller, input: object, signal: AbortSignal) => Promise<Page>).call(backend, as, input, signal)
     // The first page now, so a bad cursor or a refusal answers as an error instead of a stream.
