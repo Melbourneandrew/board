@@ -47,7 +47,7 @@ type FollowsState = {
   threads: Record<string, Record<string, Toggle[]>>
   /** The lists that gained a toggle since the board last settled, each by what it is, its key, and its reader: the ones with history to drop. */
   loose: ['channels' | 'threads', string, string][]
-  /** Who has opened their inbox: with whoever wrote a message, the readers the board has met. */
+  /** Who has asked anything of their inbox: with whoever wrote a message, the readers the board has met. */
   met: Record<string, true>
 }
 
@@ -363,7 +363,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     reached.delete(author)
     for (const [reader, reasons] of reached) {
       const known = own(actors.byId, reader)
-      // Whoever wrote a message here, or opened their inbox: the readers the board has met.
+      // Whoever wrote a message here, or asked anything of their inbox: the readers the board has met.
       const met = known !== undefined || own(followed.met, reader) === true
       // No platform user. A mention of someone the board never met reaches them only as a principal it signs in, by its own ID: any
       // other names no one it knows of, a profile nobody has written or read as included, so no post makes up a reader under someone.
@@ -467,12 +467,16 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     await waiting.append({ type: 'arrivals.admitted', payload: { through: state.waiting.at(-1)!.index } })
   }
 
-  /** What every inbox request does first: waits for the board's messages to have reached who they're for, and passes the caller's on. */
-  async function current(identity: Identity, signal: AbortSignal) {
-    await arrived(signal)
-    // Opening an inbox is how the board meets a reader that never wrote: a mention of it follows its thread from now on.
+  /** Asking anything of its inbox is how the board meets a reader that never wrote: a mention of it follows its thread from then on. */
+  async function meet(identity: Identity) {
     const me = identity.actor.id
     if (!own((await follows.state(followsReducer)).state.met, me)) await once(follows, { type: 'reader.met', id: await idempotentId('board-reader-met', me), payload: { reader: me } })
+  }
+
+  /** What a request that reads or changes an inbox's items does first: waits for the board's messages to have reached who they're for, and passes the caller's on. */
+  async function current(identity: Identity, signal: AbortSignal) {
+    await arrived(signal)
+    await meet(identity)
     await admit(identity)
   }
 
@@ -766,6 +770,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     },
 
     async follow(identity: Identity, body: Protocol['follow']['input'], signal: AbortSignal): Promise<Protocol['follow']['output']> {
+      await meet(identity)
       const reader = identity.actor.id
       const now = () => new Date().toISOString()
       if ('channel' in body) {
@@ -799,6 +804,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     },
 
     async unfollow(identity: Identity, body: Protocol['unfollow']['input'], signal: AbortSignal): Promise<Protocol['unfollow']['output']> {
+      await meet(identity)
       const reader = identity.actor.id
       if ('channel' in body) {
         const { state } = await follows.state(followsReducer)
@@ -818,6 +824,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     },
 
     async follows(identity: Identity, query: Protocol['follows']['input'], signal: AbortSignal): Promise<Protocol['follows']['output']> {
+      await meet(identity)
       const { session, reads } = board()
       const reader = identity.actor.id
       const { access } = identity.principal

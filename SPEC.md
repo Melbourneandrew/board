@@ -4270,8 +4270,9 @@ A message reaches an inbox when it's posted, for each of these that holds:
   to them. Unfollowing is the way out, and a later mention follows it again.
   One that never reaches them (a `noSync` message naming a principal, a
   channel they can't read) follows nothing. Nor does a mention of someone the
-  board hasn't met, who neither wrote a message nor opened their inbox: it
-  follows the thread once they read it, from then on. So a message that names
+  board hasn't met, who neither wrote a message nor asked anything of their
+  inbox, a read or a follow: it follows the thread once they read it, from
+  then on. So a message that names
   IDs nobody holds makes no later reply a write for any of them. What a mention followed counts
   toward no limit on follows.
 - **A mention always arrives,** in a thread its reader left, and in a channel

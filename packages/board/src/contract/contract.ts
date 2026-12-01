@@ -403,7 +403,7 @@ export const readersContract = contract({
      * a reader's follows and unfollows of one thing up to there, only the last decides anything more.
      */
     'follows.settled': z.object({ through: At }),
-    /** (server) `reader` opened its inbox for the first time: the board has met it, whether or not it ever writes a message. */
+    /** (server) `reader` asked something of its inbox for the first time, a read or a follow: the board has met it, whether or not it ever writes a message. */
     'reader.met': z.object({ reader: Reader }),
     /**
      * (server) Message `arrived` reached `reader`, in the thread rooted at `thread`, for `reasons`:

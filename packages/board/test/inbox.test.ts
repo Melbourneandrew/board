@@ -120,6 +120,12 @@ describe('what reaches an inbox', () => {
     expect((await glance(julian))[0]).toEqual({ thread: again.id, message: null, reasons: ['mention', 'thread'], unread: 2 })
     // Whoever signs in with the other ID finds the mention, and nothing written for them since: no reply was a write for an ID nobody held.
     expect(await glance(await as(board, 'u_nobody'))).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    // Following something is asking of one's inbox too: the board has met whoever did, with no read of theirs.
+    const eve = await as(board, 'u_eve')
+    await eve.inbox.follow({ channel: 'ops' })
+    const forEve = await ada.post('dev', '@[vercel:user:u_eve] one for you')
+    await ada.reply(forEve.id, 'and its answer')
+    expect(await glance(eve)).toEqual([{ thread: forEve.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
     // And someone who followed the thread and left it before they read the mention stays out of it.
     const grace = await as(board, 'u_grace')
     const hers = await ada.post('dev', '@[vercel:user:u_grace] one for you')
