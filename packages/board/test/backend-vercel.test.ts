@@ -154,7 +154,7 @@ describe('vercel()', () => {
       "inbox: hides a snoozed item until something arrives in it, or its reader ends the snooze": 'skipped',
       "inbox: lists an inbox by its threads' labels, a page at a time, the item that changed last first": 'skipped',
       "inbox: says what changed in an inbox after a cursor: an item as it is now, and one its reader removed": 'skipped',
-      "inbox: reads a principal's inbox with its profiles' under it, and keeps what's kept on the board out of a principal's own": 'skipped',
+      "inbox: keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own": 'skipped',
       "inbox: names an item by any message of its thread, and answers 404 for a message that names none, or that its reader can't read": 'skipped',
       'grants: grants a principal, lists it, and revokes it': 'passed',
       'grants: makes another grant for the same principals, and changes one by its ID': 'passed',

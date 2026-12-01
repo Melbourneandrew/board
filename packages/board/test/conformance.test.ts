@@ -96,7 +96,7 @@ const INBOX = [
   'hides a snoozed item until something arrives in it, or its reader ends the snooze',
   "lists an inbox by its threads' labels, a page at a time, the item that changed last first",
   'says what changed in an inbox after a cursor: an item as it is now, and one its reader removed',
-  "reads a principal's inbox with its profiles' under it, and keeps what's kept on the board out of a principal's own",
+  "keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own",
   "names an item by any message of its thread, and answers 404 for a message that names none, or that its reader can't read",
 ]
 const NO_PROFILES = "this handle's profiles are principals of their own, and what this run posts is kept on the board, which reaches only a profile's inbox"

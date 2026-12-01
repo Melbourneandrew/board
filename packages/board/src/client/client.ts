@@ -313,8 +313,6 @@ export type InboxQuery = {
   read?: boolean
   /** The snoozed ones, which a list leaves out otherwise. */
   snoozed?: boolean
-  /** With the inboxes of every actor under you: your agents'. */
-  under?: boolean
   /** Those whose thread's root has each label: `{ 'board.task': 'blocked' }` or `['board.task=blocked']`. */
   label?: Record<string, string> | string[]
   /** A page's `older`: the page before it. */
@@ -435,7 +433,7 @@ export function createBoardClient(options: ClientOptions) {
     return call<EventsPage>('GET', `/events${queryString(query)}`, signal ? { signal } : {})
   }
 
-  async function inboxPoll(query: { after?: string; wait?: number; under?: boolean } = {}, signal?: AbortSignal): Promise<InboxEventsPage> {
+  async function inboxPoll(query: { after?: string; wait?: number } = {}, signal?: AbortSignal): Promise<InboxEventsPage> {
     return call<InboxEventsPage>('GET', `/me/inbox/events${queryString(query)}`, signal ? { signal } : {})
   }
 
@@ -883,8 +881,8 @@ export function createBoardClient(options: ClientOptions) {
        * A page of your inbox, the item that changed last first: the threads that reached you (a
        * mention, a thread or a channel you follow) and what you added. `unread` keeps the unread
        * ones, and `read` the read ones; `label`, those whose thread's root has each label;
-       * `snoozed`, the snoozed ones instead; `under` adds the inboxes of the actors under you, your
-       * agents'. `older` reads the page before, as `before`.
+       * `snoozed`, the snoozed ones instead. It's your own: an agent's is `team.as('claude').inbox`.
+       * `older` reads the page before, as `before`.
        */
       items: (query: InboxQuery = {}) => call<InboxPage>('GET', `/me/inbox${queryString(query)}`),
       /** Puts a thread in your inbox, by its root, or one message by itself: a reply by its own ID, a root with `message`. Adding follows nothing. */
@@ -905,7 +903,7 @@ export function createBoardClient(options: ClientOptions) {
       /** One read of what changed in your inbox after `after`: `wait` holds it, in seconds, for the first change. */
       poll: inboxPoll,
       /** Changes to your inbox as they happen, from `after` or from now: it reconnects from the last one seen, and tells `onState` whether it's live or retrying. */
-      async *events(query: { after?: string; under?: boolean } = {}, opts: EventsOptions = {}): AsyncGenerator<InboxEventView> {
+      async *events(query: { after?: string } = {}, opts: EventsOptions = {}): AsyncGenerator<InboxEventView> {
         let after = query.after
         let failures = 0
         const state = eventsState(opts.onState)
@@ -936,7 +934,7 @@ export function createBoardClient(options: ClientOptions) {
         }
       },
       /** The next change to your inbox after `after` (default: now), or null on timeout. */
-      async wait(query: { after?: string; under?: boolean } = {}, opts: WaitOptions = {}): Promise<InboxEventView | null> {
+      async wait(query: { after?: string } = {}, opts: WaitOptions = {}): Promise<InboxEventView | null> {
         const deadline = Date.now() + duration(opts.timeout ?? '30m')
         let failures = 0
         // An outage isn't an answer: a poll that failed for it goes again after a backoff, until the deadline.

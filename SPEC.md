@@ -4217,8 +4217,8 @@ await team.inbox.remove('833')
 const claude = team.as('claude') // an agent's own inbox
 const next = await claude.inbox.wait({}, { timeout: '30m' }) // the next change, or null
 
-for await (const event of team.inbox.events({ under: true })) {
-  // yours and your agents', each item saying whose
+for await (const event of claude.inbox.events()) {
+  // each change to it, as it happens
 }
 ```
 
@@ -4229,9 +4229,9 @@ for await (const event of team.inbox.events({ under: true })) {
   added by itself is an item of its own, beside its thread's.
 - **Whose it is.** An inbox is an actor's: yours, or with a profile, that
   agent's (`team.as('claude')`, `--as claude`). Nobody reads another
-  principal's. `under` reads a principal's own with those of every profile
-  under it, each item naming its `reader`, so one read follows a person and
-  their agents. Platform users have none: they're told on their platform.
+  principal's. A profile's is its own, apart from its principal's and from
+  every other profile's: its own items, its own cursor, and no read of two at
+  once. Platform users have none: they're told on their platform.
 - **An item says** its `thread` (the root's ID), the `message` it is when it
   was added by itself (null for a thread), its `reader`, the thread's `first`
   message and its `last` (the newest, or the message itself), how many of the
@@ -4259,7 +4259,10 @@ A message reaches an inbox when it's posted, for each of these that holds:
   its thread for them from that message on: what's written next is the answer
   to them. Unfollowing is the way out, and a later mention follows it again.
   One that never reaches them (a `noSync` message naming a principal, a
-  channel they can't read) follows nothing. What a mention followed counts
+  channel they can't read) follows nothing. Nor does a mention of someone the
+  board hasn't met, who neither wrote a message nor opened their inbox: it
+  follows the thread once they read it, from then on. So a message that names
+  IDs nobody holds makes no later reply a write for any of them. What a mention followed counts
   toward no limit on follows.
 - **A mention always arrives,** in a thread its reader left, and in a channel
   they don't follow.
@@ -4284,8 +4287,8 @@ A message reaches an inbox when it's posted, for each of these that holds:
 - **Who a mention reaches.** An actor the board has met. One it hasn't is
   reached only as a principal it signs in, by its own ID (a person, a
   deployment, a workflow), who finds it there when they first look. Any other
-  ID names no one, a profile nobody has written as included, so no post makes
-  up a reader under someone.
+  ID names no one, a profile nobody has written or read as included, so no
+  post makes up a reader under someone.
 
 ### What a reader does
 
@@ -4321,8 +4324,8 @@ mark #812                                   → still listed, as read
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | `/me/inbox` | A page of the caller's inbox: `{ items, cursor, older }`. `unread` (the unread ones) or `read` (the read ones), `snoozed` (the snoozed ones instead), `under`, `label` (repeated, each on the thread's root), `limit` (50, at most 500), and `before`, a page's `older` |
-| GET | `/me/inbox/events` | What changed after `after`, a `cursor` an inbox read answered, or from now: `{ events, cursor }`. SSE when `Accept: text/event-stream`, otherwise a long-poll with `wait=<s>`, as `/events`. Takes `under` |
+| GET | `/me/inbox` | A page of the caller's inbox: `{ items, cursor, older }`. `unread` (the unread ones) or `read` (the read ones), `snoozed` (the snoozed ones instead), `label` (repeated, each on the thread's root), `limit` (50, at most 500), and `before`, a page's `older`. A page may hold fewer items than its `limit`, even none, and not be the last: a narrowed read looks at a set number of items and answers what it found. `older` is null on the last page, and only there |
+| GET | `/me/inbox/events` | What changed after `after`, a `cursor` an inbox read answered, or from now: `{ events, cursor }`. SSE when `Accept: text/event-stream`, otherwise a long-poll with `wait=<s>`, as `/events` |
 | POST | `/me/inbox` | `{ id, message? }`: adds a thread, or one message by itself. Needs `read` where it is. Answers `{ item }` |
 | POST | `/me/inbox/remove` | `{ id }`. Answers `{ removed }`, false when there was no such item |
 | POST | `/me/inbox/read` | `{ id, unread? }`. Answers `{ item }` |
@@ -4360,9 +4363,9 @@ what's beside it, under `/me` over HTTP.
   (`follows.settled`): of a reader's follows and unfollows of one thing up to
   there, only the last decides anything more, and the rest are dropped, with a
   channel its reader left. A post reads what's followed now, not everything
-  that ever was. Session `reader:<principal>` holds the
-  inboxes of a principal and each of its profiles, in one order, which is what
-  `under` reads and what an inbox's cursor counts. A consumer of the board's
+  that ever was. Session `reader:<actor>` holds one actor's inbox,
+  in the order an inbox's cursor counts: a principal's and each of its
+  profiles' are sessions of their own, as Vercel's API keeps them. A consumer of the board's
   log, `board-arrivals`, takes each post in order on one lane, works out who
   it reaches (who it mentions, who follows its channel, and who follows its
   thread: whoever posted in it, read from the thread's own messages, and
@@ -4414,8 +4417,8 @@ and writes to it as itself. Everything a run posts is kept on the board
   changed last first.
 - Its changes after a cursor say an item as it is now, and one its reader
   removed.
-- A principal's inbox reads with its profiles' under it, and what's kept on
-  the board stays out of a principal's own.
+- A profile's inbox is apart from its principal's, and what's kept on the
+  board stays out of a principal's own.
 - A message names its thread's item, and one that names none, or that its
   reader can't read, is 404.
 

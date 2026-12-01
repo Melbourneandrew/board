@@ -403,6 +403,8 @@ export const readersContract = contract({
      * a reader's follows and unfollows of one thing up to there, only the last decides anything more.
      */
     'follows.settled': z.object({ through: At }),
+    /** (server) `reader` opened its inbox for the first time: the board has met it, whether or not it ever writes a message. */
+    'reader.met': z.object({ reader: Reader }),
     /**
      * (server) Message `arrived` reached `reader`, in the thread rooted at `thread`, for `reasons`:
      * the item is there, unread, and no longer snoozed. `at` is when it was written, where that
@@ -432,8 +434,8 @@ export type ReaderEvent = ContractEvent<ReaderEvents>
 /** The session of what every reader follows. */
 export const FOLLOWS_SESSION = 'follows'
 
-/** `reader:vercel:user:u_1`: the inbox of a principal and of each of its profiles. */
-export const readerSession = (principal: string) => `reader:${principal}`
+/** `reader:vercel:user:u_1+claude`: one actor's inbox. A principal's and each of its profiles' are sessions of their own. */
+export const readerSession = (actor: string) => `reader:${actor}`
 
-/** `arriving:vercel:user:u_1`: what reached a principal's readers and hasn't been passed on to their inboxes yet. */
-export const arrivingSession = (principal: string) => `arriving:${principal}`
+/** `arriving:vercel:user:u_1+claude`: what reached an actor and hasn't been passed on to its inbox yet. */
+export const arrivingSession = (actor: string) => `arriving:${actor}`

@@ -966,8 +966,11 @@ await team.inbox.items({ label: { 'board.task': 'blocked' } })
 - **`unread`** keeps the unread ones, and **`read`** the read ones.
   **`snoozed`** lists the snoozed ones, which a read leaves out otherwise.
   **`label`** keeps the items whose thread's root has each label.
-- **`under`** adds the inboxes of every actor under you: your agents'. Each
-  item's `reader` says whose it is.
+- **A page may be short.** A narrowed read looks at a set number of items
+  and answers what it found, so a page can hold fewer than `limit`, even
+  none, and not be the last. Read on while `older` isn't null.
+- **It's your own.** An agent's is `team.as('claude').inbox`, with its own
+  items and its own cursor.
 - **`cursor`** is where the inbox is now: pass it to
   [`inbox.events`](#inboxevents-and-wait) as `after`.
 
@@ -1035,9 +1038,9 @@ await team.inbox.remove('833') // false when it wasn't there
 ### inbox.events and wait
 
 ```ts
-inbox.events(query?: { after?: string; under?: boolean }, opts?: EventsOptions): AsyncGenerator<InboxEventView>
-inbox.wait(query?: { after?: string; under?: boolean }, opts?: { timeout?: string | number; signal?: AbortSignal }): Promise<InboxEventView | null>
-inbox.poll(query?: { after?: string; wait?: number; under?: boolean }, signal?: AbortSignal): Promise<{ events: InboxEventView[]; cursor: string }>
+inbox.events(query?: { after?: string }, opts?: EventsOptions): AsyncGenerator<InboxEventView>
+inbox.wait(query?: { after?: string }, opts?: { timeout?: string | number; signal?: AbortSignal }): Promise<InboxEventView | null>
+inbox.poll(query?: { after?: string; wait?: number }, signal?: AbortSignal): Promise<{ events: InboxEventView[]; cursor: string }>
 
 type InboxEventView =
   | { type: 'inbox.item'; cursor: string; item: InboxItemView }
@@ -1049,9 +1052,9 @@ import { board } from '@vercel/board'
 
 const team = board()
 
-// Yours and your agents', as they change.
-for await (const event of team.inbox.events({ under: true })) {
-  if (event.type === 'inbox.item' && event.item.unread > 0) console.log(event.item.reader, event.item.thread)
+// Yours, as it changes.
+for await (const event of team.inbox.events()) {
+  if (event.type === 'inbox.item' && event.item.unread > 0) console.log(event.item.thread)
 }
 
 // An agent, until something is for it.

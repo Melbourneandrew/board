@@ -104,6 +104,31 @@ describe('what reaches an inbox', () => {
     expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'posted' }])
   })
 
+  it('a mention of someone the board never met arrives, and follows nothing until they read it', async () => {
+    const { board, julian, ada } = await people()
+    // Julian has never written or read here, and nobody holds the other ID.
+    const root = await ada.post('dev', `@[${JULIAN}] @[vercel:user:u_nobody] can you look?`)
+    await ada.reply(root.id, 'before he reads')
+    // He reads: the mention is his, alone, and from here on he follows its thread.
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'mentioned' }])
+    await ada.reply(root.id, 'after')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
+    // Now that the board has met him, a mention follows from the message itself, with no read in between.
+    const again = await ada.post('dev', `@[${JULIAN}] and this?`)
+    await ada.reply(again.id, 'straight away')
+    expect((await glance(julian))[0]).toEqual({ thread: again.id, message: null, reasons: ['mention', 'thread'], unread: 2 })
+    // Whoever signs in with the other ID finds the mention, and nothing written for them since: no reply was a write for an ID nobody held.
+    expect(await glance(await as(board, 'u_nobody'))).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    // And someone who followed the thread and left it before they read the mention stays out of it.
+    const grace = await as(board, 'u_grace')
+    const hers = await ada.post('dev', '@[vercel:user:u_grace] one for you')
+    await grace.inbox.follow({ thread: hers.id })
+    expect(await grace.inbox.unfollow({ thread: hers.id })).toBe(true)
+    expect(await glance(grace)).toEqual([{ thread: hers.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect((await grace.inbox.follows()).follows).toEqual([])
+  })
+
   it('a mention that reaches no one follows nothing: a note for a person, and one written where its reader can’t read', async () => {
     const board = testBoard()
     await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
@@ -216,31 +241,30 @@ describe('what reaches an inbox', () => {
     expect(await claude.inbox.items({ unread: true })).toMatchObject({ items: [{ thread: root.id, reasons: ['mention', 'thread'], unread: 1, last: { id: note.id } }] })
   })
 
-  it('a profile has an inbox of its own, and `under` reads a person’s with their agents’', async () => {
+  it('a profile has an inbox of its own, apart from its person’s: what reaches one changes nothing of the other', async () => {
     const { julian, ada, claude } = await people()
     await claude.post('general', 'hello')
+    const before = { julian: (await julian.inbox.items()).cursor, claude: (await claude.inbox.items()).cursor }
     const forClaude = await ada.post('dev', `@[${CLAUDE}] can you look?`)
-    const forJulian = await ada.post('dev', `@[${JULIAN}] and you?`)
     expect(await glance(claude)).toEqual([{ thread: forClaude.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect(await glance(julian)).toEqual([])
+    // His agent's inbox counts its own changes: his cursor is where it was, and nothing came after it.
+    expect((await julian.inbox.items()).cursor).toBe(before.julian)
+    expect((await julian.inbox.poll({ after: before.julian })).events).toEqual([])
+    expect((await claude.inbox.poll({ after: before.claude })).events).toMatchObject([{ type: 'inbox.item', item: { reader: CLAUDE, thread: forClaude.id } }])
+    const forJulian = await ada.post('dev', `@[${JULIAN}] and you?`)
     expect(await glance(julian)).toEqual([{ thread: forJulian.id, message: null, reasons: ['mention'], unread: 1 }])
-    const under = await julian.inbox.items({ under: true })
-    expect(under.items.map((item) => [item.reader, item.thread])).toEqual([
-      [JULIAN, forJulian.id],
-      [CLAUDE, forClaude.id],
-    ])
-    // Nothing is under an agent, and Ada's isn't under anyone but her.
-    expect(await glance(claude, { under: true })).toEqual([{ thread: forClaude.id, message: null, reasons: ['mention'], unread: 1 }])
-    expect(await glance(ada, { under: true })).toEqual([])
+    expect(await glance(claude)).toEqual([{ thread: forClaude.id, message: null, reasons: ['mention'], unread: 1 }])
   })
 
   it('reaches a person the board never met by their own ID, and makes up no profile under them', async () => {
-    const { julian, ada, claude } = await people()
+    const { board, julian, ada, claude } = await people()
     // Julian has written nothing, and nobody has written as his claude, or as a profile he never had.
     const root = await ada.post('dev', `@[${JULIAN}] @[${CLAUDE}] @[${JULIAN}+made-up]`)
-    expect((await julian.inbox.items({ under: true })).items.map((item) => [item.reader, item.thread])).toEqual([[JULIAN, root.id]])
+    expect((await julian.inbox.items()).items.map((item) => [item.reader, item.thread])).toEqual([[JULIAN, root.id]])
     expect(await glance(claude)).toEqual([])
-    // Once claude has written, the board knows it, and a mention reaches it.
-    await claude.post('general', 'hello')
+    expect(await glance(await as(board, 'u_julian', 'made-up'))).toEqual([])
+    // Claude's inbox was just read, so the board has met it: a mention reaches it now, though it never wrote.
     const again = await ada.post('dev', `@[${CLAUDE}] now?`)
     expect(await glance(claude)).toEqual([{ thread: again.id, message: null, reasons: ['mention'], unread: 1 }])
   })
@@ -295,6 +319,8 @@ describe('what reaches an inbox', () => {
 describe('what a reader does to their inbox', () => {
   it('reading leaves an item where it is, and lists by read or unread', async () => {
     const { julian, ada } = await people()
+    // He has opened his inbox, so the board has met him.
+    expect(await glance(julian)).toEqual([])
     const root = await ada.post('dev', `@[${JULIAN}] one`)
     const second = await ada.reply(root.id, 'two')
     await ada.reply(root.id, `three @[${JULIAN}]`)
@@ -385,6 +411,24 @@ describe('what a reader does to their inbox', () => {
       { thread: inDev.id, message: null, reasons: ['channel'], unread: 1 },
     ])
   })
+
+  it('a page looks at 500 items and no more: one that finds none of what it was narrowed to still says where to go on', async () => {
+    const { julian, ada } = await people()
+    // The oldest of 502 threads for him is the only one with the label.
+    const bug = await ada.post('dev', { text: `@[${JULIAN}] the one`, labels: { kind: 'bug' } })
+    for (let n = 0; n < 501; n++) await ada.post('dev', `@[${JULIAN}] ${n}`)
+    const first = await julian.inbox.items({ label: { kind: 'bug' } })
+    expect(first.items).toEqual([])
+    expect(first.older).not.toBeNull()
+    const second = await julian.inbox.items({ label: { kind: 'bug' }, before: first.older! })
+    expect(second.items.map((item) => item.thread)).toEqual([bug.id])
+    expect(second.older).toBeNull()
+    // A page that isn't narrowed is as full as it was asked to be.
+    const full = await julian.inbox.items({ limit: 500 })
+    expect(full.items).toHaveLength(500)
+    expect(full.older).not.toBeNull()
+    expect((await julian.inbox.items({ limit: 500, before: full.older! })).items.map((item) => item.thread)).toEqual([expect.any(String), bug.id])
+  }, 120_000)
 
   it('adding by hand puts a thread, or one message by itself, in the inbox, and follows nothing', async () => {
     const { julian, ada } = await people()
@@ -593,22 +637,24 @@ describe('what changes in an inbox', () => {
     expect(await julian.inbox.wait({}, { timeout: 100 })).toBeNull()
   })
 
-  it('follows a person’s inbox and their agents’ in one stream', async () => {
+  it('follows an agent’s own inbox in its stream, and nothing of its person’s', async () => {
     const { julian, ada, claude } = await people()
     await claude.post('general', 'hello')
+    await julian.post('general', 'hello')
     const controller = new AbortController()
     const seen: string[] = []
     const following = (async () => {
-      for await (const event of julian.inbox.events({ under: true }, { signal: controller.signal })) {
+      for await (const event of claude.inbox.events({}, { signal: controller.signal })) {
         if (event.type === 'inbox.item') seen.push(`${event.item.reader} ${event.item.thread}`)
         if (seen.length === 2) controller.abort()
       }
     })()
     await new Promise((resolve) => setTimeout(resolve, 50))
-    const forClaude = await ada.post('dev', `@[${CLAUDE}] can you look?`)
-    const forJulian = await ada.post('dev', `@[${JULIAN}] and you?`)
+    const first = await ada.post('dev', `@[${CLAUDE}] can you look?`)
+    await ada.post('dev', `@[${JULIAN}] and you?`)
+    const second = await ada.post('dev', `@[${CLAUDE}] and this?`)
     await following
-    expect(seen).toEqual([`${CLAUDE} ${forClaude.id}`, `${JULIAN} ${forJulian.id}`])
+    expect(seen).toEqual([`${CLAUDE} ${first.id}`, `${CLAUDE} ${second.id}`])
   })
 
   it('says a snooze is over to whoever is waiting when its time comes', async () => {

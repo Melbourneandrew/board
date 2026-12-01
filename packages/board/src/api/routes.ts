@@ -738,19 +738,24 @@ export const InboxAckBody = z.object({ lease: z.string().min(1).max(64), error: 
 /** How many of an inbox's items a read lists without a `limit`, and with one at most. */
 export const INBOX_LIMIT_DEFAULT = 50
 export const INBOX_LIMIT_MAX = 500
+/**
+ * How many of an inbox's items one read looks at, on the local board. A narrowed list (`unread`, a
+ * `label`) can look through many to find a few, so a page may hold fewer than its `limit`, even
+ * none, and not be the last: `older` says whether there's more, never a page's length.
+ */
+export const INBOX_LOOK_MAX = 500
 
 /**
  * A page of the caller's inbox, the item that changed last first: only the unread ones (`unread`) or
  * only the read ones (`read`), only those whose thread's root has every `label`, or the snoozed ones
- * (`snoozed`), which a read leaves out otherwise. `under` adds the inboxes of every actor under the
- * caller: a person's agents. `before` is a page's `older`.
+ * (`snoozed`), which a read leaves out otherwise. It's the caller's own: a profile's is that
+ * profile's, apart from its principal's. `before` is a page's `older`.
  */
 export const InboxItemsQuery = z
   .strictObject({
     unread: flag.optional(),
     read: flag.optional(),
     snoozed: flag.optional(),
-    under: flag.optional(),
     label: repeated.pipe(z.array(LabelFilter)).optional(),
     before: z.string().min(1).max(1024).optional(),
     limit: z.coerce.number().int().min(1).max(INBOX_LIMIT_MAX).optional(),
@@ -761,7 +766,6 @@ export const InboxItemsQuery = z
 export const InboxEventsQuery = z.strictObject({
   after: Ref.optional(),
   wait: z.coerce.number().min(0).max(300).optional(),
-  under: flag.optional(),
 })
 
 /** A thread to put in the caller's inbox, by any message in it, or with `message`, that one message as an item of its own. */

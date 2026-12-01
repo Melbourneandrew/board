@@ -2009,17 +2009,27 @@ const CHECKS: Check[] = [
           await arrives(ctx, reader, root.id, () => true, `#${root.id} should be in the inbox of who it mentions`)
         }
         const order = roots.map((root) => root.id).reverse()
-        const all = await reader.inbox.items({ label: ctx.labels })
-        same(show(all.items.map((item) => item.thread)), show(order), "the items of this run's threads, by its label")
-        same(all.older, null, 'the page before the last')
-        isRef(all.cursor, "an inbox's cursor")
-        const first = await reader.inbox.items({ label: ctx.labels, limit: 2 })
-        same(show(first.items.map((item) => item.thread)), show(order.slice(0, 2)), 'the first page')
-        check(typeof first.older === 'string', `a page with more before it should say where, got ${show(first.older)}`)
-        const second = await reader.inbox.items({ label: ctx.labels, limit: 2, before: first.older! })
-        same(show(second.items.map((item) => item.thread)), show(order.slice(2)), 'the page before it')
-        same(second.older, null, 'the page before the last')
-        same((await reader.inbox.items({ label: { ...ctx.labels, 'conformance-none': 'yes' } })).items.length, 0, 'the items whose thread has a label none has')
+        // A page may hold fewer items than it's asked for, even none, and not be the last: `older` says whether there's more.
+        const pages = async (query: InboxQuery) => {
+          const read: Awaited<ReturnType<Board['inbox']['items']>>[] = []
+          let before: string | undefined
+          do {
+            const page = await reader.inbox.items({ ...query, ...(before !== undefined ? { before } : {}) })
+            read.push(page)
+            before = page.older ?? undefined
+          } while (before !== undefined && read.length < 100)
+          return read
+        }
+        const threads = (read: Awaited<ReturnType<typeof pages>>) => read.flatMap((page) => page.items.map((item) => item.thread))
+        const all = await pages({ label: ctx.labels })
+        same(show(threads(all)), show(order), "the items of this run's threads, by its label")
+        same(all.at(-1)!.older, null, 'the page before the last')
+        isRef(all[0]!.cursor, "an inbox's cursor")
+        const two = await pages({ label: ctx.labels, limit: 2 })
+        same(show(threads(two)), show(order), 'the pages of two at most, each read from the `older` of the one before it')
+        check(two.every((page) => page.items.length <= 2), `no page should hold more than its limit, got ${show(two.map((page) => page.items.length))}`)
+        check(two.length > 1 && typeof two[0]!.older === 'string', `a page with more before it should say where, got ${show(two[0]!.older)}`)
+        same(threads(await pages({ label: { ...ctx.labels, 'conformance-none': 'yes' } })).length, 0, 'the items whose thread has a label none has')
       } finally {
         await leaveInbox(reader, roots.map((root) => root.id))
       }
@@ -2053,22 +2063,23 @@ const CHECKS: Check[] = [
   },
   {
     group: 'inbox',
-    name: "reads a principal's inbox with its profiles' under it, and keeps what's kept on the board out of a principal's own",
+    name: "keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own",
     run: async (ctx) => {
       const inbox = await inboxOf(ctx)
       if (typeof inbox === 'string') return inbox
       const { reader, actor } = inbox
-      if (ctx.me.actor !== ctx.me.principal) return 'this run writes as a profile, so no inbox is under its own'
+      if (ctx.me.actor !== ctx.me.principal) return "this run writes as a profile, so its inbox is no principal's own"
       // The reader starts a thread, kept on the board, that mentions the run: a note, which reaches no principal's own inbox.
       const root = await reader.post(ctx.channel, { text: `conformance: a note for @[${ctx.me.actor}]`, labels: ctx.labels, noSync: true })
       try {
+        const mine = (await ctx.board.inbox.items({ limit: 1 })).cursor
         await reply(ctx, root.id, `conformance: and one back for @[${actor}]`)
         // The reply came after the note, so once it has arrived, the note has too, wherever it was going.
         await arrives(ctx, reader, root.id, () => true, `#${root.id} should be in the inbox of the profile it mentions`)
         check(!(await inboxItem(ctx.board, root.id)), "a message kept on the board shouldn't reach the inbox of an actor with no profile")
-        const under = (await ctx.board.inbox.items({ under: true, limit: 100 })).items.find((item) => item.thread === root.id)
-        check(under, `a principal's inbox with what's under it should have its profile's #${root.id}`)
-        same(under.reader, actor, 'whose inbox the item is in')
+        // The profile's inbox is its own: what reached it is no change in its principal's.
+        const { events } = await ctx.board.inbox.poll({ after: mine })
+        check(!events.some((event) => (event.type === 'inbox.item' ? event.item.thread : event.thread) === root.id), "what reaches a profile's inbox shouldn't be told in its principal's")
       } finally {
         await leaveInbox(reader, [root.id], [root.id])
       }

@@ -1,7 +1,7 @@
 import { idempotentId, reducer } from 'experimental-a2'
 import { consumer, createServer, type A2Scheduler, type A2Store, type ConsumerContext } from 'experimental-a2/server'
 import type { Protocol } from '../api/protocol.ts'
-import { INBOX_LIMIT_DEFAULT, type FollowView, type InboxEventView, type InboxItemView, type InboxReason } from '../api/routes.ts'
+import { INBOX_LIMIT_DEFAULT, INBOX_LOOK_MAX, type FollowView, type InboxEventView, type InboxItemView, type InboxReason } from '../api/routes.ts'
 import { arrivingSession, boardContract, FOLLOWS_SESSION, readersContract, readerSession, type ReaderEvent } from '../contract/contract.ts'
 import { BOARD_SESSION, type BoardEvent, type BoardEvents } from '../contract/events.ts'
 import type { Message } from '../contract/folds.ts'
@@ -47,6 +47,8 @@ type FollowsState = {
   threads: Record<string, Record<string, Toggle[]>>
   /** The lists that gained a toggle since the board last settled, each by what it is, its key, and its reader: the ones with history to drop. */
   loose: ['channels' | 'threads', string, string][]
+  /** Who has opened their inbox: with whoever wrote a message, the readers the board has met. */
+  met: Record<string, true>
 }
 
 /** How many lists gain a toggle before the board settles them: the history a post reads through stays about this long. */
@@ -55,7 +57,7 @@ const SETTLE_AFTER = 64
 const followsReducer = reducer({
   contract: readersContract,
   name: 'board.follows.v2',
-  initialState: { channels: {}, threads: {}, loose: [] } as FollowsState,
+  initialState: { channels: {}, threads: {}, loose: [], met: {} } as FollowsState,
 }).fold((state, event) => {
   const when = new Date(event.createdAt).getTime()
   const toggle = (kind: 'channels' | 'threads', key: string, reader: string, at: number, on: boolean, by?: 'mentioned') => {
@@ -71,6 +73,9 @@ const followsReducer = reducer({
     case 'thread.followed':
     case 'thread.unfollowed':
       toggle('threads', String(event.payload.thread), event.payload.reader, event.payload.at, event.type === 'thread.followed', event.type === 'thread.followed' ? event.payload.by : undefined)
+      break
+    case 'reader.met':
+      setOwn(state.met, event.payload.reader, true)
       break
     case 'follows.settled': {
       // Every message up to `through` is handled, and one after it goes by the last toggle before it:
@@ -119,8 +124,8 @@ type Item = {
   order: number
 }
 
-/** A principal's inboxes: its own and each of its profiles', by reader, then by item. */
-type ReaderState = { items: Record<string, Record<string, Item>> }
+/** One actor's inbox: its items, each by `keyOf`. */
+type ReaderState = { items: Record<string, Item> }
 
 /** An item's key in its reader's inbox: a thread's, or a message's own. */
 const keyOf = (item: { thread: number; message: number | null }) => (item.message === null ? `t${item.thread}` : `m${item.message}`)
@@ -132,12 +137,12 @@ const withReasons = (reasons: readonly InboxReason[], more: readonly InboxReason
 
 const readerReducer = reducer({
   contract: readersContract,
-  name: 'board.reader.v1',
+  name: 'board.reader.v2',
   initialState: { items: {} } as ReaderState,
 }).fold((state, event) => {
   if (!event.type.startsWith('item.')) return state
   const { payload } = event as Extract<ReaderEvent, { type: `item.${string}` }>
-  const items = own(state.items, payload.reader) ?? setOwn(state.items, payload.reader, {})
+  const { items } = state
   const key = keyOf(payload)
   const found = own(items, key)
   const at = new Date(event.createdAt).getTime()
@@ -196,7 +201,7 @@ const readerReducer = reducer({
 /** An arrival that waits to be passed on to its reader's inbox: where it is in its session, when it was written, and what it says. */
 type Arriving = { index: number; at: number; arrival: Extract<ReaderEvent, { type: 'item.arrived' }>['payload'] }
 
-/** What reached a principal's readers and hasn't been passed on yet, oldest first. */
+/** What reached an actor and hasn't been passed on to its inbox yet, oldest first. */
 const arrivingReducer = reducer({
   contract: readersContract,
   name: 'board.arriving.v1',
@@ -292,11 +297,11 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     ...(options.scheduler ? { scheduler: options.scheduler } : {}),
   })
   const follows = server.session(FOLLOWS_SESSION)
-  /** The session that holds `reader`'s inbox: its principal's. */
-  const sessionOf = (reader: string) => server.session(readerSession(actorParts(reader).principal))
+  /** The session that holds `reader`'s inbox: its own, apart from its principal's and from any other profile's. */
+  const sessionOf = (reader: string) => server.session(readerSession(reader))
 
-  /** The session that holds what has reached `reader` and hasn't been passed on to its inbox: its principal's. */
-  const arrivingOf = (reader: string) => server.session(arrivingSession(actorParts(reader).principal))
+  /** The session that holds what has reached `reader` and hasn't been passed on to its inbox: its own too. */
+  const arrivingOf = (reader: string) => server.session(arrivingSession(reader))
 
   /** Appends to a session an event whose ID says what it's for: a retry's lands nothing more. */
   async function once(session: ReturnType<typeof sessionOf>, event: Parameters<ReturnType<typeof sessionOf>['append']>[0]) {
@@ -338,9 +343,11 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     reached.delete(author)
     for (const [reader, reasons] of reached) {
       const known = own(actors.byId, reader)
+      // Whoever wrote a message here, or opened their inbox: the readers the board has met.
+      const met = known !== undefined || own(followed.met, reader) === true
       // No platform user. A mention of someone the board never met reaches them only as a principal it signs in, by its own ID: any
-      // other names no one it knows of, a profile nobody has written as included, so no post makes up a reader under someone.
-      if (known?.kind === 'external' || (!known && reasons.every((reason) => reason === 'mention') && !(actorParts(reader).profile === null && authenticates(reader)))) continue
+      // other names no one it knows of, a profile nobody has written or read as included, so no post makes up a reader under someone.
+      if (known?.kind === 'external' || (!met && reasons.every((reason) => reason === 'mention') && !(actorParts(reader).profile === null && authenticates(reader)))) continue
       if (payload.noSync && actorParts(reader).profile === null) continue
       try {
         // Whoever may read it: it's passed on to the reader's inbox when the board next answers them, if they may read it then.
@@ -350,7 +357,9 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
           payload: { reader, thread: root, message: null, channel: payload.channel, arrived: at, reasons },
         })
         // Whoever it mentions follows its thread from here on, as if they had posted in it: what's written next is the answer to them.
-        if (reasons.includes('mention') && !followsThread(posted.get(reader), own(asked, reader), at))
+        // Someone the board never met follows nothing yet: an ID nobody holds would make every later reply a write for no one. They
+        // follow it once they read the mention, which is the board meeting them.
+        if (met && reasons.includes('mention') && !followsThread(posted.get(reader), own(asked, reader), at))
           await once(follows, { type: 'thread.followed', id: await idempotentId('board-mention-follow', reader, event.id), payload: { reader, thread: root, at, by: 'mentioned' } })
       } catch (error) {
         // What a log won't hold is no reader's: one post must never stop every inbox behind it.
@@ -359,7 +368,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       }
     }
     // Its author has read their thread up to what they just wrote.
-    const mine = own(own((await sessionOf(author).state(readerReducer)).state.items, author) ?? {}, keyOf({ thread: root, message: null }))
+    const mine = own((await sessionOf(author).state(readerReducer)).state.items, keyOf({ thread: root, message: null }))
     if (mine && mine.read < at)
       await once(sessionOf(author), { type: 'item.read', id: await idempotentId('board-arrival-read', author, event.id), payload: { reader: author, thread: root, message: null, through: at } })
     // Every message before this one is handled, in the board's order. This one may be handled again, and goes by the same toggles then.
@@ -391,10 +400,22 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
   }
 
   /**
-   * Passes on to the caller's principal's inboxes what has reached them since they last asked: each
-   * arrival from a channel the principal may read now, in the order it came, and none of the rest.
-   * A thread its reader posted in since is read up to that post. Whoever asks is the principal,
-   * whatever narrows this request: a narrowed caller's own reads hide what it can't read.
+   * Follows a mention's thread for a reader the board hadn't met when it was written, now that it
+   * has: they're reading it. From here on, not from the mention: what was written in between
+   * reached no one. One who follows the thread some way, or has followed or left it since, stays as they are.
+   */
+  async function followOnceMet({ reader, thread, arrived: at }: Arriving['arrival'], index: number) {
+    const { state } = await follows.state(followsReducer)
+    const toggles = own(own(state.threads, String(thread)) ?? {}, reader)
+    if (toggles?.some((toggle) => toggle.at >= at) || followsThread((await newestPost(reader, thread))?.id, toggles, Number.POSITIVE_INFINITY)) return
+    await once(follows, { type: 'thread.followed', id: await idempotentId('board-mention-met', reader, String(index)), payload: { reader, thread, at: await head(), by: 'mentioned' } })
+  }
+
+  /**
+   * Passes on to the caller's own inbox what has reached it since it last asked: each arrival from
+   * a channel its principal may read now, in the order it came, and none of the rest. A thread its
+   * reader posted in since is read up to that post. Access is the principal's, whatever narrows
+   * this request: a narrowed caller's own reads hide what it can't read.
    */
   async function admit(identity: Identity) {
     const { accessNow } = board()
@@ -404,7 +425,6 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     if (state.waiting.length === 0) return
     const { id, kind, handle, facts } = identity.principal
     const access = identity.principal.scope === undefined ? identity.principal.access : ((await accessNow({ id, kind, handle, ...(facts ? { facts } : {}) })) ?? identity.principal.access)
-    const principal = actorParts(me).principal
     /** Each reader's threads that something was passed on in, with the first message of it. */
     const threads = new Map<string, { reader: string; thread: number; first: number }>()
     for (const { index, at, arrival } of state.waiting) {
@@ -413,7 +433,8 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
         if (arrival.reasons.includes('mention')) await unmentioned(arrival)
         continue
       }
-      await once(sessionOf(me), { type: 'item.arrived', id: await idempotentId('board-admitted', principal, String(index)), payload: { ...arrival, at } })
+      await once(sessionOf(me), { type: 'item.arrived', id: await idempotentId('board-admitted', me, String(index)), payload: { ...arrival, at } })
+      if (arrival.reasons.includes('mention')) await followOnceMet(arrival, index)
       const key = `${arrival.reader}\u001f${arrival.thread}`
       if (!threads.has(key)) threads.set(key, { reader: arrival.reader, thread: arrival.thread, first: arrival.arrived })
     }
@@ -429,39 +450,30 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
   /** What every inbox request does first: waits for the board's messages to have reached who they're for, and passes the caller's on. */
   async function current(identity: Identity, signal: AbortSignal) {
     await arrived(signal)
+    // Opening an inbox is how the board meets a reader that never wrote: a mention of it follows its thread from now on.
+    const me = identity.actor.id
+    if (!own((await follows.state(followsReducer)).state.met, me)) await once(follows, { type: 'reader.met', id: await idempotentId('board-reader-met', me), payload: { reader: me } })
     await admit(identity)
   }
 
-  /** Whose inboxes a read is of: the caller's own, or with `under`, every reader's under it too. */
-  const scopeOf = (identity: Identity, under: boolean | undefined) => {
-    const me = identity.actor.id
-    // A principal's profiles are under it; under a profile are the profiles its name leads.
-    const below = actorParts(me).profile === null ? `${me}+` : `${me}/`
-    return (reader: string) => reader === me || (under === true && reader.startsWith(below))
-  }
-
-  /** The caller's principal's inboxes as they are, and the index that reflects. */
+  /** The caller's own inbox as it is, and the index that reflects. */
   const stateOf = (identity: Identity) => sessionOf(identity.actor.id).state(readerReducer)
 
-  /** The items in scope that the caller may read, the newest first. */
-  const itemsOf = (state: ReaderState, scope: (reader: string) => boolean, access: Access): Item[] =>
-    Object.entries(state.items)
-      .filter(([reader]) => scope(reader))
-      .flatMap(([, items]) => Object.values(items))
+  /** The caller's items that it may read, the newest first. */
+  const itemsOf = (state: ReaderState, access: Access): Item[] =>
+    Object.values(state.items)
       .filter((item) => access.readable(item.channel))
       .sort((a, b) => b.order - a.order)
 
-  /** Ends every snooze in scope that has run out: nothing times one, so whoever looks next says it's over. */
-  async function wake(identity: Identity, scope: (reader: string) => boolean) {
+  /** Ends every snooze of the caller's that has run out: nothing times one, so whoever looks next says it's over. */
+  async function wake(identity: Identity) {
     const { state } = await stateOf(identity)
+    const reader = identity.actor.id
     const now = Date.now()
-    for (const [reader, items] of Object.entries(state.items)) {
-      if (!scope(reader)) continue
-      for (const item of Object.values(items)) {
-        if (item.snoozed === null || item.snoozed > now) continue
-        const { thread, message, snoozed: until } = item
-        await once(sessionOf(reader), { type: 'item.woke', id: await idempotentId('board-woke', reader, keyOf(item), String(until)), payload: { reader, thread, message, until } })
-      }
+    for (const item of Object.values(state.items)) {
+      if (item.snoozed === null || item.snoozed > now) continue
+      const { thread, message, snoozed: until } = item
+      await once(sessionOf(reader), { type: 'item.woke', id: await idempotentId('board-woke', reader, keyOf(item), String(until)), payload: { reader, thread, message, until } })
     }
   }
 
@@ -512,7 +524,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
 
   /** The caller's item a message names: the message's own, when it was added by itself, and its thread's otherwise. */
   async function itemOf(identity: Identity, message: Message): Promise<Item | undefined> {
-    const items = own((await stateOf(identity)).state.items, identity.actor.id) ?? {}
+    const { items } = (await stateOf(identity)).state
     const thread = message.re ?? message.id
     return own(items, keyOf({ thread, message: message.id })) ?? own(items, keyOf({ thread, message: null }))
   }
@@ -537,7 +549,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
   }
 
   /** What one read of a reader session's events after `after` answers: each item that changed, once, as it is now. */
-  async function changes(identity: Identity, scope: (reader: string) => boolean, from: number): Promise<{ events: InboxEventView[]; cursor: number; full: boolean }> {
+  async function changes(identity: Identity, from: number): Promise<{ events: InboxEventView[]; cursor: number; full: boolean }> {
     const session = sessionOf(identity.actor.id)
     const backlog = (await session.history({ gte: from + 1, lte: from + PAGE })) as ReaderEvent[]
     const cursor = backlog.at(-1)?.index ?? from
@@ -546,8 +558,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     for (const event of backlog) {
       if (!event.type.startsWith('item.')) continue
       const item = event as Extract<ReaderEvent, { type: `item.${string}` }>
-      if (!scope(item.payload.reader)) continue
-      const key = `${item.payload.reader}\u001f${keyOf(item.payload)}`
+      const key = keyOf(item.payload)
       changed.delete(key)
       changed.set(key, item)
     }
@@ -557,7 +568,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     const known = {}
     for (const event of changed.values()) {
       const { reader, thread, message } = event.payload
-      const item = own(own(state.items, reader) ?? {}, keyOf(event.payload))
+      const item = own(state.items, keyOf(event.payload))
       if (!item) {
         // Gone, and only its reader takes one out: said only to a caller that may read where it was. One that was never there says nothing.
         if (event.type === 'item.removed' && access.readable(event.payload.channel))
@@ -579,15 +590,14 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     },
 
     async items(identity: Identity, query: Protocol['inboxItems']['input'], signal: AbortSignal): Promise<Protocol['inboxItems']['output']> {
-      const scope = scopeOf(identity, query.under)
       await current(identity, signal)
-      await wake(identity, scope)
+      await wake(identity)
       const { state, index } = await stateOf(identity)
       const before = query.before === undefined ? undefined : indexOf(query.before)
       if (before === null) throw badRequest(`${query.before} isn't a page of this inbox`, 'invalid_cursor')
       const limit = query.limit ?? INBOX_LIMIT_DEFAULT
       const labels = query.label ?? []
-      const listed = itemsOf(state, scope, identity.principal.access).filter(
+      const listed = itemsOf(state, identity.principal.access).filter(
         (item) =>
           (query.snoozed === true) === (item.snoozed !== null) &&
           (query.unread !== true || item.unread.length > 0) &&
@@ -595,28 +605,30 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
           (before === undefined || item.order < before),
       )
       const items: InboxItemView[] = []
-      /** Where the page ends, once there's an item past it. */
-      let last: Item | undefined
+      /** The last item this page looked at: where the page before it goes on from. */
+      let reached: Item | undefined
       let older: string | null = null
+      let looked = 0
       const known = {}
       for (const item of listed) {
+        // A page looks at so many items and no more, whatever it's narrowed to. One that found fewer than it may hold, or none, still says where to go on.
+        if (items.length === limit || looked === INBOX_LOOK_MAX) {
+          older = ref(reached!.order)
+          break
+        }
+        looked++
+        reached = item
         const found = await shown(identity, item, known)
         // A label is its thread's root's, where a task's state and a pull request's are.
         if (!found || !labels.every(([key, values]) => Object.hasOwn(found.root.labels, key) && (values === null || values.includes(found.root.labels[key]!)))) continue
-        if (items.length === limit) {
-          older = ref(last!.order)
-          break
-        }
         items.push(found.view)
-        last = item
       }
       return { items, cursor: ref(index), older }
     },
 
     async events(identity: Identity, query: Protocol['inboxEvents']['input'], signal: AbortSignal): Promise<Protocol['inboxEvents']['output']> {
-      const scope = scopeOf(identity, query.under)
       await current(identity, signal)
-      await wake(identity, scope)
+      await wake(identity)
       const session = sessionOf(identity.actor.id)
       const { index: end } = await stateOf(identity)
       const asked = query.after === undefined ? undefined : indexOf(query.after)
@@ -624,13 +636,13 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       let cursor = asked === undefined || asked > end ? end : asked
       const deadline = Date.now() + (query.wait ?? 0) * 1000
       const page = async () => {
-        const read = await changes(identity, scope, cursor)
+        const read = await changes(identity, cursor)
         cursor = read.cursor
         return read
       }
       const first = await page()
       if (first.events.length > 0 || first.full || Date.now() >= deadline) return { events: first.events, cursor: ref(cursor) }
-      // Held for the first change: an event in the session, something reaching the caller's readers, or a snooze of theirs running out.
+      // Held for the first change: an event in the session, something reaching the caller, or a snooze of theirs running out.
       const waiting = arrivingOf(identity.actor.id)
       const changed = session.stream({ startAfter: cursor })[Symbol.asyncIterator]()
       const reached = waiting.stream({ startAfter: (await waiting.state(arrivingReducer)).index })[Symbol.asyncIterator]()
@@ -643,7 +655,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
         if (since.events.length > 0 || since.full) return { events: since.events, cursor: ref(cursor) }
         for (;;) {
           const { state } = await stateOf(identity)
-          const due = Math.min(...itemsOf(state, scope, identity.principal.access).flatMap((item) => (item.snoozed === null ? [] : [item.snoozed])))
+          const due = Math.min(...itemsOf(state, identity.principal.access).flatMap((item) => (item.snoozed === null ? [] : [item.snoozed])))
           const wait = Math.min(deadline, due) - Date.now()
           next ??= changed.next()
           arriving ??= reached.next()
@@ -658,7 +670,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
           else if (woken === 'reached') {
             arriving = null
             await admit(identity)
-          } else await wake(identity, scope)
+          } else await wake(identity)
           const read = await page()
           if (read.events.length > 0 || read.full || signal.aborted || Date.now() >= deadline) return { events: read.events, cursor: ref(cursor) }
         }
@@ -679,7 +691,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       if (message !== null && found.deleted) throw notFound(`message not found: #${id}`, 'message_not_found')
       const last = message ?? (await reads.tables.threads({ re: root }, { limit: 1 })).threads[0]?.last?.id ?? root
       await sessionOf(reader).append({ type: 'item.added', payload: { reader, thread: root, message, channel: found.channel, last } })
-      const item = own(own((await stateOf(identity)).state.items, reader) ?? {}, keyOf({ thread: root, message }))
+      const item = own((await stateOf(identity)).state.items, keyOf({ thread: root, message }))
       const made = item ? await shown(identity, item) : null
       if (!made) throw new Error('an item was added but its inbox has no record of it')
       return { item: made.view }

@@ -33,7 +33,7 @@ const WALK: Record<RouteName, Walk> = {
   // An inbox holds only what its reader may read: what reached it from a channel it follows and can't read stays out of sight.
   // Nor does it move its cursor: where an inbox stands says nothing of a channel its reader can't read.
   inboxItems: ({ inbox }) =>
-    ['', '?under=1', '?unread=1', '?snoozed=1', '?label=private'].map((query) => ({
+    ['', '?unread=1', '?snoozed=1', '?label=private'].map((query) => ({
       method: 'GET' as const,
       path: `/me/inbox${query}`,
       status: 200,
