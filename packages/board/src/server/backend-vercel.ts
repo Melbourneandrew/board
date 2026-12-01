@@ -2072,7 +2072,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     thread: ApiThread
     message?: ApiMessage
   }
-  type ApiInboxEvent = { type: 'inbox.item'; cursor: string; change: InboxChange; item: ApiInboxItem } | { type: 'inbox.removed'; cursor: string; threadId: string; messageId?: string; reader: string }
+  type ApiInboxEvent = { type: 'inbox.item'; cursor: string; change: InboxChange; item: ApiInboxItem } | { type: 'inbox.removed'; cursor: string; version: number; threadId: string; messageId?: string; reader: string }
   type ApiFollow = { channel?: string; threadId?: string; by: FollowView['by']; at: number }
 
   /** Inbox items as board's views, their threads' channels and every author on the page asked for together. */
@@ -3251,7 +3251,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
             events: read.events.map((event) =>
               event.type === 'inbox.item'
                 ? { type: 'inbox.item', cursor: event.cursor, change: event.change, item: views[next++]! }
-                : { type: 'inbox.removed', cursor: event.cursor, thread: idAt(event.threadId, 1), message: event.messageId ?? null, reader: event.reader },
+                : { type: 'inbox.removed', cursor: event.cursor, version: event.version, thread: idAt(event.threadId, 1), message: event.messageId ?? null, reader: event.reader },
             ),
             cursor: read.cursor,
           }

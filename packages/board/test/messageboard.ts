@@ -741,7 +741,8 @@ function fakeBoard(shared: Shared, boardId: string) {
   function inboxChanged(item: InboxItem, change: string, removed = false): number {
     const reader = readerOf(item.actor)
     reader.sequence++
-    item.version++
+    // An item's version is its inbox's sequence at its last change, so a removal's is above it and one that's back is above that.
+    item.version = reader.sequence
     item.change = change
     reader.changes.push({ sequence: reader.sequence, actor: item.actor, threadId: item.threadId, ...(item.messageId ? { messageId: item.messageId } : {}), channelId: threads.get(item.threadId)?.channelId ?? '', ...(removed ? { removed: true as const } : {}) })
     return reader.sequence
@@ -906,7 +907,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       }
       const events = [...latest.values()].flatMap((change): unknown[] => {
         const cursor = String(change.sequence)
-        if (change.removed) return may(actor, 'read', change.channelId) ? [{ type: 'inbox.removed', cursor, threadId: change.threadId, ...(change.messageId ? { messageId: change.messageId } : {}), reader: change.actor }] : []
+        if (change.removed) return may(actor, 'read', change.channelId) ? [{ type: 'inbox.removed', cursor, version: change.sequence, threadId: change.threadId, ...(change.messageId ? { messageId: change.messageId } : {}), reader: change.actor }] : []
         const item = readerOf(change.actor).items.get(itemKey(change))
         return item && readable(item.threadId) ? [{ type: 'inbox.item', cursor, change: item.change, item: view(item) }] : []
       })

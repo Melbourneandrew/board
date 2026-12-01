@@ -126,7 +126,7 @@ describe("vercel()'s inbox", () => {
     }
     // And then what its reader removed, told by its thread.
     await jb.inbox.remove(root.id)
-    expect((await jb.inbox.poll({ after: read.cursor })).events).toEqual([{ type: 'inbox.removed', cursor: expect.any(String), thread: root.id, message: null, reader: 'vercel:user:u_jb' }])
+    expect((await jb.inbox.poll({ after: read.cursor })).events).toEqual([{ type: 'inbox.removed', cursor: expect.any(String), version: expect.any(Number), thread: root.id, message: null, reader: 'vercel:user:u_jb' }])
   })
 
   it("reads each actor's inbox on its own: an agent's as that agent, with a cursor of its own", async () => {
