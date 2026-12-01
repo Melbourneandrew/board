@@ -4492,9 +4492,9 @@ and names `vb sources <word> events`.
     claims only its token carries, which nothing has between its requests.
   - **Followed threads list by when they were followed,** the newest first,
     not by last activity, and a reader may ask to follow any number.
-  - **A snooze running out is no event.** A reader that shows snoozed items
-    reads them again when their time comes. Something arriving still ends
-    one, as an event.
+  - **A timer ends a snooze,** where a local board leaves it to whoever
+    reads next: the item is back, and told as `woke`, about when its time
+    comes, with no one reading.
   - **An inbox keeps its changes for 30 days:** a cursor older than that gets
     410 `cursor_expired`, and its reader lists the inbox again.
   - **The API holds a read of an inbox's events for 25 seconds:** a longer

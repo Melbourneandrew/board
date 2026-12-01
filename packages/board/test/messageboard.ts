@@ -833,6 +833,15 @@ function fakeBoard(shared: Shared, boardId: string) {
     const reader = readerOf(me)
     const flag = (name: string) => url.searchParams.get(name) === 'true'
     const snoozed = (item: InboxItem) => item.snoozedUntil !== undefined && item.snoozedUntil > now()
+    // The API ends a snooze by a timer when its time comes: here, by the time anyone reads the inbox, which a reader can't tell apart.
+    const wakeDue = () => {
+      for (const item of reader.items.values()) {
+        if (item.snoozedUntil === undefined || item.snoozedUntil > now()) continue
+        delete item.snoozedUntil
+        item.order = inboxChanged(item, 'woke')
+      }
+    }
+    wakeDue()
     const readable = (threadId: string) => {
       const thread = threads.get(threadId)
       return thread !== undefined && may(actor, 'read', thread.channelId)
@@ -898,7 +907,10 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (!(wait >= 0 && wait <= 25)) throw new Refused(400, 'invalid_request', 'wait must be <= 25')
       const until = Date.now() + wait * 1000
       const since = () => reader.changes.filter((change) => change.sequence > after)
-      while (since().length === 0 && Date.now() < until && !signal?.aborted) await new Promise((resolve) => setTimeout(resolve, 10))
+      while (since().length === 0 && Date.now() < until && !signal?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        wakeDue()
+      }
       // The last change to each item says what it is now.
       const latest = new Map<string, InboxChange>()
       for (const change of since()) {

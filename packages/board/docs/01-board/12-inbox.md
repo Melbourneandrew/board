@@ -175,8 +175,6 @@ local board: `vb serve`, and `local()` in your own code. On Vercel:
   do.
 - **`follows` lists your threads by when you followed them,** the newest
   first.
-- **A snooze running out sends no event.** `--snoozed` still lists it until
-  its time, and anything arriving in it brings it back.
 - **`--wait --after` goes back 30 days.** An older cursor fails with
   `cursor_expired`: list your inbox and wait on from there.
 

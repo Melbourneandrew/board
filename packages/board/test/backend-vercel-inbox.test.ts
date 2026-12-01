@@ -129,6 +129,35 @@ describe("vercel()'s inbox", () => {
     expect((await jb.inbox.poll({ after: read.cursor })).events).toEqual([{ type: 'inbox.removed', cursor: expect.any(String), version: expect.any(Number), thread: root.id, message: null, reader: 'vercel:user:u_jb' }])
   })
 
+  it('tells a wait when a snooze runs out: the item is back on top, unread again, as woke', async () => {
+    const api = fakeMessageboard()
+    const jb = handleOn(api)
+    const ada = handleOn(api, 'user:u_ada')
+    const later = await ada.post('dev', 'look at this later')
+    const other = await ada.post('dev', 'and this now')
+    await jb.inbox.add(later.id)
+    await jb.inbox.add(other.id)
+    vi.useFakeTimers()
+    try {
+      await jb.inbox.snooze(later.id, new Date(Date.now() + 60_000).toISOString())
+      const before = await jb.inbox.items()
+      expect([before.items.map((item) => item.thread), before.unread]).toEqual([[other.id], 1])
+      // Nothing is told while it's snoozed, and at its time whoever waits is told.
+      const waiting = jb.inbox.poll({ after: before.cursor, wait: 90 })
+      await vi.advanceTimersByTimeAsync(59_000)
+      let told = false
+      void waiting.then(() => (told = true))
+      await vi.advanceTimersByTimeAsync(500)
+      expect(told).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect((await waiting).events).toMatchObject([{ type: 'inbox.item', change: 'woke', item: { thread: later.id, snoozed: null, unread: 1 } }])
+      const after = await jb.inbox.items()
+      expect([after.items.map((item) => item.thread), after.unread]).toEqual([[later.id, other.id], 2])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("reads each actor's inbox on its own: an agent's as that agent, with a cursor of its own", async () => {
     const api = fakeMessageboard()
     const jb = handleOn(api)
