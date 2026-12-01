@@ -830,7 +830,8 @@ function fakeBoard(shared: Shared, boardId: string) {
     const me = actor.id
     const reader = readerOf(me)
     const flag = (name: string) => url.searchParams.get(name) === 'true'
-    const mine = (actorId: string) => actorId === me || (flag('under') && !me.includes('+'))
+    // Each actor's inbox is its own: the API has no `under`.
+    const mine = (actorId: string) => actorId === me
     const readable = (threadId: string) => {
       const thread = threads.get(threadId)
       return thread !== undefined && may(actor, 'read', thread.channelId)
@@ -888,7 +889,10 @@ function fakeBoard(shared: Shared, boardId: string) {
     }
     if (method === 'GET' && rest === '/me/inbox/events') {
       const after = position(url.searchParams.get('after')) ?? reader.sequence
-      const until = Date.now() + Number(url.searchParams.get('wait') ?? 0) * 1000
+      const wait = Number(url.searchParams.get('wait') ?? 0)
+      // The API holds one read for 25 seconds at most, and refuses a longer one.
+      if (!(wait >= 0 && wait <= 25)) throw new Refused(400, 'invalid_request', 'wait must be <= 25')
+      const until = Date.now() + wait * 1000
       const since = () => reader.changes.filter((change) => change.sequence > after)
       while (since().length === 0 && Date.now() < until && !signal?.aborted) await new Promise((resolve) => setTimeout(resolve, 10))
       // The last change to each item says what it is now.

@@ -173,8 +173,8 @@ local board: `vb serve`, and `local()` in your own code. On Vercel:
   you're given later brings nothing back from before it.
 - **A CI run has no inbox.** A person, a deployment, an app, and their agents
   do.
-- **You and up to 99 of your profiles each keep one.** One more profile gets
-  `too_many_profiles`.
+- **Each inbox is read on its own.** `--under` fails with `not_supported`:
+  read an agent's with `--as`.
 - **`follows` lists your threads by when you followed them,** the newest
   first.
 - **A snooze running out sends no event.** `--snoozed` still lists it until

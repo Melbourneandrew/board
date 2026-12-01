@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { board } from '../src/server/index.ts'
 import { vercel } from '../src/backend-vercel/index.default.ts'
 import { as, fakeMessageboard } from './messageboard.ts'
@@ -104,27 +104,48 @@ describe("vercel()'s inbox", () => {
     const ada = handleOn(api, 'user:u_ada')
     const root = await ada.post('dev', 'wait for it')
     const { cursor } = await jb.inbox.items()
-    const waiting = jb.inbox.poll({ after: cursor, wait: 20 })
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    await jb.inbox.add(root.id)
-    const read = await waiting
-    expect(read.events).toMatchObject([{ type: 'inbox.item', item: { thread: root.id } }])
+    vi.useFakeTimers()
+    let read: Awaited<ReturnType<typeof jb.inbox.poll>>
+    try {
+      // Longer than the API holds one read, which refuses a longer one: the change comes after its first read ran out.
+      const waiting = jb.inbox.poll({ after: cursor, wait: 40 })
+      await vi.advanceTimersByTimeAsync(26_000)
+      const added = jb.inbox.add(root.id)
+      await vi.advanceTimersByTimeAsync(100)
+      await added
+      read = await waiting
+      expect(read.events).toMatchObject([{ type: 'inbox.item', item: { thread: root.id } }])
+      // And one that nothing changes in answers nothing when its whole wait is over, not when a part of it is.
+      let done = false
+      const idle = jb.inbox.poll({ after: read.cursor, wait: 40 }).finally(() => (done = true))
+      await vi.advanceTimersByTimeAsync(39_000)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await idle).toEqual({ events: [], cursor: read.cursor })
+    } finally {
+      vi.useRealTimers()
+    }
     // And then what its reader removed, told by its thread.
     await jb.inbox.remove(root.id)
     expect((await jb.inbox.poll({ after: read.cursor })).events).toEqual([{ type: 'inbox.removed', cursor: expect.any(String), thread: root.id, message: null, reader: 'vercel:user:u_jb' }])
   })
 
-  it("tells a person what changed in their agents' inboxes too, with under", async () => {
+  it("reads each actor's inbox on its own: an agent's as that agent, and none with the ones under it", async () => {
     const api = fakeMessageboard()
     const jb = handleOn(api)
+    const claude = jb.as('claude')
     const ada = handleOn(api, 'user:u_ada')
     const root = await ada.post('dev', 'one for each')
-    const { cursor } = await jb.inbox.items()
+    const [mine, its] = [await jb.inbox.items(), await claude.inbox.items()]
     await jb.inbox.add(root.id)
-    await jb.as('claude').inbox.add(root.id)
+    await claude.inbox.add(root.id)
 
-    const readers = async (query: { under?: boolean }) => (await jb.inbox.poll({ after: cursor, ...query })).events.map((event) => (event.type === 'inbox.item' ? event.item.reader : null))
-    expect(await readers({})).toEqual(['vercel:user:u_jb'])
-    expect(await readers({ under: true })).toEqual(['vercel:user:u_jb', 'vercel:user:u_jb+claude'])
+    const readers = async (handle: typeof jb, after: string) => (await handle.inbox.poll({ after })).events.map((event) => (event.type === 'inbox.item' ? event.item.reader : null))
+    expect(await readers(jb, mine.cursor)).toEqual(['vercel:user:u_jb'])
+    expect(await readers(claude, its.cursor)).toEqual(['vercel:user:u_jb+claude'])
+    // The API answers one inbox a request, so `under` is refused, not answered with less than it asks for.
+    const refused = { status: 501, code: 'not_supported', message: "Vercel's boards don't support reading the inboxes under yours with it yet: read each profile's own, as that profile" }
+    await expect(jb.inbox.items({ under: true })).rejects.toMatchObject(refused)
+    await expect(jb.inbox.poll({ after: mine.cursor, under: true })).rejects.toMatchObject(refused)
   })
 })
