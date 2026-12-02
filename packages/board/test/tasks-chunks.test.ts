@@ -326,6 +326,34 @@ describe('createTasksInChunks', () => {
     expect(await all(team, 'elsewhere')).toEqual([])
   })
 
+  it('halves a batch of more bytes than a board reads in one request, and gives up on a task that is too large on its own', async () => {
+    const { team, sent } = localTeam()
+    // Each task fits, but 100 of them are over the 8 MB a request's body holds: each character of the text is six
+    // bytes of JSON (\u0001), and each of the labels' a quote, two.
+    const labels = Object.fromEntries(Array.from({ length: 50 }, (_, n) => [`note-${n}`, '"'.repeat(256)]))
+    const heavy = (n: number): TaskInBatch => ({ key: `heavy-${n}`, text: `${n}${'\u0001'.repeat(9_990)}`, labels, ...(n > 0 ? { needs: [{ key: `heavy-${n - 1}` }] } : {}) })
+    const plan = Array.from({ length: 100 }, (_, n) => heavy(n))
+    const made = await createTasksInChunks(team, 'heavy', plan)
+    expect(made.map((root) => root.text)).toEqual(plan.map((task) => task.text))
+    expect(made.map((root) => root.task?.needs)).toEqual(made.map((_, n) => (n > 0 ? [made[n - 1]!.id] : [])))
+    expect((await all(team, 'heavy')).map((root) => root.id).sort()).toEqual(made.map((root) => root.id).sort())
+    // The handle's own board() refuses the 100 before they're sent; the board gets them 50 at a time.
+    expect(sent.map((batch) => batch.tasks.length)).toEqual([50, 50])
+
+    // One task over it by itself is refused down to that task, with what came before it made.
+    sent.length = 0
+    const huge: TaskInBatch = { text: 'huge', labels: Object.fromEntries(Array.from({ length: 20_000 }, (_, n) => [`note-${n}`, '"'.repeat(256)])) }
+    const failed = await createTasksInChunks(team, 'huge', [{ text: 'before' }, huge, { text: 'after' }]).then(
+      () => null,
+      (error: unknown) => error as TasksInChunksError,
+    )
+    expect(failed).toMatchObject({ name: 'TasksInChunksError', code: 'too_large', status: 413 })
+    expect(failed!.created.map((root) => root?.text)).toEqual(['before', undefined, undefined])
+    expect((await all(team, 'huge')).map((root) => root.text)).toEqual(['before'])
+    // 3, then 2, then the huge one alone are refused before they're sent: only the first task reaches the board.
+    expect(sent.map((batch) => batch.tasks.map((task) => task.text))).toEqual([['before']])
+  })
+
   it('gives up on a task a board holds none of, rather than ask for it again', async () => {
     const { team, sent, front } = localTeam()
     front.fail = () => Response.json({ error: { code: 'batch_too_large', message: 'this board makes no batches' } }, { status: 400 })

@@ -10,6 +10,7 @@ import { local } from '../server/local.ts'
 import { oidcTokens } from '../server/tokens.ts'
 import { board } from '../server/index.ts'
 import { hostCheckedBy } from '../server/board.ts'
+import { BODY_BYTES_MAX } from '../server/routing.ts'
 import { tailscale, tailscaleLogin } from './tailscale.ts'
 
 export const DEFAULT_SERVE_PORT = 4100
@@ -17,7 +18,6 @@ export const DEFAULT_SERVE_PORT = 4100
 const MOUNT = '/api/board'
 const mounted = (path: string) => path === MOUNT || path.startsWith(`${MOUNT}/`)
 const ISSUER = 'board:local'
-const BODY_MAX = 8 * 1024 * 1024
 
 /** What answers a request on the board's server that isn't for the board. */
 type Handler = (request: IncomingMessage, response: ServerResponse) => void
@@ -258,7 +258,7 @@ async function forward(handler: (request: Request) => Promise<Response>, origin:
       let size = 0
       for await (const chunk of req) {
         size += (chunk as Buffer).length
-        if (size > BODY_MAX) {
+        if (size > BODY_BYTES_MAX) {
           res.writeHead(413, { 'content-type': 'application/json' })
           res.end(JSON.stringify({ error: { code: 'too_large', message: 'request too large' } }))
           return

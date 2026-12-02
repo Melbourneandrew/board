@@ -3316,6 +3316,66 @@ describe("each project's sync keys on Vercel's API", () => {
     expect(said.mock.calls).toEqual([['[board] slack is synced by production']])
   })
 
+  it("answers a webhook for a key it doesn't hold 200 without reading it, however big, while the deployment that holds it reads 8 MB at most", async () => {
+    const MB = 1024 * 1024
+    const api = fakeMessageboard({ projects: NAMES })
+    const productionSlack = fakePlatform('slack')
+    const production = deployment(api, 'project:prj_support:production', SUPPORT_URL, { sync: { slack: slack({ adapter: productionSlack.adapter }, channels({ C_SUP: 'general' })) } })
+    await production.backend.registerWatchers()
+    const said = vi.spyOn(console, 'info').mockImplementation(() => {})
+    onTestFinished(() => said.mockRestore())
+    const previewSlack = fakePlatform('slack')
+    const preview = deployment(api, 'project:prj_support:preview', PREVIEW_URL, { sync: { slack: slack({ adapter: previewSlack.adapter }, channels({ C_SUP: 'general' })) } })
+    /** What an adapter got, byte for byte, as it handled it. */
+    const reading = (adapter: typeof productionSlack.adapter) => {
+      const got: Uint8Array[] = []
+      const handle = adapter.handleWebhook.bind(adapter)
+      vi.spyOn(adapter, 'handleWebhook').mockImplementation(async (request, options) => (got.push(new Uint8Array(await request.clone().arrayBuffer())), handle(request, options)))
+      return got
+    }
+    const [productionRead, previewRead] = [reading(productionSlack.adapter), reading(previewSlack.adapter)]
+    /** A Slack webhook of `bytes` to the deployment at `url`, streamed a megabyte at a time, with a content-length or not. `sent()` is how much of it was pulled. */
+    const send = async (at: typeof production, url: string, bytes: Uint8Array, length: boolean) => {
+      let sent = 0
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent >= bytes.byteLength) return controller.close()
+          controller.enqueue(bytes.slice(sent, sent + MB))
+          sent = Math.min(bytes.byteLength, sent + MB)
+        },
+      })
+      const headers = { 'content-type': 'application/json', ...(length ? { 'content-length': String(bytes.byteLength) } : {}) }
+      const response = await at.team.fetch(new Request(`${url}/webhooks/slack`, { method: 'POST', headers, body, duplex: 'half' } as RequestInit))
+      const code = ((await response.json().catch(() => null)) as { error?: { code: string } } | null)?.error?.code
+      return { status: response.status, code, sent }
+    }
+    /** A message to Slack's webhook, padded with CRLF and spaces to `size` bytes. */
+    const padded = (size: number) => {
+      const bytes = new Uint8Array(size).fill(0x20)
+      bytes.set(new TextEncoder().encode(`${JSON.stringify({ type: 'message', threadId: 'slack:C_SUP:300', id: '300', text: 'héllo', user: 'U_ADA', name: 'Ada' })}\r\n`))
+      return bytes
+    }
+    const big = padded(8 * MB + 1)
+
+    for (const length of [true, false]) {
+      // The preview doesn't hold slack: 200, and none of it read, past the chunk a stream pulls before anyone reads it.
+      const ignored = await send(preview, PREVIEW_URL, big, length)
+      expect({ length, status: ignored.status, code: ignored.code }).toEqual({ length, status: 200, code: undefined })
+      expect(ignored.sent).toBeLessThanOrEqual(MB)
+      // Production holds it, and reads no more of it than 8 MB.
+      const refused = await send(production, SUPPORT_URL, big, length)
+      expect({ length, status: refused.status, code: refused.code }).toEqual({ length, status: 413, code: 'too_large' })
+      if (length) expect(refused.sent).toBeLessThanOrEqual(MB)
+    }
+    expect([productionRead, previewRead]).toEqual([[], []])
+
+    // 8 MB is what it takes: its adapter gets the very bytes Slack sent.
+    const most = padded(8 * MB)
+    expect(await send(production, SUPPORT_URL, most, true)).toMatchObject({ status: 200 })
+    expect(productionRead.map((bytes) => Buffer.from(bytes).equals(most))).toEqual([true])
+    expect(previewRead).toEqual([])
+  })
+
   it("posts a deployment to Slack under its project's name, keeping its environment whole when the name is cut to fit", async () => {
     const project = `www-${'x'.repeat(86)}`
     const api = fakeMessageboard({ projects: { ...NAMES, prj_www: project } })

@@ -11,6 +11,7 @@ import type { Method, Protocol } from '../api/protocol.ts'
 import { afterRetry } from '../server/attempts.ts'
 import type { Caller, InboxDelivery, ProtocolMethods } from '../server/backend.ts'
 import { badRequest, HttpError, notFound } from '../server/errors.ts'
+import { withCappedBody } from '../server/routing.ts'
 import type { SyncTarget } from '../server/targets.ts'
 import { channelOf } from '../contract/external.ts'
 import { DroppedError, type WriteSource } from '../server/middleware.ts'
@@ -382,9 +383,11 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     if (!platform) throw notFound(`no sync entry named ${key}`)
     // Another deployment holds the key: what the platform sends is that one's to import, and its adapter's to read.
     if (!(await here(key))) return new Response(null, { status: 200 })
+    // Its adapter reads the body whole: no more of it than any request's, refused as a 413 `too_large`, not an intake failure.
+    const capped = await withCappedBody(request)
     let response: Response
     try {
-      response = await platform.receive(key, request, (received) => intake(key, received))
+      response = await platform.receive(key, capped, (received) => intake(key, received))
     } catch (error) {
       // The board refused the event as it is: a redelivery is the same event, refused the same way.
       if (error instanceof HttpError && error.status === 400) {

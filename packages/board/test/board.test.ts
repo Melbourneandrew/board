@@ -4,6 +4,9 @@ import { createServer } from 'experimental-a2/server'
 import { z } from 'zod'
 import { boardEvents, BOARD_SESSION } from '../src/contract/events.ts'
 import { memory } from '../src/store/memory.ts'
+import { envelope, type ProviderEvent } from '../src/sync/events.ts'
+import { channels } from '../src/sync/fn.ts'
+import { SyncProvider, type ResolvedTarget, type SyncContext } from '../src/sync/provider.ts'
 import {
   BOARD_URL,
   caller,
@@ -535,6 +538,110 @@ describe('writes', () => {
       edit: await reads(() => julian('POST', `/messages/${id}/edit`, { text: 'root, edited' })),
       root: await reads(() => julian('POST', '/messages', { channel: 'dev', text: 'another' })),
     }).toEqual({ react: 1, label: 1, reply: 1, edit: 1, root: 0 })
+  })
+})
+
+describe('request bodies', () => {
+  const MB = 1024 * 1024
+
+  /** A request of `bytes`, streamed a megabyte at a time, `content-length` with it or not. `sent()` is how much of it was pulled. */
+  function streamed(url: string, bytes: Uint8Array, headers: Record<string, string>, { length }: { length: boolean }) {
+    let sent = 0
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sent >= bytes.byteLength) return controller.close()
+        controller.enqueue(bytes.slice(sent, sent + MB))
+        sent = Math.min(bytes.byteLength, sent + MB)
+      },
+    })
+    const request = new Request(url, {
+      method: 'POST',
+      headers: { ...headers, ...(length ? { 'content-length': String(bytes.byteLength) } : {}) },
+      body,
+      duplex: 'half',
+    } as RequestInit)
+    return { request, sent: () => sent }
+  }
+
+  const codeOf = async (response: Response) => ((await response.json().catch(() => null)) as { error?: { code: string } } | null)?.error?.code
+
+  /** A post to `big` of `size` bytes, its JSON padded with spaces. `sent` is how much of it the board pulled. */
+  async function post(size: number, { length }: { length: boolean }) {
+    const board = testBoard()
+    const token = await personToken()
+    const bytes = new Uint8Array(size).fill(0x20)
+    bytes.set(new TextEncoder().encode(JSON.stringify({ channel: 'big', text: 'padded' })))
+    const { request, sent } = streamed(`${BOARD_URL}/messages`, bytes, { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, { length })
+    const response = await board.fetch(request)
+    const posted = (await caller(board.fetch, token)('GET', '/messages?channel=big')).body.messages.length
+    return { status: response.status, code: await codeOf(response), sent: sent(), posted }
+  }
+
+  it('takes a JSON body of 8 MB, with a content-length or without', async () => {
+    expect(await post(8 * MB, { length: true })).toMatchObject({ status: 201, posted: 1 })
+    expect(await post(8 * MB, { length: false })).toMatchObject({ status: 201, posted: 1 })
+  })
+
+  it("refuses one past 8 MB by its content-length with 413 too_large, before reading it", async () => {
+    const refused = await post(8 * MB + 1, { length: true })
+    expect(refused).toMatchObject({ status: 413, code: 'too_large', posted: 0 })
+    // A stream pulls its first chunk before anyone reads it: the board reads none.
+    expect(refused.sent).toBeLessThanOrEqual(MB)
+  })
+
+  it('refuses one past 8 MB without a content-length with 413 too_large, once that much has arrived', async () => {
+    const refused = await post(16 * MB, { length: false })
+    expect(refused).toMatchObject({ status: 413, code: 'too_large', posted: 0 })
+    expect(refused.sent).toBeLessThanOrEqual(10 * MB)
+  })
+
+  /** A platform whose adapter answers every webhook 200, keeping what it read: the request's method, URL, headers, and bytes. */
+  class Recording extends SyncProvider {
+    got: { method: string; url: string; headers: Record<string, string>; bytes: Uint8Array }[] = []
+    constructor() {
+      super({ platform: 'recording' }, channels({ inbox: 'tickets' }))
+    }
+    override async receive(_key: string, request: Request) {
+      this.got.push({ method: request.method, url: request.url, headers: Object.fromEntries(request.headers), bytes: new Uint8Array(await request.arrayBuffer()) })
+      return new Response('ok')
+    }
+    override event(context: SyncContext): ProviderEvent {
+      return { ...envelope(this.platform, context.key, context.event, context.raw, context.id), type: context.event.kind }
+    }
+    override async resolveChannel() {
+      return 'inbox'
+    }
+    override async resolveTarget(target: string): Promise<ResolvedTarget> {
+      return { target, channel: 'inbox', kind: 'thread' }
+    }
+    override async post(): Promise<never> {
+      throw new Error('posts nothing')
+    }
+  }
+
+  it("hands a webhook's adapter the bytes and headers the platform sent, and refuses one past 8 MB with 413 too_large", async () => {
+    const provider = new Recording()
+    const board = testBoard({ sync: { tickets: provider } })
+    const url = `${BOARD_URL}/webhooks/tickets?token=t1`
+    // What a signature is over, with bytes a decode and re-encode would change: a BOM, CRLF, and a byte that isn't UTF-8.
+    const bytes = Uint8Array.from([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('{"text":"héllo"}\r\n'), 0xff])
+    const headers = { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=0f1e2d', 'x-github-delivery': 'd-1' }
+    for (const length of [true, false]) expect((await board.fetch(streamed(url, bytes, headers, { length }).request)).status).toBe(200)
+    expect(provider.got).toEqual([
+      { method: 'POST', url, headers: { ...headers, 'content-length': String(bytes.byteLength) }, bytes },
+      { method: 'POST', url, headers, bytes },
+    ])
+
+    provider.got.length = 0
+    const big = new Uint8Array(8 * MB + 1).fill(0x20)
+    for (const length of [true, false]) {
+      const { request, sent } = streamed(url, big, headers, { length })
+      const response = await board.fetch(request)
+      expect({ length, status: response.status, code: await codeOf(response) }).toEqual({ length, status: 413, code: 'too_large' })
+      // By its content-length, before reading it: a stream pulls its first chunk before anyone reads it.
+      if (length) expect(sent()).toBeLessThanOrEqual(MB)
+    }
+    expect(provider.got).toEqual([])
   })
 })
 

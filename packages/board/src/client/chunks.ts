@@ -30,8 +30,8 @@ export class TasksInChunksError extends BoardError {
 /**
  * Makes `tasks` in `channel` with as many `tasks.createMany` calls as it takes, and answers their
  * roots in the order given. It makes each task after the ones it waits for by `key`, names a task
- * an earlier chunk made by the ID it got, and sends fewer when a board answers `batch_too_large`:
- * 50, then 25, down to one. With `id`, each chunk goes under an ID made from it and where the
+ * an earlier chunk made by the ID it got, and sends fewer when a board answers `batch_too_large`,
+ * or 413 `too_large` for more bytes than it reads in one request: 50, then 25, down to one. With `id`, each chunk goes under an ID made from it and where the
  * chunk starts, and the plan's last task says the plan ends with it. So calling again with the
  * same `id` and tasks answers the chunks that landed and makes the rest. What landed can't change
  * and a plan that finished takes no more, wherever its chunks ended: both are a 409
@@ -69,12 +69,14 @@ export async function createTasksInChunks(board: TaskBatches, channel: string, t
       for (const [n, at] of picked.entries()) created[at] = made[n]
       from += picked.length
     } catch (error) {
-      // More than this board holds in one write, and nothing was made: fewer, from the same place. A chunk's ID
-      // names where it starts, so one an earlier call halved is found the same way: the ID is taken by fewer tasks,
-      // until this call asks for as many. Tasks that were never those are refused down to the last one. The sizes
-      // are halves of what a batch holds, whatever the plan's length: a plan that goes on differently after what
-      // landed comes to the same chunks.
-      const split = error instanceof BoardError && (error.code === 'batch_too_large' || (error.code === 'duplicate_id' && options.id !== undefined))
+      // More than this board holds in one write, or more bytes than it reads in one request (413 `too_large`), and
+      // nothing was made: fewer, from the same place. A chunk's ID names where it starts, so one an earlier call
+      // halved is found the same way: the ID is taken by fewer tasks, until this call asks for as many. Tasks that
+      // were never those are refused down to the last one. The sizes are halves of what a batch holds, whatever the
+      // plan's length: a plan that goes on differently after what landed comes to the same chunks.
+      const split =
+        error instanceof BoardError &&
+        (error.code === 'batch_too_large' || error.code === 'too_large' || error.status === 413 || (error.code === 'duplicate_id' && options.id !== undefined))
       if (!split || picked.length === 1) throw new TasksInChunksError(error, created)
       do size = Math.ceil(size / 2)
       while (size >= picked.length)

@@ -231,7 +231,7 @@ async function inputOf(name: Method, request: Request, url: URL, params: Record<
       } catch {
         throw badRequest('`x-board-filename` is not URI-encoded')
       }
-      return { data: await readCapped(request, ATTACHMENT_BYTES_MAX), name, type: request.headers.get('content-type') }
+      return { data: await readCapped(request, ATTACHMENT_BYTES_MAX, `attachments are at most ${ATTACHMENT_BYTES_MAX / 1024 / 1024} MB`), name, type: request.headers.get('content-type') }
     }
     case 'uploadStart':
       return UploadStartBody.parse(await body())

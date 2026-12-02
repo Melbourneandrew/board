@@ -517,8 +517,10 @@ tasks' roots in the order given.
   tasks made before it. A task an earlier chunk made is named by the ID it
   got. Tasks that can't be ordered are 400 `invalid_needs`, and nothing is
   sent.
-- **It sends fewer when a board answers `batch_too_large`:** 50 tasks, then
-  25, down to one, and goes on with chunks that size.
+- **It sends fewer when a board answers `batch_too_large`,** or 413
+  `too_large` for a chunk of more bytes than it reads in one request: 50
+  tasks, then 25, down to one, and goes on with chunks that size. A task too
+  large on its own fails with `too_large`.
 - **It isn't one write.** Each chunk is all or nothing, and the chunks land
   one after another. A ready task of an earlier chunk can be claimed before a
   later chunk lands, and a chunk that fails leaves the ones before it made.

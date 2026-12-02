@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { routes } from '../api/routes.ts'
 import type { Method } from '../api/protocol.ts'
-import { ATTACHMENT_BYTES_MAX } from '../contract/schemas.ts'
 import { VERSION } from '../version.ts'
 import type { BackendRoute } from './backend.ts'
 import { badRequest, HttpError } from './errors.ts'
@@ -110,8 +109,13 @@ export function queryObject(url: URL): Record<string, string | string[]> {
   return out
 }
 
+/** The most a request's JSON body can be, and any request `vb serve` takes. */
+export const BODY_BYTES_MAX = 8 * 1024 * 1024
+
+const BODY_REFUSAL = `a request's body is at most ${BODY_BYTES_MAX / 1024 / 1024} MB`
+
 export async function readJson(request: Request): Promise<unknown> {
-  const text = await request.text()
+  const text = new TextDecoder().decode(await readCapped(request, BODY_BYTES_MAX, BODY_REFUSAL))
   if (text.trim() === '') return undefined
   try {
     return JSON.parse(text)
@@ -120,10 +124,9 @@ export async function readJson(request: Request): Promise<unknown> {
   }
 }
 
-const tooLarge = () => new HttpError(413, 'too_large', `attachments are at most ${ATTACHMENT_BYTES_MAX / 1024 / 1024} MB`)
-
-/** The body, refused as soon as it's past `max`: with or without a `content-length`, it never reads more. */
-export async function readCapped(request: Request, max: number): Promise<Uint8Array> {
+/** The body, refused with 413 `too_large` and `refusal` as soon as it's past `max`: with or without a `content-length`, it never reads more. */
+export async function readCapped(request: Request, max: number, refusal: string): Promise<Uint8Array<ArrayBuffer>> {
+  const tooLarge = () => new HttpError(413, 'too_large', refusal)
   if (Number(request.headers.get('content-length') ?? 0) > max) throw tooLarge()
   const chunks: Uint8Array[] = []
   let size = 0
@@ -139,6 +142,17 @@ export async function readCapped(request: Request, max: number): Promise<Uint8Ar
     at += chunk.byteLength
   }
   return body
+}
+
+/**
+ * `request` with its body read, refused past `BODY_BYTES_MAX` as a JSON body is: the same method,
+ * URL, headers, and bytes, for a reader that takes the body whole without a limit of its own, like
+ * a webhook's adapter, which checks its signature over those bytes.
+ */
+export async function withCappedBody(request: Request): Promise<Request> {
+  if (request.body === null) return request
+  const body = await readCapped(request, BODY_BYTES_MAX, BODY_REFUSAL)
+  return new Request(request.url, { method: request.method, headers: request.headers, body, signal: request.signal })
 }
 
 export function openapi() {
