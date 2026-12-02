@@ -164,6 +164,29 @@ describe('what reaches an inbox', () => {
     expect(await glance(outsider)).toEqual([{ thread: secret.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
   })
 
+  it('a mention written where its reader can’t read follows nothing, though they were waiting on their inbox when it was written', async () => {
+    const board = testBoard()
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
+    const outsider = createBoardClient({ url: BOARD_URL, token: await workflowToken(), fetch, profile: null })
+    const { ada } = await people(board)
+    const me = (await outsider.me()).actor
+    // It waits on its inbox, so what reaches it is looked at the moment it does, and not when it next asks.
+    const { cursor } = await outsider.inbox.items()
+    const held = outsider.inbox.poll({ after: cursor, wait: 1 })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    const secret = await ada.post('secret', `@[${me}] one`)
+    await ada.reply(secret.id, 'two')
+    expect((await held).events).toEqual([])
+    expect(await glance(outsider)).toEqual([])
+    expect((await outsider.inbox.follows()).follows).toEqual([])
+    // Let in later, it follows nothing it was kept out of, as when it wasn't waiting.
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { secret: ['read'] } })
+    await ada.reply(secret.id, 'three')
+    expect(await glance(outsider)).toEqual([])
+    expect((await outsider.inbox.follows()).follows).toEqual([])
+  })
+
   it('keeps a follow its reader asked for through a mention they couldn’t read', async () => {
     const board = testBoard()
     // On the board either way, by one grant; in `secret` by another, which comes and goes.

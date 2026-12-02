@@ -380,17 +380,18 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       if (known?.kind === 'external' || (!met && reasons.every((reason) => reason === 'mention') && !(actorParts(reader).profile === null && authenticates(reader)))) continue
       if (payload.noSync && actorParts(reader).profile === null) continue
       try {
+        // Whoever it mentions follows its thread from here on, as if they had posted in it: what's written next is the answer to them.
+        // Someone the board never met follows nothing yet: an ID nobody holds would make every later reply a write for no one. They
+        // follow it once they read the mention, which is the board meeting them. Before the arrival, which a reader waiting on their
+        // inbox is handed at once: one who may not read it ends the follow it began, so the follow has to be there to end.
+        if (met && reasons.includes('mention') && !followsThread(posted.get(reader), own(asked, reader), at))
+          await once(follows, { type: 'thread.followed', id: await idempotentId('board-mention-follow', reader, event.id), payload: { reader, thread: root, at, by: 'mentioned' } })
         // Whoever may read it: it's passed on to the reader's inbox when the board next answers them, if they may read it then.
         await once(arrivingOf(reader), {
           type: 'item.arrived',
           id: await idempotentId('board-arrival', reader, event.id),
           payload: { reader, thread: root, message: null, channel: payload.channel, arrived: at, reasons },
         })
-        // Whoever it mentions follows its thread from here on, as if they had posted in it: what's written next is the answer to them.
-        // Someone the board never met follows nothing yet: an ID nobody holds would make every later reply a write for no one. They
-        // follow it once they read the mention, which is the board meeting them.
-        if (met && reasons.includes('mention') && !followsThread(posted.get(reader), own(asked, reader), at))
-          await once(follows, { type: 'thread.followed', id: await idempotentId('board-mention-follow', reader, event.id), payload: { reader, thread: root, at, by: 'mentioned' } })
       } catch (error) {
         // What a log won't hold is no reader's: one post must never stop every inbox behind it.
         if ((error as { code?: string } | null)?.code !== 'INVALID_PAYLOAD' && !(error instanceof TypeError)) throw error
