@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { http } from '../src/backend-http/index.ts'
 import { oidcTokens } from '../src/access/index.ts'
 import { conformance } from '../src/conformance/index.ts'
@@ -10,7 +10,7 @@ import { parseSchema, schemaBody, SCHEMA_VERSION_KEY, stampedSchema } from '../s
 import { POSTGRES_SCHEMA } from '../src/store/postgres-schema.generated.ts'
 import { vercelQueues } from '../src/backend-postgres/scheduler-vercel.ts'
 import { boardScheduler } from '../src/scheduler/vercel.ts'
-import { fakeQueue } from './queue.ts'
+import { backgroundWork, fakeQueue } from './queue.ts'
 import { memoryBlob } from '../src/server/blob.ts'
 import { signingBlob } from './signing-blob.ts'
 import { bearer, board, BOARD_URL, personToken } from './harness.ts'
@@ -22,6 +22,20 @@ const closers: (() => Promise<void>)[] = []
 afterAll(async () => {
   await Promise.all(closers.map((close) => close()))
 })
+
+// What a board's writes set off runs on after they answer: the drain that makes a scheduled send,
+// the timers it arms, a fake queue's drains.
+let work: ReturnType<typeof backgroundWork>
+beforeEach(() => {
+  work = backgroundWork()
+})
+afterEach(() => work.stop())
+
+/** Closes `backends` once that work has ended: a drain still running when its store closes fails, and nothing hears it. */
+async function closeSettled(...backends: ReturnType<typeof postgres>[]) {
+  await work.settled()
+  await Promise.all(backends.map((backend) => backend.close()))
+}
 
 /** A board on `backend`, whose tokens come from the local test issuer, as `localBoard()`'s do. */
 const on = (backend: ReturnType<typeof postgres>) => board({ backend, authenticate: oidcTokens({ ...testAuth, local: testLocal }), url: BOARD_URL })
@@ -67,7 +81,7 @@ describe("postgres()'s schema.sql over releases", () => {
     await pool.query(RELEASED)
     const before = postgres({ blob: memoryBlob(), pool })
     const root = await on(before).post('dev', 'before the upgrade')
-    await before.close()
+    await closeSettled(before)
 
     const after = postgres({ blob: memoryBlob(), pool, autoMigrate: true })
     const team = on(after)
@@ -76,7 +90,7 @@ describe("postgres()'s schema.sql over releases", () => {
       expect((await team.thread(root.id)).replies.map((m) => m.text)).toEqual(['after the upgrade'])
       expect((await pool.query('select value from board_meta where key = $1', [SCHEMA_VERSION_KEY])).rows).toEqual([{ value: String(POSTGRES_SCHEMA.version) }])
     } finally {
-      await after.close()
+      await closeSettled(after)
     }
   }, 20_000)
 })
@@ -101,7 +115,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       ])
       expect([...new Set(report.checks.map((check) => check.group))]).toEqual(['core', 'paging', 'search', 'schedules', 'tasks', 'grants', 'schemas', 'attachments', 'watchers', 'sync'])
     } finally {
-      await backend.close()
+      await closeSettled(backend)
     }
   }, 120_000)
 
@@ -114,7 +128,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     const [shot, posted] = await Promise.all([first.upload({ data: new TextEncoder().encode('pixels'), name: 'shot.txt' }), second.post('dev', 'from the second')])
     const reply = await first.reply(posted.id, { text: 'from the first', attachments: [shot] })
     expect((await second.thread(posted.id)).replies.map((m) => m.text)).toEqual(['from the first'])
-    await Promise.all([one.close(), two.close()])
+    await closeSettled(one, two)
 
     const again = postgres({ blob, pool })
     const restarted = on(again)
@@ -122,7 +136,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       expect((await restarted.channel('dev').messages()).messages.map((m) => m.text)).toEqual(['from the second', 'from the first'])
       expect(await (await restarted.download(reply.attachments[0]!.id)).text()).toBe('pixels')
     } finally {
-      await again.close()
+      await closeSettled(again)
     }
   })
 
@@ -137,7 +151,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     // Long enough for this instance to arm it: closed any sooner, the schedule is left unarmed, and
     // the next instance arms it as a new one, whether or not it takes over.
     await new Promise((resolve) => setTimeout(resolve, 500))
-    await before.close()
+    await closeSettled(before)
     // Past its time, with nothing running.
     await new Promise((resolve) => setTimeout(resolve, 1500))
 
@@ -146,7 +160,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     try {
       await vi.waitFor(async () => expect((await next.thread(root)).replies.map((m) => m.text)).toEqual(['did it land?']), { timeout: 10_000 })
     } finally {
-      await after.close()
+      await closeSettled(after)
       vi.unstubAllEnvs()
     }
   }, 20_000)
@@ -161,19 +175,19 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       await one.schedule({ re: root }, { text: 'did it land?', in: '2s' })
       // Long enough for this instance to arm it, so what's left for the others is a timer that died.
       await new Promise((resolve) => setTimeout(resolve, 500))
-      await first.close()
+      await closeSettled(first)
       // An instance that starts, arms it, and stops before it's due.
       const second = postgres({ blob: memoryBlob(), pool })
       await on(second).thread(root)
       await new Promise((resolve) => setTimeout(resolve, 200))
-      await second.close()
+      await closeSettled(second)
 
       const third = postgres({ blob: memoryBlob(), pool })
       const three = on(third)
       try {
         await vi.waitFor(async () => expect((await three.thread(root)).replies.map((m) => m.text)).toEqual(['did it land?']), { timeout: 10_000 })
       } finally {
-        await third.close()
+        await closeSettled(third)
       }
     } finally {
       vi.unstubAllEnvs()
@@ -184,13 +198,13 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     const pool = await freshPool()
     const bare = postgres({ blob: memoryBlob(), pool })
     await expect(on(bare).post('dev', 'hello')).rejects.toThrow("postgres: board's tables aren't in this database: apply node_modules/@vercel/board/sql/postgres/schema.sql")
-    await bare.close()
+    await closeSettled(bare)
     expect(await tables(pool)).toBe(0)
 
     await pool.query(SCHEMA)
     const applied = postgres({ blob: memoryBlob(), pool })
     expect((await on(applied).post('dev', 'hello')).text).toBe('hello')
-    await applied.close()
+    await closeSettled(applied)
     expect((await pool.query('select 1 as one')).rows).toEqual([{ one: 1 }])
   })
 
@@ -203,7 +217,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       expect(await tables(pool)).toBeGreaterThan(0)
       expect((await pool.query('select value from board_meta where key = $1', [SCHEMA_VERSION_KEY])).rows).toEqual([{ value: String(POSTGRES_SCHEMA.version) }])
     } finally {
-      await Promise.all([one.close(), two.close()])
+      await closeSettled(one, two)
     }
   }, 20_000)
 
@@ -211,7 +225,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     const pool = await freshPoolWithTables()
     const first = postgres({ blob: memoryBlob(), pool })
     const root = await on(first).post('dev', 'kept')
-    await first.close()
+    await closeSettled(first)
     await pool.query("update board_meta set value = '0' where key = $1", [SCHEMA_VERSION_KEY])
 
     const migrating = postgres({ blob: memoryBlob(), pool, autoMigrate: true })
@@ -219,7 +233,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       expect((await on(migrating).thread(root.id)).message.text).toBe('kept')
       expect((await pool.query('select value from board_meta where key = $1', [SCHEMA_VERSION_KEY])).rows).toEqual([{ value: String(POSTGRES_SCHEMA.version) }])
     } finally {
-      await migrating.close()
+      await closeSettled(migrating)
     }
   }, 20_000)
 
@@ -236,7 +250,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       expect((await on(backend).post('dev', 'on a later schema')).text).toBe('on a later schema')
       expect(await version()).toEqual([{ value: later }])
     } finally {
-      await backend.close()
+      await closeSettled(backend)
     }
   }, 20_000)
 
@@ -247,7 +261,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     try {
       await expect(on(backend).post('dev', 'hello')).rejects.toThrow(`postgres: board's tables in this database are from an earlier release (version 0, this one needs ${POSTGRES_SCHEMA.version}): apply node_modules/@vercel/board/sql/postgres/schema.sql`)
     } finally {
-      await backend.close()
+      await closeSettled(backend)
     }
   })
 
@@ -261,9 +275,9 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       expect(await backend.tables()).toEqual({ applied: POSTGRES_SCHEMA.version, current: POSTGRES_SCHEMA.version })
       const after = postgres({ blob: memoryBlob(), pool })
       expect((await on(after).post('dev', 'after')).text).toBe('after')
-      await after.close()
+      await closeSettled(after)
     } finally {
-      await backend.close()
+      await closeSettled(backend)
     }
   }, 20_000)
 
@@ -278,7 +292,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       expect(await store.get(`board/attachments/${file.id}`)).not.toBeNull()
       expect((await pool.query("select to_regclass('board_files') is null as none")).rows).toEqual([{ none: true }])
     } finally {
-      await backend.close()
+      await closeSettled(backend)
     }
   }, 20_000)
 
@@ -292,7 +306,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       await expect(over(plain.fetch, () => personToken()).upload(big)).rejects.toMatchObject({ code: 'no_direct_uploads' })
       expect((await over(signed.fetch, () => personToken()).upload(big)).size).toBe(big.data.byteLength)
     } finally {
-      await Promise.all([onDatabase.close(), signing.close()])
+      await closeSettled(onDatabase, signing)
     }
   }, 30_000)
 
@@ -312,7 +326,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
         expect((await team.thread(root)).replies.map((m) => m.text)).toEqual(['did it land?'])
       }, { timeout: 10_000 })
     } finally {
-      await backend.close()
+      await closeSettled(backend)
     }
   }, 20_000)
 
@@ -376,7 +390,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       expect((await team.thread(root.id)).replies.map((m) => m.text)).toContain('after')
     } finally {
       process.off('uncaughtException', heard)
-      await backend.close()
+      await closeSettled(backend)
     }
   }, 20_000)
 
@@ -388,7 +402,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     await pool.query('set role board_app')
     const limited = postgres({ blob: memoryBlob(), pool })
     await expect(on(limited).post('dev', 'hello')).rejects.toThrow(/this database role can't use board's tables: grant it select, insert, update, and delete on them and execute on function a2_batch\(text\[\], jsonb\)/)
-    await limited.close()
+    await closeSettled(limited)
 
     await pool.query('reset role')
     await pool.query('grant execute on function a2_batch(text[], jsonb) to board_app')
@@ -397,7 +411,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     try {
       expect((await on(granted).post('dev', 'hello')).text).toBe('hello')
     } finally {
-      await granted.close()
+      await closeSettled(granted)
       await pool.query('reset role')
     }
   }, 20_000)
@@ -426,7 +440,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       }
       expect((await team.post('dev', 'after')).text).toBe('after')
     } finally {
-      await backend.close()
+      await closeSettled(backend)
     }
   }, 30_000)
 
@@ -437,7 +451,7 @@ describe(`postgres(), on ${POSTGRES}`, () => {
       const backend = postgres({ pool, blob: memoryBlob() })
       const v0 = caller(on(backend).fetch, await deploymentToken('v0', 'prj_v0', 'production'))
       expect((await v0('POST', '/watchers', { watch: { fix: { tail: 'dev' } } })).status).toBe(200)
-      await backend.close()
+      await closeSettled(backend)
     }
     const { rows } = await pool.query("select count(*)::int as registered from a2_events where event_type = 'watchers.registered'")
     expect(rows).toEqual([{ registered: 1 }])
@@ -450,12 +464,12 @@ describe(`postgres(), on ${POSTGRES}`, () => {
     url.pathname = `/${String(rows[0]!.name)}`
     const backend = postgres({ blob: memoryBlob(), connectionString: url.toString() })
     expect((await on(backend).post('dev', 'hello')).text).toBe('hello')
-    await backend.close()
+    await closeSettled(backend)
   })
 
   it('says it has no database when it has no connection string', async () => {
     const backend = postgres({ blob: memoryBlob(), connectionString: '' })
     await expect(on(backend).post('dev', 'hello')).rejects.toThrow(/no database: pass connectionString, or set DATABASE_URL/)
-    await backend.close()
+    await closeSettled(backend)
   })
 })
