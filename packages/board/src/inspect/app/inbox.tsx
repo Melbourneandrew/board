@@ -112,14 +112,18 @@ export function Inbox(props: { state: State; now: number; lead: ReactNode; where
   }, [acting])
   useTypeToFocus('thread')
 
+  /** The way back to the list, where the page is too narrow to show it beside what's open: an item, or the end of a pass. */
+  const back = (
+    <Link to={here({ params: { item: null } })} className="clear inbox-back">
+      list
+    </Link>
+  )
   return (
     <>
       <Header title="inbox" meta={refused !== null || !listed ? undefined : left === 0 ? 'nothing unread' : `${left} unread`} live={state.live} lead={props.lead}>
-        {item && (
+        {item ? (
           <span className="inbox-acts">
-            <Link to={here({ params: { item: null } })} className="clear inbox-back">
-              list
-            </Link>
+            {back}
             {item.unread > 0 ? (
               <button className="act" title="keep it unread, and go on to the next unread (←)" onClick={move}>
                 ← keep unread
@@ -143,7 +147,9 @@ export function Inbox(props: { state: State; now: number; lead: ReactNode; where
               {item.unread > 0 ? 'read →' : 'next →'}
             </button>
           </span>
-        )}
+        ) : asked === END ? (
+          back
+        ) : null}
       </Header>
       {refused !== null ? (
         // A board that keeps no inboxes: its own words, where the inbox would be.
