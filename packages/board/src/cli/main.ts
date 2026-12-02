@@ -312,9 +312,11 @@ function parse(argv: string[]) {
   const known = specOf(word) && new Set(optionsOf(word))
   const foreign = known && ordered.find((option) => !known.has(option.name))
   if (foreign) throw foreignOption(foreign.name, word!)
-  // And one only another task verb takes (`tasks complete --file`, a plan's for `tasks create`), which
-  // that verb would drop. grants says itself where each of its subcommands' options goes.
-  const sub = word === 'tasks' ? subcommandOf(word) : undefined
+  // And one only another task verb takes (`tasks complete --file`, a plan's for `tasks create`), or only
+  // a schedule's (`schedule cancel s1 --in 2h`), which that verb would drop. A schedule's `cancel` is
+  // the subcommand only as the schedule runs it: `schedule cancel --file note.txt --in 1h` posts in
+  // the channel cancel. grants says itself where each of its subcommands' options goes.
+  const sub = word === 'tasks' || (word === 'schedule' && cancelsSchedule(positionals.slice(1))) ? subcommandOf(word) : undefined
   const theirs = sub && new Set([...sub.options, ...(sub.filters ? filterOptions : []), ...globalOptions].map((option) => option.name))
   const elsewhere = theirs && ordered.find((option) => !theirs.has(option.name))
   if (elsewhere)
@@ -409,6 +411,12 @@ function parseFailure(error: Error & { code?: string }, argv: string[], word: st
 /** The command `word` names, board's or the app's, as help shows it. */
 const specOf = (word: string | undefined): CliCommand | undefined =>
   word === undefined ? undefined : [...commands, ...Object.values(app.commands).map((own) => own.spec)].find((known) => known.name === word)
+
+/**
+ * Whether `schedule`'s arguments cancel a schedule (`cancel s12`) rather than schedule a message in
+ * the channel cancel (`cancel --file note.txt`, its text from the file).
+ */
+const cancelsSchedule = (args: string[]) => args[0] === 'cancel' && args.length === 2
 
 /** The subcommand of `word`'s command this run names, right after the command, by its name or an alias. */
 function subcommandOf(word: string | undefined): CliCommand | undefined {
@@ -903,7 +911,7 @@ function doing(): string {
     case 'sync':
       return b === undefined ? `list where ${ref(a)} is synced` : `sync ${ref(a)} with ${b}`
     case 'schedule':
-      return a === 'cancel' ? `cancel schedule ${b}` : `schedule a message in ${message ? ref(a) : (a ?? 'a channel')}`
+      return cancelsSchedule(args) ? `cancel schedule ${b}` : `schedule a message in ${message ? ref(a) : (a ?? 'a channel')}`
     case 'channels':
       return a === 'create' ? `create ${b ?? 'the channel'}` : 'list channels'
     case 'schedules':
@@ -955,7 +963,7 @@ function missing(): string | undefined {
   if (a === undefined) return undefined
   if (command === 'read' && /^https?:\/\//i.test(a)) return "that link's message on this board"
   if (ON_MESSAGE.has(command) || (['read', 'post', 'schedule'].includes(command) && isMessageRef(a))) return `message ${ref(a)}`
-  if (command === 'schedule' && a === 'cancel' && b !== undefined) return `schedule ${b}`
+  if (command === 'schedule' && cancelsSchedule(args)) return `schedule ${b}`
   // A task is its thread: one that isn't there is a message that isn't.
   if (command === 'tasks' && TASK_VERBS.has(a) && b !== undefined && isMessageRef(b)) return `message ${ref(b)}`
   if (command === 'grants' && (a === 'revoke' || a === 'update') && b !== undefined) return `grant ${b}`
@@ -1804,7 +1812,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
     }
 
     case 'schedule': {
-      if (args[0] === 'cancel' && args.length === 2) {
+      if (cancelsSchedule(args)) {
         const { schedule, canceled } = await client().cancelSchedule(scheduleId(args[1]))
         if (flags.json) result({ schedule, outcome: canceled ? 'canceled' : 'unchanged' })
         else out(canceled ? `canceled ${schedule.id}` : `${schedule.id} is already ${schedule.state}`)

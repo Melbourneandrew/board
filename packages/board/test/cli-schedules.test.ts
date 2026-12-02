@@ -1,9 +1,11 @@
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { isScheduleId } from '../src/cli/main.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { serve } from './http.ts'
 import { personToken, testBoard } from './harness.ts'
 import { fakeQueue } from './queue.ts'
-import { url, useBoard, vb } from './cli-harness.ts'
+import { tmp, url, useBoard, vb } from './cli-harness.ts'
 
 useBoard()
 
@@ -33,7 +35,20 @@ describe('cli schedules', () => {
       expect(mine.match(/^s\d+  /gm)).toHaveLength(2)
       expect(mine).not.toContain(`${theirs}  `)
       expect((await vb(['schedules', '--by', 'me', '--as', 'claude'], as)).stdout).toMatch(new RegExp(`^${theirs}  new thread in elsewhere`))
+      // A schedule's own options are refused on cancel, not dropped: it would cancel now, not in 2h.
+      for (const given of [['--in', '2h'], ['--at', '2026-11-02T09:00:00Z'], ['--every', '30m'], ['--times', '3'], ['--label', 'k=v'], ['--no-sync']]) {
+        const refused = await vb(['schedule', 'cancel', theirs, ...given, '--as', 'claude'], as)
+        expect(refused).toMatchObject({ code: 2, stdout: '' })
+        expect(refused.stderr.split('\n')[0]).toBe(`error: Unknown option ${given[0]} for vb schedule cancel.`)
+      }
+      expect((await vb(['schedules', theirs, '--as', 'claude'], as)).stdout).toMatch(new RegExp(`^${theirs}  new thread in elsewhere[^\\n]* · next in `))
       expect((await vb(['schedule', 'cancel', theirs, '--as', 'claude'], as)).stdout).toBe(`canceled ${theirs}\n`)
+      // With no ID after it, cancel is a channel: the text comes from the file, and the time is the schedule's.
+      const dir = await tmp('schedule-cancel-')
+      await writeFile(join(dir, 'note.txt'), 'from a file')
+      const channel = await vb(['schedule', 'cancel', '--file', 'note.txt', '--in', '1h'], as, undefined, dir)
+      expect(channel).toMatchObject({ code: 0, stderr: '' })
+      expect(channel.stdout).toMatch(/^s\d+  new thread in cancel · once · next in 1h \(.+\) · by u_julian\n {4}from a file\n$/)
 
       await new Promise((resolve) => setTimeout(resolve, 1100))
       await queue.fire()
