@@ -116,6 +116,9 @@ type Activity = {
   channelData?: { eventType?: string }
 }
 
+/** How many people's names a provider keeps for reactions that come without one. */
+const NAMES_MAX = 5000
+
 /** Longer than an inbox event ID may be (`INBOX_EVENT_ID_MAX`). */
 const EVENT_ID_MAX = 300
 
@@ -130,6 +133,11 @@ type TeamsAdapter = Adapter & {
 
 export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
   private readonly teams: TeamsAdapter
+  /**
+   * The names of people this provider has seen write or looked up, by their author ID: what a
+   * reaction, which Teams may send without one, falls back on when the members API won't say.
+   */
+  private readonly names = new Map<string, string>()
 
   constructor(given: TeamsOptions, sync: SyncFn<TeamsEvent>) {
     const adapter = (typeof given.adapter === 'string'
@@ -278,7 +286,8 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
    * conversation ID before the message Teams says was reacted to (`replyToId`), so a reply's
    * reaction would land on its root. And Teams may leave the reacting person's name out, which the
    * adapter fills in as `unknown`: the board would rename them that, so their name is asked of the
-   * conversation's members, as the adapter does for a message's author.
+   * conversation's members, as the adapter does for a message's author, or taken from what they
+   * last wrote.
    */
   protected override async normalize(key: string, input: ChatInput) {
     if (input.kind !== 'reaction') return this.inPost(key, await super.normalize(key, input), input)
@@ -292,9 +301,9 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
     if (reacted && event.thread === event.channel && isChannel(event.channel.slice(key.length + 1))) {
       received = { ...received, event: { ...event, thread: `${event.channel}:${reacted}` } }
     }
-    if (activity.from?.name) return received
-    const name = await this.memberName(activity)
     const reaction = received.event as typeof event
+    if (activity.from?.name) return received
+    const name = await this.memberName(activity, reaction.author.id)
     return { ...received, event: { ...reaction, author: { ...reaction.author, handle: name, name } } }
   }
 
@@ -313,16 +322,33 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
   }
 
   /** A reacting person's name from the conversation's members, or their ID when Teams won't say. */
-  private async memberName(activity: Activity): Promise<string> {
+  private async memberName(activity: Activity, author: string): Promise<string> {
     const id = activity.from?.id
-    if (!id) return 'unknown'
     try {
       const { serviceUrl, conversation } = activity
-      if (!serviceUrl || !conversation?.id) return id
-      return (await this.teams.app.apiFor(serviceUrl).conversations.getMemberById(conversation.id, id)).name || id
+      if (id && serviceUrl && conversation?.id) {
+        const { name } = await this.teams.app.apiFor(serviceUrl).conversations.getMemberById(conversation.id, id)
+        if (name) return this.remember(author, name)
+      }
     } catch {
-      return id
+      // Their name from what they wrote, below.
     }
+    // A name the board already has for them stays: their ID only names someone never seen here.
+    return this.names.get(author) ?? id ?? 'unknown'
+  }
+
+  /** Keeps a person's name, the most recent few thousand people's. */
+  private remember(author: string, name: string): string {
+    this.names.delete(author)
+    this.names.set(author, name)
+    if (this.names.size > NAMES_MAX) this.names.delete(this.names.keys().next().value!)
+    return name
+  }
+
+  protected override async authorOf(message: ChatMessage) {
+    const author = await super.authorOf(message)
+    if ((message.raw as Activity | null)?.from?.name) this.remember(author.id, author.name)
+    return author
   }
 
   private deliveryHash(): string {

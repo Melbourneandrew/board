@@ -128,10 +128,17 @@ it("names who reacted from the conversation's members, since a reaction doesn't,
   const like = activity({ type: 'messageReaction', id: 'activity-1', from: reacting, replyToId: '1727000000002', reactionsAdded: [{ type: 'like' }] })
   const { received } = await send(like)
   expect(received[0]!.event).toMatchObject({ author: { id: 'teams:user:aad-ada', handle: 'Ada Lovelace', name: 'Ada Lovelace' } })
-  // When Teams won't say, their Bot Framework ID, never "unknown".
+})
+
+it("keeps the name the board has for someone who reacts while Teams won't say who they are", async () => {
+  const { api, send, say, activity } = await setup()
   api.members.down = true
-  const fallback = await send({ ...like, id: 'activity-3' })
-  expect(fallback.received[0]!.event).toMatchObject({ author: { id: 'teams:user:aad-ada', handle: ada.id, name: ada.id } })
+  const like = activity({ type: 'messageReaction', id: 'activity-1', from: reacting, replyToId: ROOT, reactionsAdded: [{ type: 'like' }] })
+  // Someone never seen here is their Bot Framework ID, never "unknown": there's no name to keep.
+  expect((await send(like)).received[0]!.event).toMatchObject({ author: { id: 'teams:user:aad-ada', name: ada.id } })
+  // Once they've written, their name is what they wrote as.
+  await send(say(ROOT, 'Checkout is down'))
+  expect((await send({ ...like, id: 'activity-2' })).received[0]!.event).toMatchObject({ author: { id: 'teams:user:aad-ada', handle: 'Ada Lovelace', name: 'Ada Lovelace' } })
 })
 
 it('keeps a reaction ID within what an inbox event ID may be, however long its parts', async () => {
