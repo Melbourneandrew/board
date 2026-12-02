@@ -31,6 +31,8 @@ const PAGE = 200
 const ARRIVED_WAIT_MS = 10_000
 /** How many arrivals that wait for a reader one request passes on before it says how far it got. */
 const ADMIT_AT_ONCE = 100
+/** How many readers a post mentions that it asks at once whether the board has met them: a message's text holds about a thousand names at most. */
+const MET_AT_ONCE = 32
 
 /**
  * A follow begun or ended, at a board index: it holds for what's written after `at`. `when` is its
@@ -374,10 +376,16 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       for (const [reader, toggles] of Object.entries(readers)) if (onAt(toggles, at)) reach(reader, 'channel')
     }
     reached.delete(author)
+    // Who of the ones it mentions that never wrote here has asked anything of their inbox: only a mention asks, of each reader's own
+    // session, so many at a time. One post may name hundreds nobody is, and every inbox waits behind this lane.
+    const unknown = [...reached].filter(([reader, reasons]) => reasons.includes('mention') && own(actors.byId, reader) === undefined).map(([reader]) => reader)
+    const read = new Set<string>()
+    for (let from = 0; from < unknown.length; from += MET_AT_ONCE)
+      await Promise.all(unknown.slice(from, from + MET_AT_ONCE).map(async (reader) => (await sessionOf(reader).state(readerReducer)).state.met && read.add(reader)))
     for (const [reader, reasons] of reached) {
       const known = own(actors.byId, reader)
-      // Whoever wrote a message here, or asked anything of their inbox: the readers the board has met. Only a mention asks.
-      const met = known !== undefined || (reasons.includes('mention') && (await sessionOf(reader).state(readerReducer)).state.met)
+      // Whoever wrote a message here, or asked anything of their inbox: the readers the board has met.
+      const met = known !== undefined || read.has(reader)
       // No platform user. A mention of someone the board never met reaches them only as a principal it signs in, by its own ID: any
       // other names no one it knows of, a profile nobody has written or read as included, so no post makes up a reader under someone.
       if (known?.kind === 'external' || (!met && reasons.every((reason) => reason === 'mention') && !(actorParts(reader).profile === null && authenticates(reader)))) continue

@@ -298,6 +298,18 @@ describe('what reaches an inbox', () => {
     expect(await glance(claude)).toEqual([{ thread: again.id, message: null, reasons: ['mention'], unread: 1 }])
   })
 
+  it('reaches whoever the board has met among many names nobody is, wherever in the message they are named', async () => {
+    const { board, ada } = await people()
+    // An agent that has only read its inbox: the board has met it, and nothing says so but its own inbox.
+    const reader = await as(board, 'u_julian', 'reader')
+    expect(await glance(reader)).toEqual([])
+    const nobody = Array.from({ length: 80 }, (_, i) => `@[${JULIAN}+nobody-${i}]`).join(' ')
+    const root = await ada.post('dev', `${nobody} @[${JULIAN}+reader]`)
+    expect(await glance(reader)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    // Being named made none of the rest a reader.
+    expect(await glance(await as(board, 'u_julian', 'nobody-79'))).toEqual([])
+  })
+
   it('goes on reaching inboxes after a post whose mentions name nothing a board could keep', async () => {
     const { julian, ada } = await people()
     await julian.inbox.follow({ channel: 'dev' })
