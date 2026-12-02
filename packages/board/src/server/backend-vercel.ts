@@ -272,7 +272,8 @@ const shellWord = (word: string): string => (/^[\w@%+=:,.-]+$/.test(word) ? word
 /**
  * What `vb` on this board calls in Vercel's API for what a sandboxed agent does, by method and path
  * under `/boards/<id>`: reading, posting and replying, editing and deleting its own, reacting and
- * labeling, files, schedules, and finding a platform link's message. A sandbox's policy hands it these
+ * labeling, files, schedules, finding a platform link's message, and its inbox, which is the one
+ * of the profile it writes as. A sandbox's policy hands it these
  * and nothing else under the board: not the board itself (`PATCH`, `DELETE`), its members, its
  * grants, watchers, or sync's records, nor a route the API adds later.
  */
@@ -304,6 +305,15 @@ const SANDBOX_ROUTES: readonly SandboxRoute[] = [
   { method: 'POST', path: '/schedules' },
   { method: 'POST', path: '/schedules/:id/cancel' },
   { method: 'GET', path: '/sync/linked' },
+  { method: 'GET', path: '/me/inbox' },
+  { method: 'GET', path: '/me/inbox/events' },
+  { method: 'POST', path: '/me/inbox/items/:message' },
+  ...['remove', 'read', 'snooze'].map((change) => ({ method: 'POST', path: `/me/inbox/items/:message/${change}` })),
+  { method: 'GET', path: '/me/inbox/follows' },
+  { method: 'POST', path: '/me/inbox/follows/channels' },
+  { method: 'POST', path: '/me/inbox/follows/channels/remove' },
+  { method: 'POST', path: '/me/inbox/follows/threads/:message' },
+  { method: 'POST', path: '/me/inbox/follows/threads/:message/remove' },
 ]
 /**
  * What its task methods call there, under version 2's `/boards/<id>`: making a task, listing them, claiming the next

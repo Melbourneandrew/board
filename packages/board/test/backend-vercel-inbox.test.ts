@@ -153,6 +153,8 @@ describe("vercel()'s inbox", () => {
       expect((await waiting).events).toMatchObject([{ type: 'inbox.item', change: 'woke', item: { thread: later.id, snoozed: null, unread: 1 } }])
       const after = await jb.inbox.items()
       expect([after.items.map((item) => item.thread), after.unread]).toEqual([[later.id, other.id], 2])
+      // Its time is when it came back, so a page that orders its rows by `at` has it on top too.
+      expect(Date.parse(after.items[0]!.at)).toBeGreaterThan(Date.parse(after.items[1]!.at))
     } finally {
       vi.useRealTimers()
     }

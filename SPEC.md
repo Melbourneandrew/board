@@ -4499,6 +4499,9 @@ and names `vb sources <word> events`.
     410 `cursor_expired`, and its reader lists the inbox again.
   - **The API holds a read of an inbox's events for 25 seconds:** a longer
     `wait` asks again from where each read stopped.
+  - **`unread` counts the whole inbox,** where a local board counts what the
+    caller may read: a caller narrowed with `x-board-can` gets the count of
+    its profile's inbox, the items it can't list among them.
   - **A principal's inboxes take 1,500 messages a minute between them,** its
     own and its profiles'. Past that a message is written to none of them,
     and each takes what it missed from the board's feed when it's next read:

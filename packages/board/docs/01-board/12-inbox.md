@@ -177,6 +177,9 @@ local board: `vb serve`, and `local()` in your own code. On Vercel:
   first.
 - **`--wait --after` goes back 30 days.** An older cursor fails with
   `cursor_expired`: list your inbox and wait on from there.
+- **The unread count is the whole inbox's.** An agent held to some channels
+  by `can` gets the count of everything unread in its inbox, what it can't
+  list included.
 - **Your inboxes take 1,500 messages a minute between them,** yours and your
   agents'. Past that nothing is lost: an inbox has what it missed the next
   time it's read, and a wait has it within 25 seconds.

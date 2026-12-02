@@ -224,6 +224,40 @@ describe("sandboxPolicy() on Vercel's board", () => {
     expect(api.requests.filter((r) => /\/channels(\/[^/]+)?$/.test(r))).toEqual([])
   })
 
+  it("hands it the inbox of the profile it writes as: the calls an agent's vb makes for it there, and nothing else under it", async () => {
+    const api = fakeMessageboard()
+    const pong = board({ backend: vercel({ team: 'team_test', api: API, fetch: as(api, 'project:prj_pong:production'), files: api.files }) })
+    const network = sandboxNetwork(await pong.as('fixer').sandboxPolicy({ token: 'project:prj_pong:production', can: 'all' }), (request) => api.fetch(request))
+    const agent = board({ backend: vercel({ team: 'team_test', board: 'brd_test', api: API, fetch: network.fetch, files: api.files }) })
+    const fixer = 'vercel:project:prj_pong:production+fixer'
+    await agent.post('dev', 'here')
+    const { cursor } = await agent.inbox.items()
+    const root = await pong.post('dev', `@[${fixer}] can you look?`)
+    const reply = await pong.reply(root.id, 'and this')
+    // What reached it is in its own inbox, and each thing vb does to one gets through.
+    expect((await agent.inbox.items()).items.map((item) => [item.thread, item.reader, item.unread])).toEqual([[root.id, fixer, 2]])
+    expect((await agent.inbox.poll({ after: cursor })).events).toMatchObject([{ type: 'inbox.item', change: 'arrived', item: { thread: root.id } }])
+    expect(await agent.inbox.mark(root.id)).toMatchObject({ unread: 0 })
+    expect(await agent.inbox.mark(reply.id, { unread: true })).toMatchObject({ unread: 1 })
+    expect((await agent.inbox.snooze(root.id, new Date(Date.now() + 600_000))).snoozed).not.toBeNull()
+    expect(await agent.inbox.snooze(root.id, null)).toMatchObject({ snoozed: null })
+    expect(await agent.inbox.remove(root.id)).toBe(true)
+    expect(await agent.inbox.add(reply.id)).toMatchObject({ message: reply.id })
+    expect(await agent.inbox.follow({ channel: 'ops' })).toMatchObject({ channel: 'ops' })
+    expect(await agent.inbox.unfollow({ channel: 'ops' })).toBe(true)
+    expect(await agent.inbox.unfollow({ thread: root.id })).toBe(true)
+    expect(await agent.inbox.follow({ thread: root.id })).toMatchObject({ thread: root.id })
+    expect((await agent.inbox.follows()).follows.map((follow) => follow.thread)).toContain(root.id)
+    expect(network.blocked).toEqual([])
+    // Nothing else under it, by a method or a path vb doesn't use.
+    const asked = async (method: string, path: string) => {
+      const response = await network.fetch(`${API}/v1/messageboard/boards/brd_test${path}?teamId=team_test`, { method, ...(method === 'GET' || method === 'DELETE' ? {} : { body: '{}' }) })
+      return [method, path, response.status, (await response.json()).error?.message]
+    }
+    for (const [method, path] of [['DELETE', '/me/inbox'], ['POST', '/me/inbox'], ['GET', '/me/inbox/items'], ['DELETE', `/me/inbox/items/${root.id}`], ['POST', `/me/inbox/items/${root.id}/transfer`], ['POST', '/me/inbox/follows'], ['GET', '/me/inboxes']])
+      expect(await asked(method!, path!)).toEqual([method, path, 403, "not this board's"])
+  })
+
   it("hands it the task calls an agent's vb makes there, which are version 2 of the API's, and nothing else at that version", async () => {
     const api = fakeMessageboard()
     const pong = board({ backend: vercel({ team: 'team_test', api: API, fetch: as(api, 'project:prj_pong:production'), files: api.files }) })

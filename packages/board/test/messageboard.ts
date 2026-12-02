@@ -722,7 +722,7 @@ function fakeBoard(shared: Shared, boardId: string) {
   }
 
   // ── Readers' inboxes, as Vercel's API keeps them: one for each actor, a principal's own and each of its profiles', with its own order. ──
-  type InboxItem = { actor: string; threadId: string; messageId?: string; reasons: string[]; read: number; unread: number[]; snoozedUntil?: number; at: number; order: number; version: number; change: string }
+  type InboxItem = { actor: string; threadId: string; messageId?: string; reasons: string[]; read: number; unread: number[]; snoozedUntil?: number; at: number; order: number; version: number; change: string; came?: { sequence: number; change: string } }
   type InboxChange = { sequence: number; actor: string; threadId: string; messageId?: string; channelId: string; removed?: true }
   type Toggle = { at: number; on: boolean; posted?: true; mentioned?: true }
   const INBOX_REASONS = ['mention', 'thread', 'channel', 'added']
@@ -737,13 +737,17 @@ function fakeBoard(shared: Shared, boardId: string) {
     return readers.get(actorId)!
   }
   const itemKey = (ref: { actor: string; threadId: string; messageId?: string }) => `${ref.actor}|${ref.threadId}|${ref.messageId ?? ''}`
-  /** Every change takes its inbox's next sequence, which is what a cursor counts, and says what happened to the item, which is then a version newer. */
-  function inboxChanged(item: InboxItem, change: string, removed = false): number {
+  /**
+   * Every change takes its inbox's next sequence, which is what a cursor counts, and says what happened to the item, which is then a version newer.
+   * `came` is for what its reader didn't do, a message arriving or a snooze's time running out: the item keeps the last of those and where it stands.
+   */
+  function inboxChanged(item: InboxItem, change: string, { removed = false, came = false }: { removed?: boolean; came?: boolean } = {}): number {
     const reader = readerOf(item.actor)
     reader.sequence++
     // An item's version is its inbox's sequence at its last change, so a removal's is above it and one that's back is above that.
     item.version = reader.sequence
     item.change = change
+    if (came) item.came = { sequence: reader.sequence, change }
     reader.changes.push({ sequence: reader.sequence, actor: item.actor, threadId: item.threadId, ...(item.messageId ? { messageId: item.messageId } : {}), channelId: threads.get(item.threadId)?.channelId ?? '', ...(removed ? { removed: true as const } : {}) })
     return reader.sequence
   }
@@ -812,7 +816,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (message.sequence > item.read && !item.unread.includes(message.sequence)) item.unread = [...item.unread, message.sequence].sort((a, b) => a - b).slice(-1000)
       delete item.snoozedUntil
       item.at = message.createdAt
-      item.order = inboxChanged(item, 'arrived')
+      item.order = inboxChanged(item, 'arrived', { came: true })
       // A mention that reached its reader follows the thread for them, as their own post would.
       if (reasons.has('mention')) {
         const followers = threadFollows.get(thread.id) ?? new Map<string, { toggles: Toggle[]; listedAt?: number }>()
@@ -838,7 +842,9 @@ function fakeBoard(shared: Shared, boardId: string) {
       for (const item of reader.items.values()) {
         if (item.snoozedUntil === undefined || item.snoozedUntil > now()) continue
         delete item.snoozedUntil
-        item.order = inboxChanged(item, 'woke')
+        // Back on top, and its time says so, as when something arrives in it.
+        item.at = now()
+        item.order = inboxChanged(item, 'woke', { came: true })
       }
     }
     wakeDue()
@@ -917,12 +923,21 @@ function fakeBoard(shared: Shared, boardId: string) {
         latest.delete(itemKey(change))
         latest.set(itemKey(change), change)
       }
-      const events = [...latest.values()].flatMap((change): unknown[] => {
-        const cursor = String(change.sequence)
-        if (change.removed) return may(actor, 'read', change.channelId) ? [{ type: 'inbox.removed', cursor, version: change.sequence, threadId: change.threadId, ...(change.messageId ? { messageId: change.messageId } : {}), reader: change.actor }] : []
-        const item = readerOf(change.actor).items.get(itemKey(change))
-        return item && readable(item.threadId) ? [{ type: 'inbox.item', cursor, change: item.change, item: view(item) }] : []
-      })
+      // One a message arrived in after the cursor, or whose snooze ran out, is told as that and where that stands, whatever its reader did to it since.
+      const events = [...latest.values()]
+        .flatMap((change): { at: number; event: unknown }[] => {
+          if (change.removed)
+            return may(actor, 'read', change.channelId)
+              ? [{ at: change.sequence, event: { type: 'inbox.removed', cursor: String(change.sequence), version: change.sequence, threadId: change.threadId, ...(change.messageId ? { messageId: change.messageId } : {}), reader: change.actor } }]
+              : []
+          const item = readerOf(change.actor).items.get(itemKey(change))
+          if (!item || !readable(item.threadId)) return []
+          const came = item.came && item.came.sequence > after ? item.came : undefined
+          const at = came?.sequence ?? change.sequence
+          return [{ at, event: { type: 'inbox.item', cursor: String(at), change: came?.change ?? item.change, item: view(item) } }]
+        })
+        .sort((a, b) => a.at - b.at)
+        .map(({ event }) => event)
       return { events, cursor: String(since().at(-1)?.sequence ?? after) }
     }
     if (method === 'GET' && rest === '/me/inbox/follows') {
@@ -967,7 +982,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (found[2] === '/remove') {
         if (!item) return { removed: false }
         reader.items.delete(itemKey(item))
-        inboxChanged(item, 'removed', true)
+        inboxChanged(item, 'removed', { removed: true })
         return { removed: true }
       }
       if (!item) throw notInInbox(message)
