@@ -749,6 +749,46 @@ describe('what changes in an inbox', () => {
     await ada.reply(root.id, 'three')
     await julian.inbox.mark(root.id)
     expect(await told(asleep)).toEqual([['arrived', 0]])
+    // It's told where it arrived, before what he did to another item since: a reader that takes one event and asks again from its cursor misses nothing.
+    const other = await ada.post('dev', `@[${JULIAN}] another`)
+    await julian.inbox.mark(other.id)
+    const start = (await julian.inbox.items()).cursor
+    await ada.reply(root.id, 'four')
+    await julian.inbox.mark(other.id, { unread: true })
+    await julian.inbox.mark(root.id)
+    const each = async (after: string) => (await julian.inbox.poll({ after })).events.map((event) => (event.type === 'inbox.item' ? { thread: event.item.thread, change: event.change, cursor: event.cursor } : event))
+    const all = await each(start)
+    expect(all).toMatchObject([{ thread: root.id, change: 'arrived' }, { thread: other.id, change: 'unread' }])
+    expect(Number(all[0]!.cursor)).toBeLessThan(Number(all[1]!.cursor))
+    expect(await each(all[0]!.cursor)).toMatchObject([{ thread: other.id, change: 'unread' }, { thread: root.id, change: 'read' }])
+    expect(await each(all[1]!.cursor)).toMatchObject([{ thread: root.id, change: 'read' }])
+  })
+
+  it('tells nothing past where a read of many changes stopped: what arrived after it is told by the read that goes on from there', async () => {
+    const { julian, ada } = await people()
+    const root = await ada.post('dev', `@[${JULIAN}] one`)
+    const other = await ada.post('dev', `@[${JULIAN}] another`)
+    await julian.inbox.mark(root.id)
+    await julian.inbox.mark(other.id)
+    const { cursor } = await julian.inbox.items()
+    // He changes one item, then the other more times than one read looks at, and only then a reply arrives in the first.
+    await julian.inbox.mark(root.id, { unread: true })
+    for (let n = 0; n < 100; n++) {
+      await julian.inbox.mark(other.id, { unread: true })
+      await julian.inbox.mark(other.id)
+    }
+    await ada.reply(root.id, 'two')
+    await julian.inbox.mark(root.id)
+    const first = await julian.inbox.poll({ after: cursor })
+    expect(first.events.map((event) => event.type === 'inbox.item' && event.item.thread).sort()).toEqual([root.id, other.id].sort())
+    // Each event stands at or before the page's own cursor, so going on from any of them skips nothing.
+    for (const event of first.events) expect(Number(event.cursor)).toBeLessThanOrEqual(Number(first.cursor))
+    // The read after it has the last of his changes to the other, and then the arrival.
+    const second = await julian.inbox.poll({ after: first.cursor })
+    expect(second.events).toMatchObject([
+      { type: 'inbox.item', change: 'read', item: { thread: other.id } },
+      { type: 'inbox.item', change: 'arrived', item: { thread: root.id } },
+    ])
   })
 
   it('says an item was removed only to a caller that may read where it was', async () => {

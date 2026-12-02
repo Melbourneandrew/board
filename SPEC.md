@@ -4357,8 +4357,10 @@ waits for news tells an arrival from its own read. Several changes to one
 item between two reads are one event, with the last of them, unless a message
 arrived or the snooze's time ran out since the cursor the read began from:
 then the event says that, the later of the two, whatever its reader did to
-the item afterwards. A reader that marks a thread just as a reply lands in it
-still hears that it arrived. A write that
+the item afterwards, and its cursor is where that happened, so it comes
+before what changed after it. A reader that marks a thread just as a reply
+lands in it still hears that it arrived, from the cursor of any event before
+it. A write that
 changes nothing, reading what's read, is no event. Their cursors are the inbox's own: not
 the board's, and not another reader's.
 

@@ -592,9 +592,10 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
 
   /**
    * What one read of a reader session's events after `from` answers: each item that changed, once,
-   * as it is now. It says what last happened to the item, unless a message arrived in it or its
-   * snooze ran out since `from`: then it says that, so whoever waits for what's new hears of it
-   * though its reader marked the item afterwards.
+   * as it is now, with the last thing that happened to it. One a message arrived in since `from`, or
+   * whose snooze ran out, is told as that, and where that stands among the events, whatever its
+   * reader did to it afterwards: whoever waits for what's new hears of it though its reader marked
+   * the item since, and from the cursor of any event before it too.
    */
   async function changes(identity: Identity, from: number): Promise<{ events: InboxEventView[]; cursor: number; full: boolean }> {
     const session = sessionOf(identity.actor.id)
@@ -611,7 +612,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     }
     const { state } = await stateOf(identity)
     const { access } = identity.principal
-    const events: InboxEventView[] = []
+    const told: { at: number; event: InboxEventView }[] = []
     const known = {}
     for (const event of changed.values()) {
       const { reader, thread, message } = event.payload
@@ -619,14 +620,18 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       if (!item) {
         // Gone, and only its reader takes one out: said only to a caller that may read where it was. One that was never there says nothing.
         if (event.type === 'item.removed' && access.readable(event.payload.channel))
-          events.push({ type: 'inbox.removed', cursor: ref(event.index), version: event.index, thread: ref(thread), message: message === null ? null : ref(message), reader })
+          told.push({ at: event.index, event: { type: 'inbox.removed', cursor: ref(event.index), version: event.index, thread: ref(thread), message: message === null ? null : ref(message), reader } })
         continue
       }
       if (!access.readable(item.channel)) continue
       const found = await shown(identity, item, known)
-      if (found) events.push({ type: 'inbox.item', cursor: ref(event.index), change: item.came && item.came.version > from ? item.came.change : item.change, item: found.view })
+      if (!found) continue
+      // What came to it among the events this read looked at: said there, so a reader that goes on from an event before it is still told.
+      const came = item.came && item.came.version > from && item.came.version <= cursor ? item.came : null
+      const at = came?.version ?? event.index
+      told.push({ at, event: { type: 'inbox.item', cursor: ref(at), change: came?.change ?? item.change, item: found.view } })
     }
-    return { events, cursor, full: backlog.length === PAGE }
+    return { events: told.sort((a, b) => a.at - b.at).map(({ event }) => event), cursor, full: backlog.length === PAGE }
   }
 
   return {
