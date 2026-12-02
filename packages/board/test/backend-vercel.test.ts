@@ -2028,18 +2028,18 @@ describe('vercel()', () => {
     const api = fakeMessageboard()
     const team = handleOn(api)
     // The Slack channel by its name: the sync is answered with its ID, and its workspace's.
-    const made = await team.createSync({ channel: 'alerts', source: 'slack', slack: { channel: '#alerts' } })
+    const made = await team.createSync({ channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: '#alerts' } })
     expect(made).toEqual({
       id: expect.stringMatching(/^syn_/),
       channel: 'alerts',
       source: 'slack',
-      slack: { workspace: 'T0ACME', channel: 'C0ALERTS', name: 'alerts' },
+      slack: { app: 'slack/vercel', workspace: 'T0ACME', channel: 'C0ALERTS', name: 'alerts' },
       state: 'pending',
       reason: expect.stringMatching(/^waiting for the channel to agree\. Run this there: \/vercel board sync accept syn_\w+$/),
       by: 'vercel:user:u_jb',
       createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
     })
-    const other = await team.createSync({ channel: 'ops/alerts', source: 'slack', slack: { channel: '#ops-alerts' } })
+    const other = await team.createSync({ channel: 'ops/alerts', source: 'slack', slack: { app: 'slack/vercel', channel: '#ops-alerts' } })
     expect((await team.syncs()).map((sync) => [sync.id, sync.channel])).toEqual([[made.id, 'alerts'], [other.id, 'ops/alerts']])
     expect((await team.syncs({ channel: 'alerts' })).map((sync) => sync.id)).toEqual([made.id])
     // A channel that isn't there has none, and asks the API for none.
@@ -2052,16 +2052,16 @@ describe('vercel()', () => {
   it('mirrors a Slack channel once someone there agrees, and says what state each sync is in, and why', async () => {
     const api = fakeMessageboard()
     const team = handleOn(api)
-    const mirror = await team.createSync({ channel: 'alerts', source: 'slack', slack: { channel: '#alerts' } })
+    const mirror = await team.createSync({ channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: '#alerts' } })
     // Asked for from outside the Slack channel: nothing syncs until the channel says yes.
     expect(mirror).toMatchObject({
       channel: 'alerts',
       source: 'slack',
-      slack: { workspace: 'T0ACME', channel: 'C0ALERTS', name: 'alerts' },
+      slack: { app: 'slack/vercel', workspace: 'T0ACME', channel: 'C0ALERTS', name: 'alerts' },
       state: 'pending',
       reason: expect.stringMatching(/^waiting for the channel to agree\. Run this there: \/vercel board sync accept syn_\w+$/),
     })
-    const other = await team.createSync({ channel: 'support', source: 'slack', slack: { channel: '#support' } })
+    const other = await team.createSync({ channel: 'support', source: 'slack', slack: { app: 'slack/vercel', channel: '#support' } })
     // What Slack does next is its to say: one channel agrees, and the app is removed from the other.
     api.managedSyncs.set(mirror.id, { ...api.managedSyncs.get(mirror.id)!, state: 'active', reason: undefined })
     api.managedSyncs.set(other.id, { ...api.managedSyncs.get(other.id)!, state: 'paused', reason: "Vercel's Slack app can no longer reach the channel" })
@@ -2075,7 +2075,7 @@ describe('vercel()', () => {
     const api = fakeMessageboard({ roles: { u_viewer: 'viewer' } })
     await handleOn(api).post('alerts', 'the channel is there')
     await expect(handleOn(api).createSync({ channel: 'alerts', source: 'slack' })).rejects.toMatchObject({ status: 400, code: 'invalid_request' })
-    await expect(handleOn(api, 'user:u_viewer').createSync({ channel: 'alerts', source: 'slack', slack: { channel: '#alerts' } })).rejects.toMatchObject({ status: 403 })
+    await expect(handleOn(api, 'user:u_viewer').createSync({ channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: '#alerts' } })).rejects.toMatchObject({ status: 403 })
     expect(await handleOn(api).syncs()).toEqual([])
   })
 

@@ -1328,7 +1328,9 @@ itself, on Vercel's board: alone, it lists the channel's; with a source, it
 makes one; and `remove` stops one by its ID. The source is
 `slack/vercel:#channel`, which mirrors a Slack channel both ways through
 Vercel's Slack app, once someone in that channel accepts it with the command
-the sync's reason gives. Each takes `sync` in the channel.
+the sync's reason gives. `slack/vercel` names the app as a connector is named:
+it is the one the board takes so far, and a sync is listed with the app it
+goes through. Each takes `sync` in the channel.
 
 ```text
 $ vb sync alerts slack/vercel:#alerts

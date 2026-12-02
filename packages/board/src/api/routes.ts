@@ -252,16 +252,22 @@ export const MANAGED_SYNC_SOURCES = ['slack'] as const
 /**
  * A sync the board runs itself: one source into one channel, with no deployment of yours.
  *
- * A `slack` sync names the Slack channel it mirrors: `slack`, with the `channel`'s name or ID,
- * and the `workspace`'s domain or ID for a team with more than one. It is `pending` until someone
- * in that channel agrees.
+ * A `slack` sync names the Slack app it mirrors through and the Slack channel it mirrors: `slack`,
+ * with the `app` as a connector is named (`slack/vercel` is Vercel's Slack app, the one the board
+ * takes so far), the `channel`'s name or ID, and the `workspace`'s domain or ID for a team with
+ * more than one. It is `pending` until someone in that channel agrees.
  */
 export const ManagedSyncBody = z
   .object({
     channel: ChannelPath,
     source: z.enum(MANAGED_SYNC_SOURCES),
     slack: z
-      .object({ channel: z.string().min(1).max(100), workspace: z.string().min(1).max(100).optional() })
+      .object({
+        // Any app's name is sent on: which ones the board mirrors through is the board's to say.
+        app: z.string().max(100).regex(/^slack\/[^\s/:]+$/, 'name the Slack app as a connector is named: slack/vercel'),
+        channel: z.string().min(1).max(100),
+        workspace: z.string().min(1).max(100).optional(),
+      })
       .strict()
       .optional(),
   })
@@ -860,8 +866,12 @@ export type ManagedSyncView = {
   id: string
   channel: string
   source: string
-  /** The Slack channel a `slack` sync mirrors, by ID, and its name when the sync was made: a rename in Slack leaves it behind. */
-  slack?: { workspace: string; channel: string; name?: string }
+  /**
+   * The Slack app a `slack` sync mirrors through, as a connector is named (`slack/vercel` is
+   * Vercel's Slack app), the Slack channel it mirrors, by ID, and that channel's name when the
+   * sync was made: a rename in Slack leaves it behind.
+   */
+  slack?: { app: string; workspace: string; channel: string; name?: string }
   /**
    * `active` while it runs. `pending` until its source agrees to it, as a Slack channel must, and
    * `paused` once its source is gone, as a Slack channel Vercel's Slack app can no longer reach

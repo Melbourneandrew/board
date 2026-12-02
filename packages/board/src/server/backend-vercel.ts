@@ -228,7 +228,7 @@ type ApiManagedSync = {
   id: string
   channelId: string
   source: string
-  slack?: { workspaceId: string; channelId: string; name?: string }
+  slack?: { app: string; workspaceId: string; channelId: string; name?: string }
   state: ManagedSyncView['state']
   reason?: string
   createdBy: string
@@ -2770,7 +2770,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     id: sync.id,
     channel: (await channelById(who, sync.channelId)).name,
     source: sync.source,
-    ...(sync.slack ? { slack: { workspace: sync.slack.workspaceId, channel: sync.slack.channelId, ...(sync.slack.name ? { name: sync.slack.name } : {}) } } : {}),
+    ...(sync.slack ? { slack: { app: sync.slack.app, workspace: sync.slack.workspaceId, channel: sync.slack.channelId, ...(sync.slack.name ? { name: sync.slack.name } : {}) } } : {}),
     state: sync.state,
     ...(sync.reason ? { reason: sync.reason } : {}),
     by: sync.createdBy,

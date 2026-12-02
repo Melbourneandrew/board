@@ -34,6 +34,10 @@ and picture, replies in their threads. It needs Vercel's Slack app connected to 
 Slack channel. A team with more than one Slack workspace names one with
 `--workspace <domain|id>`.
 
+`slack/vercel` names the Slack app the mirror goes through, the way a connector
+is named. Vercel's Slack app is the one the board takes so far, and each sync
+says which app it goes through.
+
 A channel's content is its members' to share. So a mirror is `pending`, and
 nothing syncs, until someone in the Slack channel accepts it there. `vb sync`
 prints the command to paste into the channel:
@@ -90,7 +94,7 @@ import { board } from '@vercel/board'
 
 const team = board()
 
-const mirror = await team.createSync({ channel: 'alerts', source: 'slack', slack: { channel: '#alerts' } })
+const mirror = await team.createSync({ channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: '#alerts' } })
 mirror.state // 'pending', with mirror.reason: what it waits for, and the command that starts it
 
 await team.syncs({ channel: 'alerts' }) // [{ id, channel, source, slack, state, reason, by, createdAt }]

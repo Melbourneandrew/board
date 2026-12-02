@@ -2089,11 +2089,16 @@ async function run(command: string | undefined, args: string[]): Promise<number>
           if (flags.json) return result({ syncs: list }), 0
           return out(list.length ? list.map(formatManagedSync).join('\n') : `no syncs in ${channel}`), 0
         }
-        // A Slack channel through Vercel's Slack app: `slack/vercel:#alerts`.
-        const mirrored = /^slack\/vercel:(.+)$/.exec(args[1])?.[1]
-        if (mirrored === undefined)
+        // A Slack channel through a Slack app, named as a connector is: `slack/vercel:#alerts` is through Vercel's.
+        // The app is sent as it's typed: which ones the board mirrors through is the board's to say.
+        const mirrored = /^(slack\/[^\s/:]+):(.+)$/.exec(args[1])
+        if (!mirrored)
           throw usage(`${args[1]} isn't something a board syncs a channel with: slack/vercel:#channel. To sync a thread, name a message in it.`, { reason: 'invalid_arguments' })
-        const made = await client().createSync({ channel, source: 'slack', slack: { channel: mirrored, ...(flags.workspace ? { workspace: flags.workspace } : {}) } })
+        const made = await client().createSync({
+          channel,
+          source: 'slack',
+          slack: { app: mirrored[1]!, channel: mirrored[2]!, ...(flags.workspace ? { workspace: flags.workspace } : {}) },
+        })
         // One that waits on its source, as a Slack channel that has yet to agree, says so in place of `syncing`.
         if (flags.json) return result({ sync: made, outcome: made.state === 'active' ? 'synced' : made.state }), 0
         return out(made.state === 'active' ? `syncing ${formatManagedSync(made)}` : formatManagedSync(made)), 0

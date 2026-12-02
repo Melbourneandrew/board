@@ -342,6 +342,15 @@ describe('the embedded CLI', () => {
       // Vercel's Slack app is removed from the channel.
       api.managedSyncs.set(id!, { ...api.managedSyncs.get(id!)!, state: 'paused', reason: "Vercel's Slack app can no longer reach the channel" })
       expect((await run('syncs')).stdout.split('\n')[0]).toBe(`${id}  alerts  slack/vercel:#alerts  paused: Vercel's Slack app can no longer reach the channel`)
+      // A sync is listed with the app the board says it goes through, whichever that is: nothing here assumes Vercel's.
+      const through = api.managedSyncs.get(id!)!
+      api.managedSyncs.set(id!, { ...through, state: 'active', reason: undefined, slack: { ...through.slack!, app: 'slack/acme' } })
+      expect((await run('syncs')).stdout.split('\n')[0]).toBe(`${id}  alerts  slack/acme:#alerts`)
+      api.managedSyncs.set(id!, through)
+      // The app is sent as it's typed, and the board says which it mirrors through: one it doesn't is its refusal, in its words.
+      const other = await run('sync', 'alerts', 'slack/acme:#alerts')
+      expect([other.code === 0, other.stdout]).toEqual([false, ''])
+      expect(other.stderr).toContain('"slack/vercel"')
       // A thread's target isn't what a board syncs a channel with.
       const wrong = await run('sync', 'alerts', 'slack:#alerts')
       expect([wrong.code, wrong.stdout]).toEqual([2, ''])
@@ -372,7 +381,7 @@ describe('the embedded CLI', () => {
       expect((await run('sync', 'alerts')).stdout).toBe(row)
       expect((await run('syncs', 'alerts')).stdout).toBe(row)
       expect((await run('syncs')).stdout.split('\n').map((line) => line.split('  ')[1])).toEqual(['alerts', 'ops/alerts', undefined])
-      expect(JSON.parse((await run('syncs', 'alerts', '--json')).stdout).syncs).toMatchObject([{ id, channel: 'alerts', source: 'slack', slack: { channel: 'C0ALERTS', name: 'alerts' }, state: 'pending' }])
+      expect(JSON.parse((await run('syncs', 'alerts', '--json')).stdout).syncs).toMatchObject([{ id, channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: 'C0ALERTS', name: 'alerts' }, state: 'pending' }])
       expect(await run('sync', 'remove', id!)).toEqual({ code: 0, stdout: `removed ${row}`, stderr: '' })
       expect((await run('sync', 'alerts')).stdout).toBe('no syncs in alerts\n')
     } finally {
