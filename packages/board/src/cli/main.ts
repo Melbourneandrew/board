@@ -2305,6 +2305,8 @@ async function inbox(args: string[]): Promise<number> {
       for (const option of ['unread', 'read', 'snoozed', 'label', 'before', 'limit'] as const)
         if (flags[option] !== undefined && flags[option] !== false && !(Array.isArray(flags[option]) && flags[option].length === 0)) throw usage(`--${option} is for the list: --wait answers the next thing to arrive, whatever it is.`)
       const wait = seconds('wait')!
+      // In-process, calls run one at a time: one that waits holds the rest, so it needs a way to be stopped, as `wait` does.
+      if (io.board && !io.signal) throw usage('--wait holds every later call, as vb() runs one at a time: pass a signal.', { reason: 'not_available', next: [] })
       const controller = new AbortController()
       const stop = stopOn(controller)
       // What arrives is what a wait is for: a message, or a snoozed item coming back. What its reader did to the
@@ -2321,6 +2323,9 @@ async function inbox(args: string[]): Promise<number> {
           if (next.type === 'inbox.item' && (next.change === 'arrived' || next.change === 'woke')) event = next
           else after = next.cursor
         }
+      } catch (error) {
+        // Stopped while it asked: by Ctrl-C, or by whoever runs it in-process. That's no failure of the read.
+        if (!controller.signal.aborted) throw error
       } finally {
         stop.release()
       }
