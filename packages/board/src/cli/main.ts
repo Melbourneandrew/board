@@ -60,17 +60,15 @@ function rerun(...extra: string[]): string[] {
   return [...cli(), ...(at === -1 ? [...typed, ...extra] : [...typed.slice(0, at), ...extra, ...typed.slice(at)])]
 }
 
-/** A command line without `options` and their values: a bare `--mentions` has none, so what follows it stays. */
+/** Whether `arg`, typed right after `option`, is its value: a flag such as `--unread` takes none, and neither does a bare `--mentions`. */
+const valueOf = (option: string, arg: string): boolean => {
+  const declared = (OPTIONS as Record<string, { type: string; optionalValue?: true }>)[option.slice(2)]
+  return declared?.type !== 'boolean' && !(declared?.optionalValue && arg.startsWith('-'))
+}
+
+/** A command line without `options` and their values: what follows one that took no value stays. */
 const without = (argv: string[], ...options: string[]): string[] =>
-  argv.filter(
-    (arg, at) =>
-      !options.some(
-        (option) =>
-          arg === option ||
-          arg.startsWith(`${option}=`) ||
-          (argv[at - 1] === option && !((OPTIONS as Record<string, { optionalValue?: true }>)[option.slice(2)]?.optionalValue && arg.startsWith('-'))),
-      ),
-  )
+  argv.filter((arg, at) => !options.some((option) => arg === option || arg.startsWith(`${option}=`) || (argv[at - 1] === option && valueOf(option, arg))))
 
 /**
  * This run's command line without `options`, with `extra` in their place: both before any `--`,
