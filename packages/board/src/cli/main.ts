@@ -1139,7 +1139,7 @@ function failureOf(error: unknown): Failure {
   // A message that's there, and names no item of this inbox: adding it is what puts one there.
   if (status === 404 && code === 'not_in_inbox' && current.command === 'inbox' && current.args[1] !== undefined)
     return {
-      ...theirs('not_found', code, `${ref(current.args[1])} isn't in ${flags.as ? `${flags.as}'s` : 'your'} inbox.`, [
+      ...theirs('not_found', code, `${ref(current.args[1])} isn't in ${whoseInbox()} inbox.`, [
         { instruction: 'Add it', argv: [...cli(), 'inbox', 'add', current.args[1].replace(/^#/, ''), ...onThisBoard()] },
       ]),
       details: [],
@@ -2315,8 +2315,10 @@ async function inbox(args: string[]): Promise<number> {
       let after = flags.after
       let event: Extract<InboxEventView, { type: 'inbox.item' }> | null = null
       try {
+        // Where it starts, when it wasn't told: asked for first, so a wait that runs out says where the next one goes on from.
+        after ??= (await board.inbox.poll({ wait: 0 }, controller.signal)).cursor
         for (let left = wait * 1000; left > 0 && event === null; left = deadline - Date.now()) {
-          const next = await board.inbox.wait(after !== undefined ? { after } : {}, { timeout: left, signal: controller.signal })
+          const next = await board.inbox.wait({ after }, { timeout: left, signal: controller.signal })
           if (!next) break
           if (next.type === 'inbox.item' && (next.change === 'arrived' || next.change === 'woke')) event = next
           else after = next.cursor
@@ -2331,7 +2333,11 @@ async function inbox(args: string[]): Promise<number> {
           reason: 'timeout',
           message: `Nothing arrived in ${whoseInbox()} inbox within ${flags.wait}.`,
           details: [flags.after === undefined ? '--wait sees only what arrives after it starts. For what is already there, list it.' : `Nothing arrived after ${flags.after}.`],
-          next: [{ instruction: 'See what is there now', argv: [...cli(), 'inbox', ...onThisBoard()] }],
+          // From where this one stopped: what arrives before the next wait starts is that wait's.
+          next: [
+            ...(after !== undefined ? [{ instruction: 'Wait on from here', argv: rerunWithout(['--after'], '--after', after) }] : []),
+            { instruction: 'See what is there now', argv: [...cli(), 'inbox', ...onThisBoard()] },
+          ],
         })
       }
       if (flags.json) result({ event })

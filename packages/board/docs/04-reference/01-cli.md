@@ -962,7 +962,7 @@ claude's. See [Inbox](../01-board/12-inbox.md).
 | Command | Does | Prints |
 | --- | --- | --- |
 | `inbox` | lists your inbox, the item that changed last first | a row per item: its ID, channel, who wrote it and its first line, then why it's there, how much is new, and for a snoozed one, when it's back. Then `new since then:` and the command that waits from there |
-| `inbox --wait` | blocks until something arrives, a message or a snoozed item coming back, for at most the duration. What you do to your inbox wakes it for nothing | the item it arrived in, then `next:` and the command that waits on from there |
+| `inbox --wait` | blocks until something arrives, a message or a snoozed item coming back, for at most the duration. What you do to your inbox wakes it for nothing, and hides nothing that arrived before it. One that runs out exits 1 and says the command that waits on from where it stopped | the item it arrived in, then `next:` and the command that waits on from there |
 | `inbox add` | puts a thread in it, by its first message, or a reply by itself. Follows nothing | `added 833` |
 | `inbox remove` | takes an item out. Its thread stays followed | `removed 833`, or `833 wasn't in your inbox` |
 | `inbox mark` | reads an item: all of it for its thread's first message, up to that message for any other. `--unread` makes it unread from that message on | `read 812`, `unread 812` |

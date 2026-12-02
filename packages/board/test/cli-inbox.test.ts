@@ -194,6 +194,16 @@ describe('vb inbox', () => {
     const timed = await none
     expect(timed.code).toBe(1)
     expect(JSON.parse(timed.stderr)).toMatchObject({ status: 'error', reason: 'timeout', message: 'Nothing arrived in your inbox within 3s.' })
+    // One that ran out says where it stopped, though it started with no --after and nothing happened at all: what arrives before the next wait starts is that wait's.
+    const failed = JSON.parse((await vb(['inbox', '--wait', '2s', '--json'])).stderr) as { next: { argv: string[]; when: string }[] }
+    expect(failed.next[0]).toMatchObject({ when: 'Wait on from here', argv: ['vb', 'inbox', '--wait', '2s', '--json', '--after', expect.stringMatching(/^\d+$/)] })
+    const between = await adaPosts('inbox-wait', `three for @[${JULIAN}]`)
+    expect(JSON.parse((await vb(failed.next[0]!.argv.slice(1))).stdout)).toMatchObject({ event: { change: 'arrived', item: { thread: between } } })
+    // A reply that lands just before he marks its thread read is still what the next wait answers: his mark doesn't hide it.
+    const { cursor } = JSON.parse((await vb(['inbox', '--json'])).stdout) as { cursor: string }
+    await adaReplies(between, 'one he has not seen')
+    await vb(['inbox', 'mark', between])
+    expect(JSON.parse((await vb(['inbox', '--wait', '3s', '--after', cursor, '--json'])).stdout)).toMatchObject({ event: { change: 'arrived', item: { thread: between, unread: 0 } } })
   }, 60_000)
 
   it('ends a list with the command that waits on from where it read, so nothing arrives unseen between the two', async () => {
@@ -219,6 +229,9 @@ describe('vb inbox', () => {
     const mark = await vb(['inbox', 'mark', root])
     expect(mark).toMatchObject({ code: 1, stdout: '' })
     expect(mark.stderr).toBe(`error: #${root} isn't in your inbox.\n\n  Add it:\n    vb inbox add ${root}\n`)
+    // Run as a profile, by a flag or from the environment, it's that profile's inbox it names.
+    expect((await vb(['inbox', 'mark', root, '--as', 'claude'])).stderr).toContain(`#${root} isn't in claude's inbox.`)
+    expect((await vb(['inbox', 'mark', root], { BOARD_PROFILE: 'claude' })).stderr).toContain(`#${root} isn't in claude's inbox.`)
     expect((await vb(['inbox', 'mark', '99999'])).stderr).toBe("error: Couldn't find message #99999.\n")
     // What the list takes isn't a verb's, and what a verb takes isn't the list's.
     expect((await vb(['inbox', 'follow', 'dev', '--unread'])).stderr).toContain('Unknown option --unread for vb inbox follow.')
