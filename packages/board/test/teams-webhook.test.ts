@@ -284,3 +284,12 @@ it('knows each edit by when it was made: one back to earlier text is new, and a 
   expect(long.dedupe.length).toBeLessThanOrEqual(300)
   expect(long.event).toMatchObject({ kind: 'edited', text: 'x'.repeat(4000) })
 })
+
+it("starts a post for a channel message whose conversation doesn't name one, and keeps its replies in it", async () => {
+  const { send, activity } = await setup()
+  // As an emulator may send them: the channel's bare ID, a reply naming its root only as `replyToId`.
+  const root = await send(activity({ type: 'message', id: '1727000000050', text: 'Flaky test' }, null))
+  const reply = await send(activity({ type: 'message', id: '1727000000051', text: 'one run in ten', replyToId: '1727000000050' }, null))
+  expect(root.received[0]!.event).toMatchObject({ kind: 'message', thread: `teams:${CHANNEL}:1727000000050`, isRoot: true })
+  expect(reply.received[0]!.event).toMatchObject({ kind: 'message', thread: `teams:${CHANNEL}:1727000000050`, isRoot: false })
+})

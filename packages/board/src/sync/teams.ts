@@ -7,7 +7,7 @@ import type { ExternalAuthor } from '../contract/external.ts'
 import { ChatSyncProvider, type ChatInput } from './chat-provider.ts'
 import { envelope, eventSchema } from './events.ts'
 import type { SyncFn } from './fn.ts'
-import { UnreadableError, type ProviderDelivery, type ProviderPost, type ResolvedTarget, type SyncContext } from './provider.ts'
+import { UnreadableError, type ProviderDelivery, type ProviderPost, type ReceivedEvent, type ResolvedTarget, type SyncContext } from './provider.ts'
 
 export { channels } from './fn.ts'
 
@@ -281,7 +281,7 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
    * conversation's members, as the adapter does for a message's author.
    */
   protected override async normalize(key: string, input: ChatInput) {
-    if (input.kind !== 'reaction') return super.normalize(key, input)
+    if (input.kind !== 'reaction') return this.inPost(key, await super.normalize(key, input), input)
     const activity = (input.reaction.raw ?? {}) as Activity
     const reacted = activity.replyToId
     let received = await super.normalize(key, reacted ? { kind: 'reaction', reaction: { ...input.reaction, messageId: reacted } } : input)
@@ -296,6 +296,20 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
     const name = await this.memberName(activity)
     const reaction = received.event as typeof event
     return { ...received, event: { ...reaction, author: { ...reaction.author, handle: name, name } } }
+  }
+
+  /**
+   * A message in a channel whose conversation doesn't name its post (no `;messageid=`), in the post
+   * it's in: a channel holds no messages outside posts, so it starts one, or replies to the one
+   * `replyToId` names.
+   */
+  private inPost(key: string, received: ReceivedEvent, input: Exclude<ChatInput, { kind: 'reaction' }>): ReceivedEvent {
+    const { event } = received
+    if (event.kind === 'reaction' || event.kind === 'lifecycle' || event.thread !== event.channel || !isChannel(event.channel.slice(key.length + 1))) return received
+    const raw = (input.kind === 'deleted' ? input.raw : input.message.raw) as Activity | null
+    const root = raw?.replyToId || event.message
+    const thread = `${event.channel}:${root}`
+    return { ...received, event: event.kind === 'message' ? { ...event, thread, isRoot: root === event.message } : { ...event, thread } }
   }
 
   /** A reacting person's name from the conversation's members, or their ID when Teams won't say. */
