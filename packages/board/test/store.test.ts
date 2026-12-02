@@ -695,8 +695,11 @@ describe("the inspector's inbox", () => {
     // A page that brings items in counts them once: held now, they're no longer past what the page holds.
     state = store.takeInboxPage(state, 'unread', pageOf([item(4), item(3)], { older: 'o2', unread: 6 }), 4, NOW)
     expect([store.unreadIn(state, NOW).total, threads(state, 'unread')]).toEqual([6, ['4', '3', '2']])
+    // So does a page from a read asked before the count and answered after it: the count had its items, as ones the page didn't hold.
+    state = store.takeInboxPage(state, 'unread', pageOf([item(6), item(5), item(4)], { older: 'o3', unread: 9 }), 3, NOW)
+    expect([store.unreadIn(state, NOW).total, threads(state, 'unread')]).toEqual([6, ['6', '5', '4', '3', '2']])
     // A channel's count is of what the page holds.
-    expect([...store.unreadIn(state, NOW).channels]).toEqual([['ops', 3]])
+    expect([...store.unreadIn(state, NOW).channels]).toEqual([['ops', 5]])
   })
 
   it('lists what is unread, read, or snoozed, the item something last arrived in first, and a snoozed one again once its time comes', () => {

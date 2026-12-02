@@ -933,8 +933,11 @@ export function takeInbox(state: State, items: InboxItemView[]): State {
  */
 export function takeInboxCount(state: State, page: InboxPage, asked: number, now: number): State {
   const next = takeInbox(state, page.items)
-  if (asked < next.inbox.counted) return next
-  return { ...next, inbox: { ...next.inbox, unseen: Math.max(0, page.unread - inboxRows(next, 'unread', now).length), counted: asked } }
+  if (asked >= next.inbox.counted) return { ...next, inbox: { ...next.inbox, unseen: Math.max(0, page.unread - inboxRows(next, 'unread', now).length), counted: asked } }
+  if (next.inbox.unseen === null) return next
+  // The unread items it brought in were among the ones the count had past the page: held now, each counts once.
+  const brought = inboxRows(next, 'unread', now).filter((row) => !Object.hasOwn(state.inbox.items, itemKey(row))).length
+  return { ...next, inbox: { ...next.inbox, unseen: Math.max(0, next.inbox.unseen - brought) } }
 }
 
 /** Takes in a page of one of the inbox's lists, the page's `asked`-th read of it, and where the list goes on from. A list's first page says where the inbox is. */
