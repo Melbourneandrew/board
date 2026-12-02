@@ -4,7 +4,7 @@ import type { InboxItemView } from '../../api/routes.ts'
 import * as board from './board.ts'
 import { Avatar } from './message.tsx'
 import { Ago, here, Link, navigate, useTypeToFocus, type Where } from './nav.tsx'
-import { followKey, inboxRows, itemId, itemNamed, namesOf, nextUnread, snoozedAt, unreadIn, type InboxList, type State } from './store.ts'
+import { followKey, inboxRows, itemId, itemNamed, itemShows, namesOf, nextUnread, snoozedAt, unreadIn, type InboxList, type State } from './store.ts'
 import { ContextMenuArea, Header, Menu, MenuItem, MenuSeparator, nativeMenu } from './ui.tsx'
 import { authorName, firstLine, until, withNames } from './words.ts'
 
@@ -207,8 +207,9 @@ function InboxRow({ item, state, names, now, open }: { item: InboxItemView; stat
   /** A message's first line, as it reads. */
   const line = (text: string) => firstLine(withNames(text, names))
   // The message an item is, when it was added by itself; a thread is told by its first.
-  const shown = item.message === null ? item.first : item.last
-  const latest = item.message === null && item.last.id !== item.first.id ? item.last : null
+  const { first, last } = itemShows(state, item)
+  const shown = item.message === null ? first : last
+  const latest = item.message === null && last.id !== first.id ? last : null
   const id = itemId(item)
   const unread = item.unread > 0
   const snoozed = snoozedAt(item, now)

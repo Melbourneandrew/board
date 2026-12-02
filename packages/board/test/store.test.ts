@@ -702,6 +702,15 @@ describe("the inspector's inbox", () => {
     expect([...store.unreadIn(state, NOW).channels]).toEqual([['ops', 5]])
   })
 
+  it("shows an item's messages as the page has them now: one edited or deleted since the item was read, as the board's feed told it", () => {
+    let state = store.takeInbox(mine, [item(1, { last: message(11, { re: '1' }) })])
+    expect(store.itemShows(state, store.threadItem(state, '1')!)).toMatchObject({ first: { text: 'message 1' }, last: { text: 'message 11' } })
+    // Nothing in the inbox changes for an edit or a delete: the item is as it was, and its row isn't.
+    state = store.merge(state, [message(1, { text: 'said better', version: 2 }), message(11, { re: '1', deleted: true, text: '', version: 12 })])
+    expect(store.threadItem(state, '1')).toMatchObject({ first: { text: 'message 1' }, last: { deleted: false } })
+    expect(store.itemShows(state, store.threadItem(state, '1')!)).toMatchObject({ first: { text: 'said better' }, last: { deleted: true } })
+  })
+
   it('lists what is unread, read, or snoozed, the item something last arrived in first, and a snoozed one again once its time comes', () => {
     let state = store.takeInbox(mine, [item(1), item(2, { unread: 0 }), item(3, { snoozed: '2026-10-03T00:00:00.000Z' }), item(4, { message: '5' })])
     expect(threads(state)).toEqual(['5', '2', '1'])

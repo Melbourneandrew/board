@@ -913,6 +913,15 @@ export function removed(inbox: Inbox, item: InboxItemView): Inbox {
 /** The messages an item shows: its thread's first, and its newest, or the message it is. */
 const shownBy = (items: InboxItemView[]) => items.flatMap((item) => (item.last.id === item.first.id ? [item.first] : [item.first, item.last]))
 
+/**
+ * The messages an item's row shows, as the page has them now. The item's own copies are from when
+ * the item was read, and nothing in the inbox changes when a message is edited or deleted: the
+ * board's feed says so, and the page's messages have it.
+ */
+export function itemShows(state: State, item: InboxItemView): Pick<InboxItemView, 'first' | 'last'> {
+  return { first: shown(state, item.first.id) ?? item.first, last: shown(state, item.last.id) ?? item.last }
+}
+
 /** Folds one event of the inbox's feed into the page: the item, and the messages it shows. */
 export function applyInboxEvent(state: State, event: InboxEventView): State {
   const next = event.type === 'inbox.item' ? merge(state, shownBy([event.item])) : state
