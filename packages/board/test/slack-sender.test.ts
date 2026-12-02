@@ -177,10 +177,11 @@ describe('what board copies to Slack', () => {
     const { s, posted } = board
     await post(board)
     await vi.waitFor(() => expect(posted).toHaveLength(3))
-    expect(posted.map(({ username, icon_url, markdown_text }) => [username, icon_url, markdown_text])).toEqual([
-      ['julian', 'https://vercel.com/api/www/avatar?u=julian&s=64&format=png', 'the deploy is red'],
-      ['claude via julian', 'https://example.com/claude.png', 'looking'],
+    // Each thread syncs on its own, so their copies land in any order.
+    expect(posted.map(({ username, icon_url, markdown_text }) => [username, icon_url, markdown_text]).sort()).toEqual([
       ['Malte via support (preview) (slack)', 'https://example.com/malte.png', 'same for us'],
+      ['claude via julian', 'https://example.com/claude.png', 'looking'],
+      ['julian', 'https://vercel.com/api/www/avatar?u=julian&s=64&format=png', 'the deploy is red'],
     ])
     expect(s.channelPosts).toEqual([])
   })
@@ -206,11 +207,12 @@ describe('what board copies to Slack', () => {
     await post(board)
     await vi.waitFor(() => expect(posted).toHaveLength(3))
     // A Vercel login says only who a person is: the user ID it names is their handle and their name.
-    expect(posted.map(({ username, icon_url }) => [username, icon_url])).toEqual([
-      ['u_julian', undefined],
-      ['claude via u_julian', 'https://example.com/claude.png'],
+    // Each thread syncs on its own, so their copies land in any order.
+    expect(posted.map(({ username, icon_url }) => [username, icon_url]).sort()).toEqual([
       // A deployment's OIDC token names its project, which the import shows after `via`.
       ['Malte via support (preview) (slack)', 'https://example.com/malte.png'],
+      ['claude via u_julian', 'https://example.com/claude.png'],
+      ['u_julian', undefined],
     ])
     expect(s.channelPosts).toEqual([])
   })
@@ -240,7 +242,8 @@ describe('what board copies to Slack', () => {
       expect((await deployment('POST', '/messages', { channel: 'firehose', text: environment })).status).toBe(201)
     }
     await vi.waitFor(() => expect(posted).toHaveLength(2))
-    const [preview, production] = posted.map(({ username }) => username as string)
+    // Each thread syncs on its own, so its copy is found by its text, not by where it landed.
+    const { preview, production } = Object.fromEntries(posted.map(({ markdown_text, username }) => [markdown_text as string, username as string]))
     expect(preview).toMatch(/^www-x+… \(preview\)$/)
     expect(production).toMatch(/^www-x+…$/)
     for (const username of [preview!, production!]) expect(Array.from(username).length).toBeLessThanOrEqual(80)
@@ -262,10 +265,11 @@ describe('what board copies to Slack', () => {
     const { s, posted } = board
     await post(board)
     await vi.waitFor(() => expect(s.channelPosts).toHaveLength(3))
-    expect(s.channelPosts.map((p) => JSON.parse(p.text).markdown)).toEqual([
-      '**julian**: the deploy is red',
-      '**claude via julian**: looking',
+    // Each thread syncs on its own, so their copies land in any order.
+    expect(s.channelPosts.map((p) => JSON.parse(p.text).markdown).sort()).toEqual([
       '**Malte via support (preview) (slack)**: same for us',
+      '**claude via julian**: looking',
+      '**julian**: the deploy is red',
     ])
     expect(posted).toEqual([])
   })
