@@ -1275,7 +1275,7 @@ export type InboxItemView = {
   reasons: InboxReason[]
   /** Until when it's snoozed: null for one that isn't. */
   snoozed: string | null
-  /** When something last arrived in it, or it was added. */
+  /** When it last came to the top of its inbox: something arrived in it, it was added, or its snooze's time ran out. One its reader woke by hand keeps its time. */
   at: string
   /**
    * Higher with every change to it: of two views of one item, a page's, a write's answer, or an

@@ -4242,7 +4242,8 @@ for await (const event of claude.inbox.events()) {
   was added by itself (null for a thread), its `reader`, the thread's `first`
   message and its `last` (the newest, or the message itself), how many of the
   messages that arrived are `unread`, its `reasons`, until when it's
-  `snoozed`, `at`, when something last arrived in it, and its `version`,
+  `snoozed`, `at`, when something last arrived in it or its snooze ran
+  out, and its `version`,
   higher with every change to it: of two views of one item, a page's, a
   write's answer, or an event's, the higher is the newer.
 - **A page says** how many of the inbox's items are `unread`, the snoozed

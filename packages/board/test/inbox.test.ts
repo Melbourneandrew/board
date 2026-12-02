@@ -541,14 +541,17 @@ describe('what a reader does to their inbox', () => {
     // Something new ends one.
     await ada.reply(root.id, `@[${JULIAN}] and now?`)
     expect(await julian.inbox.items()).toMatchObject({ items: [{ thread: root.id, snoozed: null, unread: 2 }] })
-    // Its time ends the other, which is back on top.
-    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 600_001 })
+    // Its time ends the other, which is back on top, and its `at` says when: a page that orders by it has it there too.
+    const woke = Date.now() + 600_001
+    vi.useFakeTimers({ toFake: ['Date'], now: woke })
     expect((await glance(julian)).map((item) => item.thread)).toEqual([other.id, root.id])
     expect(await glance(julian, { snoozed: true })).toEqual([])
+    const back = (await julian.inbox.items()).items[0]!
+    expect(Date.parse(back.at)).toBeGreaterThanOrEqual(woke)
     vi.useRealTimers()
-    // And a snooze ended by hand.
+    // And a snooze ended by hand, which leaves its time alone.
     await julian.inbox.snooze(other.id, new Date(Date.now() + 3_600_000).toISOString())
-    expect(await julian.inbox.snooze(other.id, null)).toMatchObject({ thread: other.id, snoozed: null })
+    expect(await julian.inbox.snooze(other.id, null)).toMatchObject({ thread: other.id, snoozed: null, at: back.at })
     expect((await glance(julian)).length).toBe(2)
     await expect(julian.inbox.snooze(other.id, new Date(Date.now() - 1000).toISOString())).rejects.toMatchObject({ status: 400 })
   })

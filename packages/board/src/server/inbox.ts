@@ -115,7 +115,7 @@ type Item = {
   unread: number[]
   /** Until when it's snoozed, in epoch milliseconds. */
   snoozed: number | null
-  /** When something last arrived in it, or it was added, in epoch milliseconds. */
+  /** When something last arrived in it, it was added, or its snooze's time ran out, in epoch milliseconds. */
   at: number
   /** The index, in its reader's session, of what put it where it is in the list: the higher, the newer. */
   order: number
