@@ -136,10 +136,6 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
 .main { flex: 1; }
 .pane { position: relative; flex-shrink: 0; }
 @media (max-width: 900px) {
-  /* The inbox is its list, until a row is opened: then the item, with a way back. */
-  .inbox-list { width: auto; flex: 1; border-right: 0; }
-  .inbox.at .inbox-list, .inbox:not(.at) .inbox-at { display: none; }
-  .inbox-back { display: inline; }
   .sidebar { display: none; }
   .pane { position: fixed; inset: 0; width: auto !important; background: var(--bg); z-index: 30; }
   .resize { display: none; }
@@ -662,6 +658,10 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 /* --- a narrow page: the sidebar comes over it when it's asked for --- */
 @media (max-width: 900px) {
   .tool.only-narrow { display: inline-flex; }
+  /* The inbox is its list, until a row is opened: then the item, with a way back. Here, after the inbox's own rules, which these replace. */
+  .inbox-list { width: auto; flex: 1; border-right: 0; }
+  .inbox.at .inbox-list, .inbox:not(.at) .inbox-at { display: none; }
+  .inbox-back { display: inline; }
   .shell.nav .sidebar { display: flex; position: fixed; inset: 0 auto 0 0; z-index: 41; width: min(280px, 84vw) !important; opacity: 1 !important; border-right: 1px solid var(--hairline); background: var(--bg); }
   .shell.nav .scrim { display: block; position: fixed; inset: 0; z-index: 40; background: var(--accent-transparent); }
 }

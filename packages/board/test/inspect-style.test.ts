@@ -13,6 +13,7 @@ interface Rule {
   order: number
   fontSize: string | null
   important: boolean
+  display: string | null
 }
 
 /** Every rule in `css`, with the media query it sits in. */
@@ -48,6 +49,7 @@ function rules(css: string): Rule[] {
       // `font: inherit` resets the size along with the rest of the font.
       let fontSize: string | null = null
       let important = false
+      let display: string | null = null
       for (const decl of body.split(';')) {
         const [name, ...rest] = decl.split(':')
         const raw = rest.join(':').trim()
@@ -56,9 +58,10 @@ function rules(css: string): Rule[] {
           fontSize = value
           important = value !== raw
         }
+        if (name?.trim() === 'display') display = value
       }
       for (const selector of head.split(','))
-        out.push({ selector: selector.trim().replace(/\s+/g, ' '), media, order: out.length, fontSize, important })
+        out.push({ selector: selector.trim().replace(/\s+/g, ' '), media, order: out.length, fontSize, important, display })
     }
   }
   read(null)
@@ -104,6 +107,13 @@ function fontSize(field: string, active: (media: string) => boolean): string {
   return size === 'inherit' ? '13px' : size // the body's size
 }
 
+/** Whether `element` is laid out, and how, where `active` says which media queries hold: the `display` the last rule to set one gives it. */
+function display(element: string, active: (media: string) => boolean): string | null {
+  const all = rules(CSS).filter((r) => r.display && (r.media === null || active(r.media)) && matches(r.selector, element))
+  all.sort((a, b) => specificity(a.selector) - specificity(b.selector) || a.order - b.order)
+  return all.at(-1)?.display ?? null
+}
+
 /** Every text field the stylesheet styles: an input or textarea at the end of a plain selector. */
 const fields = [
   ...new Set(
@@ -118,6 +128,8 @@ const px = (size: string) => (size.endsWith('rem') ? parseFloat(size) * 16 : par
 
 const phone = (media: string) => !media.includes('prefers-color-scheme')
 const desktop = (media: string) => !media.includes('pointer: coarse') && !media.includes('max-width')
+/** A window 800px wide, with a mouse. */
+const narrow = (media: string) => media.includes('max-width: 900px')
 
 describe('the inspector on a touch device', () => {
   it('finds the fields the stylesheet sizes', () => {
@@ -136,5 +148,16 @@ describe('the inspector on a touch device', () => {
     expect(fontSize('.ask textarea.code', desktop)).toBe('12px')
     expect(fontSize('.new-channel input', desktop)).toBe('12px')
     expect(fontSize('.suggest input', desktop)).toBe('13px')
+  })
+})
+
+describe('the inspector on a narrow page', () => {
+  it('shows the inbox as its list until a row is opened, then the item with its way back to the list', () => {
+    // The list and the item take turns, where a wide page has them side by side.
+    expect(display('.inbox.at .inbox-list', narrow)).toBe('none')
+    expect(display('.inbox.at .inbox-list', desktop)).toBe('flex')
+    // So the item says how to get back, which a wide page has no use for.
+    expect(display('.inbox.at .inbox-back', narrow)).toBe('inline')
+    expect(display('.inbox.at .inbox-back', desktop)).toBe('none')
   })
 })
