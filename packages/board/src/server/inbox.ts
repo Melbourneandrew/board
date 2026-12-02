@@ -29,6 +29,8 @@ const UNREAD_MAX = 1000
 const PAGE = 200
 /** How long an inbox read waits for the messages already on the board to reach it, before it answers with what it has. */
 const ARRIVED_WAIT_MS = 10_000
+/** How many arrivals that wait for a reader one request passes on before it says how far it got. */
+const ADMIT_AT_ONCE = 100
 
 /**
  * A follow begun or ended, at a board index: it holds for what's written after `at`. `when` is its
@@ -47,8 +49,6 @@ type FollowsState = {
   threads: Record<string, Record<string, Toggle[]>>
   /** The lists that gained a toggle since the board last settled, each by what it is, its key, and its reader: the ones with history to drop. */
   loose: ['channels' | 'threads', string, string][]
-  /** Who has asked anything of their inbox: with whoever wrote a message, the readers the board has met. */
-  met: Record<string, true>
 }
 
 /** How many lists gain a toggle before the board settles them: the history a post reads through stays about this long. */
@@ -57,7 +57,7 @@ const SETTLE_AFTER = 64
 const followsReducer = reducer({
   contract: readersContract,
   name: 'board.follows.v2',
-  initialState: { channels: {}, threads: {}, loose: [], met: {} } as FollowsState,
+  initialState: { channels: {}, threads: {}, loose: [] } as FollowsState,
 }).fold((state, event) => {
   const when = new Date(event.createdAt).getTime()
   const toggle = (kind: 'channels' | 'threads', key: string, reader: string, at: number, on: boolean, by?: 'mentioned') => {
@@ -73,9 +73,6 @@ const followsReducer = reducer({
     case 'thread.followed':
     case 'thread.unfollowed':
       toggle('threads', String(event.payload.thread), event.payload.reader, event.payload.at, event.type === 'thread.followed', event.type === 'thread.followed' ? event.payload.by : undefined)
-      break
-    case 'reader.met':
-      setOwn(state.met, event.payload.reader, true)
       break
     case 'follows.settled': {
       // Every message up to `through` is handled, and one after it goes by the last toggle before it:
@@ -126,10 +123,20 @@ type Item = {
   version: number
   /** What that was. */
   change: InboxChange
+  /**
+   * What last came to it that its reader didn't do, a message arriving or its snooze running out,
+   * and the index of it in its reader's session. A read from before it is told that, whatever its
+   * reader did to the item since: a mark that came after an arrival doesn't hide it.
+   */
+  came: { version: number; change: 'arrived' | 'woke' } | null
 }
 
-/** One actor's inbox: its items, each by `keyOf`. */
-type ReaderState = { items: Record<string, Item> }
+/**
+ * One actor's inbox: its items, each by `keyOf`, and whether the board has met its reader, who asked
+ * something of it. Kept here and not with what everyone follows: a post reads that, and a name
+ * anyone makes up must cost only its own inbox.
+ */
+type ReaderState = { items: Record<string, Item>; met: boolean }
 
 /** An item's key in its reader's inbox: a thread's, or a message's own. */
 const keyOf = (item: { thread: number; message: number | null }) => (item.message === null ? `t${item.thread}` : `m${item.message}`)
@@ -141,9 +148,10 @@ const withReasons = (reasons: readonly InboxReason[], more: readonly InboxReason
 
 const readerReducer = reducer({
   contract: readersContract,
-  name: 'board.reader.v3',
-  initialState: { items: {} } as ReaderState,
+  name: 'board.reader.v4',
+  initialState: { items: {}, met: false } as ReaderState,
 }).fold((state, event) => {
+  if (event.type === 'reader.met') state.met = true
   if (!event.type.startsWith('item.')) return state
   const { payload } = event as Extract<ReaderEvent, { type: `item.${string}` }>
   const { items } = state
@@ -157,12 +165,13 @@ const readerReducer = reducer({
       const { arrived } = event.payload
       // When it was written: an arrival passed on later says so itself.
       const at = event.payload.at ?? new Date(event.createdAt).getTime()
-      const item = found ?? setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: null, channel: event.payload.channel, reasons: [], read: arrived - 1, unread: [], snoozed: null, at, order: event.index, version: event.index, change: 'arrived' })
+      const item = found ?? setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: null, channel: event.payload.channel, reasons: [], read: arrived - 1, unread: [], snoozed: null, at, order: event.index, version: event.index, change: 'arrived', came: null })
       if (arrived > item.read && !item.unread.includes(arrived)) item.unread = [...item.unread, arrived].slice(-UNREAD_MAX)
       item.reasons = withReasons(item.reasons, event.payload.reasons)
       item.snoozed = null
       item.at = at
       item.order = event.index
+      item.came = { version: event.index, change: 'arrived' }
       change = 'arrived'
       break
     }
@@ -171,7 +180,7 @@ const readerReducer = reducer({
       if (found) found.reasons = withReasons(found.reasons, ['added'])
       else {
         const { last } = event.payload
-        setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: payload.message, channel: event.payload.channel, reasons: ['added'], read: last - 1, unread: [last], snoozed: null, at, order: event.index, version: event.index, change: 'added' })
+        setOwn(items, key, { reader: payload.reader, thread: payload.thread, message: payload.message, channel: event.payload.channel, reasons: ['added'], read: last - 1, unread: [last], snoozed: null, at, order: event.index, version: event.index, change: 'added', came: null })
       }
       change = 'added'
       break
@@ -206,6 +215,7 @@ const readerReducer = reducer({
         found.snoozed = null
         found.at = at
         found.order = event.index
+        found.came = { version: event.index, change: 'woke' }
         change = 'woke'
       }
       break
@@ -363,8 +373,8 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     reached.delete(author)
     for (const [reader, reasons] of reached) {
       const known = own(actors.byId, reader)
-      // Whoever wrote a message here, or asked anything of their inbox: the readers the board has met.
-      const met = known !== undefined || own(followed.met, reader) === true
+      // Whoever wrote a message here, or asked anything of their inbox: the readers the board has met. Only a mention asks.
+      const met = known !== undefined || (reasons.includes('mention') && (await sessionOf(reader).state(readerReducer)).state.met)
       // No platform user. A mention of someone the board never met reaches them only as a principal it signs in, by its own ID: any
       // other names no one it knows of, a profile nobody has written or read as included, so no post makes up a reader under someone.
       if (known?.kind === 'external' || (!met && reasons.every((reason) => reason === 'mention') && !(actorParts(reader).profile === null && authenticates(reader)))) continue
@@ -445,32 +455,39 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     if (state.waiting.length === 0) return
     const { id, kind, handle, facts } = identity.principal
     const access = identity.principal.scope === undefined ? identity.principal.access : ((await accessNow({ id, kind, handle, ...(facts ? { facts } : {}) })) ?? identity.principal.access)
-    /** Each reader's threads that something was passed on in, with the first message of it. */
-    const threads = new Map<string, { reader: string; thread: number; first: number }>()
-    for (const { index, at, arrival } of state.waiting) {
-      if (!access.readable(arrival.channel)) {
-        // A mention its reader may not read never reached them, so it follows nothing: the follow it began ends where it began.
-        if (arrival.reasons.includes('mention')) await unmentioned(arrival)
-        continue
+    // So many at a time, each batch said to be done as it ends: a request that's cut short with a long wait behind it goes on from there, not from the start.
+    for (let from = 0; from < state.waiting.length; from += ADMIT_AT_ONCE) {
+      const batch = state.waiting.slice(from, from + ADMIT_AT_ONCE)
+      /** Each reader's threads that something was passed on in, with the first message of it. */
+      const threads = new Map<string, { reader: string; thread: number; first: number }>()
+      for (const { index, at, arrival } of batch) {
+        if (!access.readable(arrival.channel)) {
+          // A mention its reader may not read never reached them, so it follows nothing: the follow it began ends where it began.
+          if (arrival.reasons.includes('mention')) await unmentioned(arrival)
+          continue
+        }
+        await once(sessionOf(me), { type: 'item.arrived', id: await idempotentId('board-admitted', me, String(index)), payload: { ...arrival, at } })
+        if (arrival.reasons.includes('mention')) await followOnceMet(arrival, index)
+        const key = `${arrival.reader}\u001f${arrival.thread}`
+        if (!threads.has(key)) threads.set(key, { reader: arrival.reader, thread: arrival.thread, first: arrival.arrived })
       }
-      await once(sessionOf(me), { type: 'item.arrived', id: await idempotentId('board-admitted', me, String(index)), payload: { ...arrival, at } })
-      if (arrival.reasons.includes('mention')) await followOnceMet(arrival, index)
-      const key = `${arrival.reader}\u001f${arrival.thread}`
-      if (!threads.has(key)) threads.set(key, { reader: arrival.reader, thread: arrival.thread, first: arrival.arrived })
+      // What its reader wrote after it arrived read it: their newest post in the thread says up to where.
+      for (const { reader, thread, first } of threads.values()) {
+        const posted = await newestPost(reader, thread)
+        if (posted && posted.id > first)
+          await once(sessionOf(me), { type: 'item.read', id: await idempotentId('board-admitted-read', reader, String(thread), String(posted.id)), payload: { reader, thread, message: null, through: posted.id } })
+      }
+      await waiting.append({ type: 'arrivals.admitted', payload: { through: batch.at(-1)!.index } })
     }
-    // What its reader wrote after it arrived read it: their newest post in the thread says up to where.
-    for (const { reader, thread, first } of threads.values()) {
-      const posted = await newestPost(reader, thread)
-      if (posted && posted.id > first)
-        await once(sessionOf(me), { type: 'item.read', id: await idempotentId('board-admitted-read', reader, String(thread), String(posted.id)), payload: { reader, thread, message: null, through: posted.id } })
-    }
-    await waiting.append({ type: 'arrivals.admitted', payload: { through: state.waiting.at(-1)!.index } })
   }
 
-  /** Asking anything of its inbox is how the board meets a reader that never wrote: a mention of it follows its thread from then on. */
+  /**
+   * Asking anything of its inbox is how the board meets a reader that never wrote: a mention of it
+   * follows its thread from then on. Said in the reader's own session, which nobody else's request reads.
+   */
   async function meet(identity: Identity) {
     const me = identity.actor.id
-    if (!own((await follows.state(followsReducer)).state.met, me)) await once(follows, { type: 'reader.met', id: await idempotentId('board-reader-met', me), payload: { reader: me } })
+    if (!(await sessionOf(me).state(readerReducer)).state.met) await once(sessionOf(me), { type: 'reader.met', id: await idempotentId('board-reader-met', me), payload: { reader: me } })
   }
 
   /** What a request that reads or changes an inbox's items does first: waits for the board's messages to have reached who they're for, and passes the caller's on. */
@@ -573,7 +590,12 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
     return messages[0]
   }
 
-  /** What one read of a reader session's events after `after` answers: each item that changed, once, as it is now. */
+  /**
+   * What one read of a reader session's events after `from` answers: each item that changed, once,
+   * as it is now. It says what last happened to the item, unless a message arrived in it or its
+   * snooze ran out since `from`: then it says that, so whoever waits for what's new hears of it
+   * though its reader marked the item afterwards.
+   */
   async function changes(identity: Identity, from: number): Promise<{ events: InboxEventView[]; cursor: number; full: boolean }> {
     const session = sessionOf(identity.actor.id)
     const backlog = (await session.history({ gte: from + 1, lte: from + PAGE })) as ReaderEvent[]
@@ -602,7 +624,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
       }
       if (!access.readable(item.channel)) continue
       const found = await shown(identity, item, known)
-      if (found) events.push({ type: 'inbox.item', cursor: ref(event.index), change: item.change, item: found.view })
+      if (found) events.push({ type: 'inbox.item', cursor: ref(event.index), change: item.came && item.came.version > from ? item.came.change : item.change, item: found.view })
     }
     return { events, cursor, full: backlog.length === PAGE }
   }

@@ -4321,7 +4321,7 @@ mark #812                                   → still listed, as read
   itself, and its thread's otherwise. One that names none of the caller's is
   404 `not_in_inbox` to read or snooze, and `removed: false` to remove.
 - **Adding** takes a thread by its root, or one message by its own ID: a reply
-  is itself, and a root is with `message`. A new item has its newest message
+  is itself, and a root is its thread. A new item has its newest message
   unread. Adding one that's there leaves it as it is.
 - **A snooze** hides an item until its time, or until anything arrives in it.
   When either ends it, the item is back on top. `snoozed` lists the ones a
@@ -4354,7 +4354,11 @@ so a page that holds an answer from before it knows not to show it. `change` is 
 item: a message `arrived` in it, its reader `added` it, `read` it, made it
 `unread`, or `snoozed` it, or a snooze ended and it `woke`. So a reader that
 waits for news tells an arrival from its own read. Several changes to one
-item between two reads are one event, with the last of them. A write that
+item between two reads are one event, with the last of them, unless a message
+arrived or the snooze's time ran out since the cursor the read began from:
+then the event says that, the later of the two, whatever its reader did to
+the item afterwards. A reader that marks a thread just as a reply lands in it
+still hears that it arrived. A write that
 changes nothing, reading what's read, is no event. Their cursors are the inbox's own: not
 the board's, and not another reader's.
 
@@ -4382,17 +4386,20 @@ what's beside it, under `/me` over HTTP.
   channel its reader left. A post reads what's followed now, not everything
   that ever was. Session `reader:<actor>` holds one actor's inbox,
   in the order an inbox's cursor counts: a principal's and each of its
-  profiles' are sessions of their own, as Vercel's API keeps them. A consumer of the board's
+  profiles' are sessions of their own, as Vercel's API keeps them. That the
+  board has met a reader (`reader.met`) is said there too, and not with what
+  everyone follows: a post reads that, and a profile name anyone makes up
+  costs only its own session. A consumer of the board's
   log, `board-arrivals`, takes each post in order on one lane, works out who
   it reaches (who it mentions, who follows its channel, and who follows its
   thread: whoever posted in it, read from the thread's own messages, and
   whoever asked), and appends an `item.arrived` for each reader to session
-  `arriving:<principal>`, under an ID derived from the reader and the post, so
+  `arriving:<actor>`, under an ID derived from the reader and the post, so
   a retry adds it once. It knows no reader's access, so it holds every arrival
   there, whoever may read it. Each inbox request first waits for the consumer
-  to reach the board's head, then passes on what waits for its caller's
-  principal: each arrival whose channel the principal may read now moves into
-  `reader:<principal>`, with the time it was written, and the rest are
+  to reach the board's head, then passes on what waits for its caller:
+  each arrival whose channel its principal may read now moves into
+  `reader:<actor>`, with the time it was written, and the rest are
   dropped. So a post that has answered is in the inboxes it's for, and one its
   reader can't read never touches the session their cursor counts. A caller
   narrowed with `x-board-can` passes on what its principal reads, and its own
@@ -4463,7 +4470,7 @@ one out), and a second principal's inbox, which board's own tests check.
   costing every write in its threads once sessions are actors: one that has
   read and written nothing for thirty days could end, its items staying.
 - A deleted message still counts as unread until its item is read.
-- What reached a reader who never asks waits in `arriving:<principal>` for
+- What reached a reader who never asks waits in `arriving:<actor>` for
   good: a bot that posts in threads and reads no inbox keeps what answered
   it there.
 - An edit that adds a mention reaches no one: only a post arrives.

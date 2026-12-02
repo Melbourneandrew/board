@@ -607,6 +607,32 @@ describe('the handle', () => {
   })
 })
 
+describe('the handle on a board that keeps no inboxes', () => {
+  it('says so, and asks once, when the board answers an inbox read with something else', async () => {
+    // A board from before inboxes, mounted with no base path, answers a GET it doesn't know with its discovery document.
+    let asked = 0
+    const fetch = (async () => {
+      asked++
+      // As a network does: an answer never comes within the turn that asked.
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      return Response.json({ name: 'board', version: '0.57.0', routes: [] })
+    }) as typeof globalThis.fetch
+    const old = createBoardClient({ url: BOARD_URL, token: await personToken('u_julian'), fetch })
+    const none = { code: 'not_supported', status: 501 }
+    await expect(old.inbox.items()).rejects.toMatchObject(none)
+    await expect(old.inbox.poll()).rejects.toMatchObject(none)
+    // A wait, and a stream, have nothing to go on from: each says so after one request, where it would ask again and again.
+    for (const follow of [(signal: AbortSignal) => old.inbox.wait({}, { timeout: '1m', signal }), (signal: AbortSignal) => old.inbox.events({}, { signal })[Symbol.asyncIterator]().next()]) {
+      asked = 0
+      const stop = new AbortController()
+      const outcome = await Promise.race([follow(stop.signal).then(() => 'answered', (error: unknown) => error), new Promise((resolve) => setTimeout(() => resolve('still asking'), 500))])
+      stop.abort()
+      expect(outcome).toMatchObject(none)
+      expect(asked).toBe(1)
+    }
+  })
+})
+
 describe('what a reader follows', () => {
   it('lists the channels asked for and the threads posted in, mentioned in, or asked for, less what was left', async () => {
     const { julian, ada } = await people()
@@ -689,6 +715,40 @@ describe('what changes in an inbox', () => {
     await julian.inbox.remove(root.id)
     const removed = await julian.inbox.poll({ after: read.cursor })
     expect(removed.events).toEqual([{ type: 'inbox.removed', cursor: removed.cursor, version: expect.any(Number), thread: root.id, message: null, reader: JULIAN }])
+  })
+
+  it('says a message arrived, or a snooze ended, to a read from before it, whatever its reader did to the item since', async () => {
+    const { julian, ada } = await people()
+    const root = await ada.post('dev', `@[${JULIAN}] one`)
+    await julian.inbox.mark(root.id)
+    const told = async (after: string) => (await julian.inbox.poll({ after })).events.map((event) => (event.type === 'inbox.item' ? [event.change, event.item.unread] : [event.type]))
+    // A reply lands, and he reads the whole thread by its root without having seen it: from his cursor before both, it arrived.
+    const { cursor } = await julian.inbox.items()
+    const reply = await ada.reply(root.id, 'two')
+    const between = (await julian.inbox.items()).cursor
+    await julian.inbox.mark(root.id)
+    expect(await told(cursor)).toEqual([['arrived', 0]])
+    // From a cursor that has the arrival, only what he did is left to tell.
+    expect(await told(between)).toEqual([['read', 0]])
+    // The same for one he left unread, and for one he snoozed.
+    await julian.inbox.mark(reply.id, { unread: true })
+    expect(await told(cursor)).toEqual([['arrived', 1]])
+    expect(await told(between)).toEqual([['unread', 1]])
+    await julian.inbox.snooze(root.id, new Date(Date.now() + 600_000).toISOString())
+    expect(await told(cursor)).toEqual([['arrived', 1]])
+    expect(await told(between)).toEqual([['snoozed', 1]])
+    // Its time ends the snooze, and he reads it: from before the snooze ended, it woke.
+    const asleep = (await julian.inbox.items()).cursor
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 600_001 })
+    const awake = (await julian.inbox.items()).cursor
+    vi.useRealTimers()
+    await julian.inbox.mark(root.id)
+    expect(await told(asleep)).toEqual([['woke', 0]])
+    expect(await told(awake)).toEqual([['read', 0]])
+    // What arrives after a snooze ended is the later of the two.
+    await ada.reply(root.id, 'three')
+    await julian.inbox.mark(root.id)
+    expect(await told(asleep)).toEqual([['arrived', 0]])
   })
 
   it('says an item was removed only to a caller that may read where it was', async () => {

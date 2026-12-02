@@ -2040,7 +2040,7 @@ const CHECKS: Check[] = [
   },
   {
     group: 'inbox',
-    name: 'says what changed in an inbox after a cursor: an item as it is now with what happened to it, and one its reader removed',
+    name: 'says what changed in an inbox after a cursor: an item as it is now with what happened to it, an arrival whatever its reader did since, and one its reader removed',
     run: async (ctx) => {
       const inbox = await inboxOf(ctx)
       if (typeof inbox === 'string') return inbox
@@ -2063,6 +2063,10 @@ const CHECKS: Check[] = [
         check(read.event.type === 'inbox.item', 'a read should be an inbox.item')
         same(read.event.change, 'read', 'what happened to an item its reader read')
         same(read.event.item.version, marked.version, "the version of an item an event tells, and of the write's answer it tells of")
+        // From the cursor before the message arrived, it's told as that, though its reader read it since: whoever waits from there still hears of it.
+        const both = await changes(ctx, reader, cursor, (event) => event.type === 'inbox.item' && event.item.thread === root.id, `an inbox's changes from before #${root.id} arrived should have it`)
+        check(both.event.type === 'inbox.item', 'an arrival its reader read since should be an inbox.item')
+        same(both.event.change, 'arrived', 'what happened to an item, read from before a message arrived in it, when its reader read it since')
         await reader.inbox.remove(root.id)
         const removed = await changes(ctx, reader, read.cursor, (event) => event.type === 'inbox.removed' && event.thread === root.id, `an inbox's changes should have #${root.id} removed`)
         check(removed.event.type === 'inbox.removed', 'a removal should be an inbox.removed')

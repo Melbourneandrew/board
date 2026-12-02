@@ -433,8 +433,18 @@ export function createBoardClient(options: ClientOptions) {
     return call<EventsPage>('GET', `/events${queryString(query)}`, signal ? { signal } : {})
   }
 
+  /**
+   * What a board that keeps no inboxes is said to be, when it answered an inbox read with something
+   * else: one from before inboxes, mounted with no base path, answers any GET it doesn't know with
+   * its discovery document. Read as an inbox, that's a page with no cursor, which a wait would ask
+   * for again without end.
+   */
+  const noInbox = () => new BoardError('not_supported', `the board at ${base} keeps no inboxes: it answered an inbox read with something else`, 501, { hint: "A board serves inboxes from the @vercel/board release that has them: upgrade the board's." })
+
   async function inboxPoll(query: { after?: string; wait?: number } = {}, signal?: AbortSignal): Promise<InboxEventsPage> {
-    return call<InboxEventsPage>('GET', `/me/inbox/events${queryString(query)}`, signal ? { signal } : {})
+    const page = await call<InboxEventsPage>('GET', `/me/inbox/events${queryString(query)}`, signal ? { signal } : {})
+    if (typeof page?.cursor !== 'string' || !Array.isArray(page.events)) throw noInbox()
+    return page
   }
 
   /** One write to task `id`, which answers its root. */
@@ -884,7 +894,11 @@ export function createBoardClient(options: ClientOptions) {
        * `snoozed`, the snoozed ones instead. It's your own: an agent's is `team.as('claude').inbox`.
        * `older` reads the page before, as `before`.
        */
-      items: (query: InboxQuery = {}) => call<InboxPage>('GET', `/me/inbox${queryString(query)}`),
+      items: async (query: InboxQuery = {}) => {
+        const page = await call<InboxPage>('GET', `/me/inbox${queryString(query)}`)
+        if (!Array.isArray(page?.items)) throw noInbox()
+        return page
+      },
       /** Puts a thread in your inbox, by its first message, or a reply as an item of its own. Adding follows nothing. */
       add: async (id: string) => (await call<{ item: InboxItemView }>('POST', '/me/inbox', { body: { id } })).item,
       /** Takes an item out: false when there was none. Its thread stays followed, so what arrives next brings it back. */
@@ -919,6 +933,8 @@ export function createBoardClient(options: ClientOptions) {
             await pause(Math.min(30_000, 500 * 2 ** failures++), opts.signal)
             continue
           }
+          // Not a stream: a board with no inboxes, which a reconnect would ask again at once, for as long as it's followed.
+          if (!(response.headers.get('content-type') ?? '').includes('text/event-stream')) throw noInbox()
           failures = 0
           state.answered()
           try {

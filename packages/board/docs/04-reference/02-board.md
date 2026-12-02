@@ -1071,6 +1071,9 @@ const next = await team.as('claude').inbox.wait({}, { timeout: '30m' }) // null 
 `inbox.item` carries the item as it is now, for one that's new or changed, and
 `change`, what last happened to it: a message `arrived`, you `added` it,
 `read` it, made it `unread`, or `snoozed` it, or a snooze ended and it `woke`.
+A message that arrived, or a snooze whose time ran out, since the cursor you
+read from is what `change` says, whatever you did to the item afterwards: a
+reply that lands as you mark its thread read is still told as `arrived`.
 `inbox.removed` says one is gone, with a `version` as an item has: a view of
 the item with a lower one is from before it was removed. An inbox's cursors
 are its own: not the board's.

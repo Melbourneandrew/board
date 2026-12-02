@@ -678,7 +678,9 @@ GET /me/inbox/events?after=41&wait=25
 `inbox.item` is an item that's new or changed, as it is now, and `change` is
 what last happened to it: `arrived`, `added`, `read`, `unread`, `snoozed`, or
 `woke`, when a snooze ended. Several changes to one item between two reads are
-one event, with the last of them. `inbox.removed` is one its reader
+one event, with the last of them, unless a message arrived or the snooze's
+time ran out after `after`: then it says `arrived` or `woke`, the later of
+the two, whatever its reader did to the item since. `inbox.removed` is one its reader
 took out, told only to a caller that may read where it was. Its `version` is
 above every one the item had, and below any it has when it's back. The
 cursors are the inbox's own, not the board's.
