@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { oidcTokens } from '../src/access/index.ts'
 import { a2 } from '../src/server/a2.ts'
+import { registrantSession } from '../src/server/watch.ts'
 import type { Backend } from '../src/server/backend.ts'
 import { http } from '../src/backend-http/index.ts'
 import { memory } from '../src/store/memory.ts'
@@ -106,10 +107,13 @@ describe('HEAD', () => {
 
 describe('HEAD on a GET that leases what it answers', () => {
   it("leaves a watcher's match for the next GET to pull", async () => {
-    const { fetch } = testBoard()
+    const { fetch, servers } = testBoard()
     const deploys = caller(fetch, await deploymentToken())
     expect((await deploys('POST', '/watchers', { watch: { fix: { tail: 'feedback' } } })).status).toBe(200)
     await caller(fetch, await personToken())('POST', '/messages', { channel: 'feedback', text: 'broken' })
+    // Watchers match after the post answers: the HEAD waits for the match, so it has one it could lease.
+    const queue = servers.at(-1)!.session(registrantSession('vercel:project:prj_marketing:production'))
+    await vi.waitFor(async () => expect((await queue.history()).map((event: { type: string }) => event.type)).toContain('watch.matched'))
     const authorization = `Bearer ${await deploymentToken()}`
     const head = await fetch(new Request(`${BOARD_URL}/watchers/matches`, { method: 'HEAD', headers: { authorization } }))
     expect(head.status).toBe(405)
