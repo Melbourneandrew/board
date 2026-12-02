@@ -7,7 +7,11 @@ description: The board's routes, headers, filters, errors, and event feed, relat
 
 - **Paths are relative to the mount.** A board mounted at
   `app/api/board/[[...path]]/route.ts` serves `GET /api/board/messages`.
-- **Only GET and POST.** Every mutation is a POST to a resource path.
+- **GET and POST, and HEAD.** Every mutation is a POST to a resource path.
+  A HEAD gets what the same GET gets, its status and headers, with no body,
+  and needs the same token. The two GETs that lease what they answer,
+  `GET /watchers/matches` and `GET /inbox/:key/next`, answer a HEAD with 405
+  and `Allow: GET`, so a HEAD never takes work from the next pull.
 - **JSON in, JSON out.** Request bodies are JSON (except uploads); responses
   are JSON (except attachments and the SSE feed).
 - **Schemas are shared.** One Zod route table validates requests on the server

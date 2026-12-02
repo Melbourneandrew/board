@@ -71,7 +71,7 @@ import { avatarSvg } from './avatars.ts'
 import { badRequest, batchTooLarge, forbidden, HttpError, json, notFound, toErrorResponse } from './errors.ts'
 import { extractMentions, settleMentions, type Mentioned, type MentionedActor } from '../contract/mentions.ts'
 import { DroppedError, runMiddleware, type Write, type WriteSource } from './middleware.ts'
-import { createRouter, METHODS, openapi, queryObject, readCapped, readJson, type BoardRoute } from './routing.ts'
+import { createRouter, LEASING, METHODS, openapi, queryObject, readCapped, readJson, type BoardRoute } from './routing.ts'
 import { FULL_ACCESS, parseCan, type Access } from './access.ts'
 import { syncTarget, type SyncTarget } from './targets.ts'
 import { SYNC_ACTOR, type WriteOrigin } from './origin.ts'
@@ -111,6 +111,12 @@ function attachmentResponse({ attachment, data }: Protocol['attachment']['output
       'cache-control': 'private, max-age=31536000, immutable',
     },
   })
+}
+
+/** A HEAD's answer: the response's status and headers, its body let go unread, so a stream ends. */
+function bodiless(response: Response): Response {
+  void response.body?.cancel().catch(() => {})
+  return new Response(null, { status: response.status, statusText: response.statusText, headers: response.headers })
 }
 
 /** A method's input, from the request: its path's `:id` or `:key`, its query, or its body, validated. */
@@ -1154,7 +1160,17 @@ export async function createServe(context: BoardContext): Promise<Serve> {
     return { version: VERSION, url, audience: url, team_id: teamId, project_id: projectId, sync }
   }
 
+  /**
+   * A HEAD is the same request's GET: its status and headers, with no body. It needs what the GET
+   * needs, and finds no route the GET doesn't.
+   */
   async function dispatch(request: Request, injected: Caller | PlatformCaller | null): Promise<Response> {
+    if (request.method !== 'HEAD') return answer(request, injected, false)
+    return bodiless(await answer(new Request(request.url, { method: 'GET', headers: request.headers, signal: request.signal }), injected, true))
+  }
+
+  /** `head`: the GET is a HEAD's, so it answers what it would and the HEAD drops the body. */
+  async function answer(request: Request, injected: Caller | PlatformCaller | null, head: boolean): Promise<Response> {
     try {
       const url = new URL(request.url)
       const match = route(request.method, url.pathname)
@@ -1186,6 +1202,13 @@ export async function createServe(context: BoardContext): Promise<Serve> {
       if (!injected && !policy.open) throw servesOnly()
       if (!injected && target.kind === 'protocol' && target.name === 'discovery') return json(await discovery(request, audienceOf(at), request.signal))
       if (target.kind === 'protocol' && typeof (backend[target.name] as unknown) !== 'function') throw notFound(`no route: ${request.method} ${url.pathname}`)
+      // A GET that leases what it answers isn't run for a HEAD: it would take work and drop it,
+      // keeping it from the next pull until the lease ran out.
+      if (head && target.kind === 'protocol' && LEASING.has(target.name)) {
+        const refused = toErrorResponse(new HttpError(405, 'method_not_allowed', 'a HEAD here would lease what the GET answers: send the GET'))
+        refused.headers.set('allow', 'GET')
+        return refused
+      }
       // A sync callback's client does everything but its own writes as sync.
       const own = injected && 'platform' in injected ? engine!.caller : injected
       const asked = own ? null : requestOf(request, at)
