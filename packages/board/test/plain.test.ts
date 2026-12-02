@@ -474,6 +474,13 @@ describe('reading Plain on demand (vb sources <key> read)', () => {
     expect(rest).toMatchObject({ more: false, next: null })
   })
 
+  it('shows a message that is only its files', async () => {
+    const test = await setup()
+    api.entries.push({ id: 't_files', timestamp: { iso8601: '2026-12-01T10:07:00.000Z' }, llmText: null, actor: { __typename: 'CustomerActor', customerId: peter.id }, entry: { __typename: 'ChatEntry', chat: null, attachments: [{ id: 'att_2', fileName: 'screenshot.png' }] } })
+    const { messages } = (await source(test, THREAD)).body as { messages: { id: string; text: string; files: unknown[] }[] }
+    expect(messages.at(-1)).toMatchObject({ id: 't_files', text: '', files: [{ name: 'screenshot.png', url: 'https://files.plain.test/att_2' }] })
+  })
+
   it("says so when Plain has no such thread, or the target doesn't name one", async () => {
     const test = await setup()
     expect((await source(test, 'T-999')).body.error.code).toBe('channel_not_found')

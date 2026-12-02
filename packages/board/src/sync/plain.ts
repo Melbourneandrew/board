@@ -532,12 +532,13 @@ export class PlainProvider extends SyncProvider<PlainEvent, PlainMode> {
     const entries = thread.timelineEntries.edges.map((edge) => edge.node)
     const said = await Promise.all(entries.map(async (node): Promise<SourceMessage | null> => {
       const entry = node.entry
-      // What was said, as Plain keeps it for its kind, or as Plain writes any entry out for a reader. A change of status or labels says nothing.
+      // What was said, as Plain keeps it for its kind, or as Plain writes any entry out for a reader.
       const text = [entry.email, entry.emailText, entry.chat, entry.note, entry.noteText, entry.slack, entry.teams, entry.teamsText, entry.discord, node.llmText]
         .find((value): value is string => typeof value === 'string' && value.trim() !== '')
-      if (!text) return null
+      // A change of status or labels says nothing and carries nothing. A message that's only its files is still one.
+      if (!text && !entry.attachments?.length) return null
       const files = await Promise.all((entry.attachments ?? []).map(async (file) => ({ name: file.fileName, url: await this.downloadUrl(file.id) })))
-      return { id: node.id, thread: thread.id, author: (await this.author(node.actor)).name, text, createdAt: node.timestamp.iso8601, replies: 0, files }
+      return { id: node.id, thread: thread.id, author: (await this.author(node.actor)).name, text: text ?? '', createdAt: node.timestamp.iso8601, replies: 0, files }
     }))
     const messages = said.filter((message) => message !== null)
     const { labels } = propertiesOf(thread)
