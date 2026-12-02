@@ -65,8 +65,8 @@ a sync function of your own, see [Slack](./03-slack.md).
 
 ## State
 
-`vb syncs` lists every sync the board runs, and `vb syncs <channel>` or
-`vb sync <channel>` one channel's. One that isn't running says so, and why:
+`vb syncs` lists every sync the board runs, and `vb syncs <channel>` one
+channel's. One that isn't running says so, and why:
 
 ```text
 $ vb syncs

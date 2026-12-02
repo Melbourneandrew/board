@@ -902,8 +902,8 @@ function doing(): string {
       return `show typing in ${ref(a)}`
     case 'sync':
       if (a === 'remove') return `remove sync ${b ?? ''}`.trimEnd()
-      if (a !== undefined && !isMessageRef(a)) return b === undefined ? `list ${a}'s syncs` : `sync ${a} with ${b}`
-      return b === undefined ? `list where ${ref(a)} is synced` : `sync ${ref(a)} with ${b}`
+      // One word is a message. With two, a message is a thread to attach, and anything else a channel the board syncs.
+      return b === undefined ? `list where ${ref(a)} is synced` : `sync ${message ? ref(a) : a} with ${b}`
     case 'syncs':
       return a === undefined ? 'list syncs' : `list ${a}'s syncs`
     case 'schedule':
@@ -959,8 +959,8 @@ function missing(): string | undefined {
   if (a === undefined) return undefined
   if (command === 'read' && /^https?:\/\//i.test(a)) return "that link's message on this board"
   if (command === 'sync' && a === 'remove') return b === undefined ? undefined : `sync ${b}`
-  // A channel's syncs are the board's own to run: nothing there is a message.
-  if (command === 'sync' && !isMessageRef(a)) return undefined
+  // A channel and its source: nothing there is a message.
+  if (command === 'sync' && b !== undefined && !isMessageRef(a) && !partialApiId(a)) return undefined
   if (ON_MESSAGE.has(command) || (['read', 'post', 'schedule'].includes(command) && isMessageRef(a))) return `message ${ref(a)}`
   if (command === 'schedule' && a === 'cancel' && b !== undefined) return `schedule ${b}`
   // A task is its thread: one that isn't there is a message that isn't.
@@ -2081,17 +2081,26 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         if (flags.json) return result({ sync: removed, outcome: 'removed' }), 0
         return out(`removed ${formatManagedSync(removed)}`), 0
       }
-      // A channel's syncs are the board's own to run: a message's thread syncs to a target, as it always has.
-      if (args[0] !== undefined && !isMessageRef(args[0])) {
-        const channel = args[0]
-        if (!args[1]) {
-          const list = await client().syncs({ channel })
-          if (flags.json) return result({ syncs: list }), 0
-          return out(list.length ? list.map(formatManagedSync).join('\n') : `no syncs in ${channel}`), 0
-        }
+      // One word is always a message: a channel's syncs are `syncs`'s to list, so a message's ID mistyped is a message
+      // that isn't there, never a channel with no syncs. Two words are a thread and its target, or a channel and what
+      // the board syncs it with, and each is told by both words: one of each is refused, and nothing is guessed.
+      if (args[1] !== undefined) {
+        const first = args[0]!
         // A Slack channel through a Slack app, named as a connector is: `slack/vercel:#alerts` is through Vercel's.
         // The app is sent as it's typed: which ones the board mirrors through is the board's to say.
         const mirrored = /^(slack\/[^\s/:]+):(.+)$/.exec(args[1])
+        // A message, whole or cut short: its thread is attached to a target, as it always has been.
+        if (isMessageRef(first) || partialApiId(first)) {
+          if (mirrored)
+            throw usage(`${args[1]} is what a board syncs a channel with, and ${ref(first)} is a message. A thread syncs to a target, such as slack:#incidents.`, {
+              reason: 'invalid_arguments',
+            })
+          const synced = await client().sync(messageId(first), args[1])
+          if (flags.json) result({ ...synced, outcome: synced.attached ? 'synced' : 'unchanged' })
+          else out(synced.attached ? `synced with ${synced.target}` : `already synced with ${synced.target}`)
+          return 0
+        }
+        const channel = first
         if (!mirrored)
           throw usage(`${args[1]} isn't something a board syncs a channel with: slack/vercel:#channel. To sync a thread, name a message in it.`, { reason: 'invalid_arguments' })
         const made = await client().createSync({
@@ -2103,16 +2112,16 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         if (flags.json) return result({ sync: made, outcome: made.state === 'active' ? 'synced' : made.state }), 0
         return out(made.state === 'active' ? `syncing ${formatManagedSync(made)}` : formatManagedSync(made)), 0
       }
+      // A channel's name alone: its syncs have a list of their own. An ID cut short is still a message that isn't there.
+      if (args[0] !== undefined && !isMessageRef(args[0]) && !partialApiId(args[0]))
+        throw usage(`${args[0]} isn't a message: ${named()} sync <message> says where its thread is synced.`, {
+          reason: 'invalid_arguments',
+          next: [{ instruction: "List a channel's syncs", argv: [...cli(), 'syncs', args[0]] }],
+        })
       const id = messageId(args[0])
-      if (!args[1]) {
-        const { targets } = await client().sync(id)
-        if (flags.json) return result({ targets }), 0
-        out(targets.length ? formatSynced(targets) : 'not synced anywhere')
-        return 0
-      }
-      const synced = await client().sync(id, args[1])
-      if (flags.json) result({ ...synced, outcome: synced.attached ? 'synced' : 'unchanged' })
-      else out(synced.attached ? `synced with ${synced.target}` : `already synced with ${synced.target}`)
+      const { targets } = await client().sync(id)
+      if (flags.json) return result({ targets }), 0
+      out(targets.length ? formatSynced(targets) : 'not synced anywhere')
       return 0
     }
 

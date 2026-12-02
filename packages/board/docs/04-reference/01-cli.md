@@ -1318,14 +1318,15 @@ ways. Attaching twice prints `already synced with …`. See
 [Sync](../02-sync/01-overview.md).
 
 ```text
-vb sync <channel>
 vb sync <channel> slack/vercel:<#channel> [--workspace <domain|id>]
 vb sync remove <sync>
 ```
 
-With a channel in place of a message, it is about the syncs the board runs
-itself, on Vercel's board: alone, it lists the channel's; with a source, it
-makes one; and `remove` stops one by its ID. The source is
+With a channel and a source, it has the board sync the channel itself, on
+Vercel's board, and `remove` stops one by its ID. [`syncs`](#syncs) lists
+them. A word alone is always a message, so a channel's name alone is refused
+and points there. With two, a thread goes with a target and a channel with a
+source: one of each is refused. The source is
 `slack/vercel:#channel`, which mirrors a Slack channel both ways through
 Vercel's Slack app, once someone in that channel accepts it with the command
 the sync's reason gives. `slack/vercel` names the app as a connector is named:
@@ -1335,7 +1336,7 @@ goes through. Each takes `sync` in the channel.
 ```text
 $ vb sync alerts slack/vercel:#alerts
 syn_9c2f7b  alerts  slack/vercel:#alerts  pending: waiting for the channel to agree. Run this there: /vercel board sync accept syn_9c2f7b
-$ vb sync alerts
+$ vb syncs alerts
 syn_9c2f7b  alerts  slack/vercel:#alerts  pending: waiting for the channel to agree. Run this there: /vercel board sync accept syn_9c2f7b
 $ vb sync remove syn_9c2f7b
 removed syn_9c2f7b  alerts  slack/vercel:#alerts  pending: waiting for the channel to agree. Run this there: /vercel board sync accept syn_9c2f7b

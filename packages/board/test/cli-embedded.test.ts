@@ -377,13 +377,53 @@ describe('the embedded CLI', () => {
       expect([made.code, made.stderr, typeof id]).toEqual([0, '', 'string'])
       expect((await run('sync', 'ops/alerts', 'slack/vercel:#ops-alerts')).code).toBe(0)
       const row = `${id}  alerts  slack/vercel:#alerts  pending: waiting for the channel to agree. Run this there: /vercel board sync accept ${id}\n`
-      // A channel's own, by naming it either way, and the whole board's.
-      expect((await run('sync', 'alerts')).stdout).toBe(row)
+      // A channel's own, and the whole board's.
       expect((await run('syncs', 'alerts')).stdout).toBe(row)
       expect((await run('syncs')).stdout.split('\n').map((line) => line.split('  ')[1])).toEqual(['alerts', 'ops/alerts', undefined])
       expect(JSON.parse((await run('syncs', 'alerts', '--json')).stdout).syncs).toMatchObject([{ id, channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: 'C0ALERTS', name: 'alerts' }, state: 'pending' }])
       expect(await run('sync', 'remove', id!)).toEqual({ code: 0, stdout: `removed ${row}`, stderr: '' })
-      expect((await run('sync', 'alerts')).stdout).toBe('no syncs in alerts\n')
+      expect((await run('syncs', 'alerts')).stdout).toBe('no syncs\n')
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it('takes one word for a message, and tells a thread and its target from a channel and its source by both words', async () => {
+    const home = await isolated()
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({ slug: 'acme' })
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const cwd = process.cwd()
+    process.chdir(home)
+    try {
+      const app = createApp({ appName: 'vercel board' })
+      const run = (...argv: string[]) => capture(() => app.run([...argv, '--scope', 'acme']))
+      const whole = 'msg_4116cf0d-a23f-4c80-984a-1add783ca19e_1'
+      // A message's ID with its end missing is a message that isn't there, and never a channel with no syncs.
+      const cut = await run('sync', 'msg_4116cf0d')
+      expect([cut.code === 0, cut.stdout]).toEqual([false, ''])
+      expect(cut.stderr).not.toContain('no syncs')
+      // A channel's name alone isn't a message: its syncs have a list of their own, which is said.
+      const alone = await run('sync', 'alerts')
+      expect([alone.code, alone.stdout]).toEqual([2, ''])
+      expect(alone.stderr).toContain("alerts isn't a message")
+      expect(alone.stderr).toContain('syncs alerts')
+      // One of each is refused: a message is never taken for a channel, which would make one by its ID.
+      for (const message of [whole, 'msg_4116cf0d']) {
+        const mixed = await run('sync', message, 'slack/vercel:#alerts')
+        expect([mixed.code, mixed.stdout]).toEqual([2, ''])
+        expect(mixed.stderr).toContain('is what a board syncs a channel with')
+      }
+      const target = await run('sync', 'alerts', 'slack:#incidents')
+      expect([target.code, target.stdout]).toEqual([2, ''])
+      expect(target.stderr).toContain("slack:#incidents isn't something a board syncs a channel with")
+      // A thread and a target is still a thread to attach: it goes to the thread, and asks for no sync of a channel.
+      const attached = await run('sync', whole, 'slack:#incidents')
+      expect(attached.stderr).not.toContain('a board syncs a channel')
+      expect(api.requests.filter((request) => request.startsWith('POST ') && request.includes('/syncs'))).toEqual([])
+      expect(api.requests.some((request) => request.includes('/channels') && request.startsWith('POST '))).toBe(false)
     } finally {
       fetching.mockRestore()
       process.chdir(cwd)
