@@ -3,6 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { visit } from 'unist-util-visit'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { MESSAGE_TEXT_MAX } from '../src/contract/schemas.ts'
 
 // A message's text as the inspector renders it: markdown, with each mention as who it names.
 
@@ -207,5 +208,30 @@ describe('a link outside a mention', () => {
     expect(render('@[a\\[b](/u)')).toMatchObject({ text: '@a[b', mentions: [], links: [{ shown: 'a[b', href: '/u' }] })
     expect(render('@[x:<https://acme.dev>]')).toMatchObject({ text: '@[x:https://acme.dev]', mentions: [], links: [{ shown: 'https://acme.dev', href: 'https://acme.dev' }] })
     expect(render('@[a`b] c`')).toMatchObject({ text: '@[ab] c', mentions: [], marks: ['code'] })
+  })
+})
+
+describe('a long message', () => {
+  /** What the page shows for a message's text, and how long it took, in milliseconds. */
+  const timed = (text: string) => {
+    const start = performance.now()
+    const shown = render(text, {})
+    return { shown, ms: performance.now() - start }
+  }
+
+  // Each `@[` reads as a mention until what's after it says it isn't one, which a page that read to
+  // the end from every `@[` would take seconds to find in a message as long as board takes.
+  it('shows as written, quickly, when it opens mentions it never closes', () => {
+    const openers = '@['.repeat(MESSAGE_TEXT_MAX / 2)
+    const { shown, ms } = timed(openers)
+    expect(shown).toEqual({ text: openers, mentions: [], links: [], images: [], marks: [] })
+    expect(ms).toBeLessThan(500)
+  })
+
+  it('shows the link its last `[` opens, quickly, after mentions it never closes', () => {
+    const openers = '@['.repeat(MESSAGE_TEXT_MAX / 2 - 10)
+    const { shown, ms } = timed(`${openers}docs](/u)`)
+    expect(shown).toEqual({ text: `${openers.slice(0, -1)}docs`, mentions: [], links: [{ shown: 'docs', href: '/u' }], images: [], marks: [] })
+    expect(ms).toBeLessThan(500)
   })
 })

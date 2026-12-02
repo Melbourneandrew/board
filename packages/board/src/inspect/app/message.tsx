@@ -137,6 +137,12 @@ const collapsed: Construct = {
   },
 }
 
+// The last mention a parse gave up on: from its start to where it gave up, by offset in the text.
+// A mention that starts inside that span reads what the first did from there on, the same way, and
+// gives up where it did: its `@[` is a `[` the first's ID holds, so the label its `]` would close
+// starts at the same `[`. Skipping it keeps `@[@[@[…` linear, not a read to the end from each `@[`.
+const abandoned = new WeakMap<object, { from: number; until: number }>()
+
 /**
  * Markdown the author wrote wins over a mention, as it does in GFM, where a mention is text: a link
  * its `]` closes, an autolink, or a code span that starts in its ID. The rest of what's in an ID,
@@ -145,8 +151,13 @@ const collapsed: Construct = {
 const mention: Construct = {
   name: 'boardMention',
   previous: starts,
-  tokenize(effects, ok, nok) {
+  tokenize(effects, ok, outright) {
     const self = this
+    const from = self.now().offset
+    const nok: Step = (code) => {
+      abandoned.set(self.parser, { from, until: self.now().offset })
+      return outright(code)
+    }
     let id = ''
     // Where the label its `]` would close starts in the ID: after the ID's last `[` that isn't
     // escaped, as CommonMark matches a `]` with the nearest `[` before it.
@@ -206,7 +217,9 @@ const mention: Construct = {
     return (code) => {
       // `\@[…]` is one as well, as board reads it: markdown's escape would make its `@` text.
       const escaped = code === BACKSLASH
-      if (!escaped && !starts(self.previous)) return nok(code)
+      const last = abandoned.get(self.parser)
+      if (last && last.from < from && from < last.until) return outright(code)
+      if (!escaped && !starts(self.previous)) return outright(code)
       effects.enter('boardMention')
       effects.enter('boardMentionMarker')
       if (!escaped) return at(code)
