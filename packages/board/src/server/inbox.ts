@@ -80,6 +80,8 @@ const followsReducer = reducer({
       // reads through everything a reader ever followed, only what they follow now.
       const { through } = event.payload
       const still: FollowsState['loose'] = []
+      /** The channels a reader left: each looked at once after them all, so many leaving one channel costs what they number, not that squared. */
+      const left = new Set<string>()
       for (const [kind, key, reader] of state.loose) {
         const readers = own(state[kind], key)
         const toggles = readers && own(readers, reader)
@@ -89,12 +91,13 @@ const followsReducer = reducer({
         // A channel its reader left is as one never followed. A thread they left isn't: it says a post of theirs before it follows no more.
         if (kind === 'channels' && kept.length === 1 && kept[0] === held && !held.on) {
           delete readers[reader]
-          if (Object.keys(readers).length === 0) delete state.channels[key]
+          left.add(key)
           continue
         }
         toggles.splice(0, toggles.length, ...kept)
         if (kept.some((toggle) => toggle.at > through)) still.push([kind, key, reader])
       }
+      for (const key of left) if (Object.keys(own(state.channels, key) ?? {}).length === 0) delete state.channels[key]
       state.loose = still
       break
     }
