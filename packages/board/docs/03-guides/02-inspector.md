@@ -115,8 +115,9 @@ page is at is in the URL (`/?item=812`).
 | Keep a message for later | "add to inbox" in the message's menu: a thread by its first message, a reply by itself |
 
 A thread opened from a channel, in the pane beside it, reads its item as it
-opens. On a narrow screen the list is the page, and a row opens its item
-over it.
+opens, when the inbox is yours. As one of your agents, opening reads nothing:
+the agent hasn't read it, so its item stays unread until you mark it. On a
+narrow screen the list is the page, and a row opens its item over it.
 
 The sidebar counts what's unread beside `inbox`. The count is the board's, of
 your whole inbox, so it's the same in every browser, and in `vb inbox`. Beside

@@ -400,12 +400,12 @@ function ThreadPane(props: { id: string; target: Where['target']; state: State; 
   }, [id])
   const t = useMemo(() => threadOf(state, id), [state.messages, state.ops, state.pending, state.actors, id])
   // Opening a thread reads its item, and so does what arrives while it's open and looked at: in a tab
-  // nobody is looking at, once they come back to it.
+  // nobody is looking at, once they come back to it. Your own item: as a profile, it's read when you say.
   const unread = threadItem(state, id)?.unread ?? 0
   useEffect(() => {
     if (unread === 0 || props.one !== undefined) return
     const read = () => {
-      if (document.visibilityState === 'visible') void board.markRead(id)
+      if (document.visibilityState === 'visible') void board.readOpened(id)
     }
     read()
     document.addEventListener('visibilitychange', read)

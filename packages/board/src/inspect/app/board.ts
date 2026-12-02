@@ -532,6 +532,15 @@ async function inboxWrite(write: () => Promise<InboxItemView>): Promise<boolean>
 }
 
 export const markRead = (id: string) => inboxWrite(() => markItem(id, false))
+/**
+ * Reads a thread's item because its thread was opened: your own. Looking at a thread as one of your
+ * profiles isn't that agent reading it, so its item stays unread until you mark it. Served from an
+ * app, the profile is the visitor, and opening reads theirs.
+ */
+export async function readOpened(id: string): Promise<boolean> {
+  if (person !== null && state.me?.actor !== person.actor) return false
+  return markRead(id)
+}
 export const markUnread = (id: string) => inboxWrite(() => markItem(id, true))
 export const snooze = (id: string, until: Date | null) => inboxWrite(() => snoozeItem(id, until))
 export async function addToInbox(id: string) {

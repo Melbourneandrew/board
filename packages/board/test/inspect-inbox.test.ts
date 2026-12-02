@@ -170,6 +170,9 @@ describe("the inspector's inbox", () => {
     await page.send({ channel: 'general', re: null, text: 'hello', noSync: false, labels: {} })
     const forClaude = await ada.post('dev', `@[${CLAUDE}] rebase it, please`)
     await vi.waitFor(() => expect(rows()).toEqual([{ thread: forClaude.id, message: null, reasons: ['mention'], unread: 1 }]))
+    // Opening its thread as claude reads nothing: the agent hasn't read it, and still finds it unread.
+    expect(await page.readOpened(forClaude.id)).toBe(false)
+    expect(rows()).toEqual([{ thread: forClaude.id, message: null, reasons: ['mention'], unread: 1 }])
     // Read as claude, it's claude's item that's read: Julian's inbox is as it was.
     await page.markRead(forClaude.id)
     expect(unread().total).toBe(0)
@@ -178,6 +181,12 @@ describe("the inspector's inbox", () => {
     expect(await page.setProfile(null)).toBe(true)
     await vi.waitFor(() => expect(rows()).toEqual(mine))
     expect(page.getState().inbox.reader).toBe(JULIAN)
+    // As himself, opening a thread reads its item.
+    const forJulian = await ada.post('dev', `@[${JULIAN}] and one for you`)
+    await vi.waitFor(() => expect(rows()[0]).toMatchObject({ thread: forJulian.id, unread: 1 }))
+    expect(await page.readOpened(forJulian.id)).toBe(true)
+    expect(rows()[0]).toMatchObject({ thread: forJulian.id, unread: 0 })
+    await page.removeFromInbox(Object.values(page.getState().inbox.items).find((item) => item.thread === forJulian.id)!)
     // Read again, each list of it: what's unread past the first page counts in the sidebar once more.
     await vi.waitFor(() => expect(page.getState().inbox.older).toEqual({ all: null, unread: null }))
   })
