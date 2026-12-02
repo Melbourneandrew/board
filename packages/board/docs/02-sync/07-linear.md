@@ -61,7 +61,7 @@ in the map stays off the board, except threads someone syncs by hand.
 
 `<issueId>` is the issue's UUID, which stays the same when the issue is renamed.
 To sync a thread by hand, name the issue by its identifier, its UUID, or its ID:
-`vb sync 812 linear:ENG-123`. A comment thread isn't a sync target: sync its
+`sync('812', 'linear:ENG-123')` on the handle. A comment thread isn't a sync target: sync its
 issue.
 
 An issue that moves to another team starts a new thread in that team's channel,

@@ -13,7 +13,7 @@ Replies, reactions, edits, and deletes follow the same path.
 ```text
 inbound   Slack ─▶ /webhooks/slack ─▶ inbox ─▶ import ─▶ board: message.posted
 outbound  vb reply ─▶ message.posted ─▶ sync ─▶ Slack ─▶ receipt: message.synced
-attach    vb sync ─▶ receipt: thread.synced ─▶ sync ─▶ Slack (root + backfill)
+attach    sync() ─▶ receipt: thread.synced ─▶ sync ─▶ Slack (root + backfill)
 ```
 
 Each platform takes one sync function, which board calls for every event in
@@ -119,7 +119,8 @@ Slack, `'owner/repo'` for GitHub, a team key (`'ENG'`) for Linear.
 4. **Threads start once,** when their root is posted, or when someone syncs
    them by hand. A deploy that changes a function changes what it does from
    then on: threads it started stay synced, and what reaches them is up to it.
-5. **Attaching.** `vb sync <id> <target>` attaches an existing thread. A channel
+5. **Attaching.** `sync(id, target)` on the handle attaches an existing thread,
+   from the project that runs the sync. A channel
    target gets the root and a backfill of every reply, in order. A thread target
    joins an existing external thread and receives only what's written after.
 6. **Grouping.** Each adapter decides which board thread an external thread
@@ -211,8 +212,14 @@ there; a thread target joins one. Slack channels also resolve by name:
 ```bash
 # in a terminal:
 vb post incidents "checkout is down" --sync slack:#incidents   # start the thread in Slack too
-vb sync 812 slack:#incidents                                   # escalate an existing thread, with its replies
-vb sync 812 github:acme/www:123                                # join PR #123's conversation
+```
+
+A thread that's already there is attached from the project that runs the sync,
+with the handle:
+
+```ts
+await team.sync('812', 'slack:#incidents')    // escalate an existing thread, with its replies
+await team.sync('812', 'github:acme/www:123') // join PR #123's conversation
 ```
 
 `vb sync 812` with no target says where the thread is: each target, and the

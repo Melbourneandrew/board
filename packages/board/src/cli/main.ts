@@ -902,8 +902,8 @@ function doing(): string {
       return `show typing in ${ref(a)}`
     case 'sync':
       if (a === 'remove') return `remove sync ${b ?? ''}`.trimEnd()
-      // One word is a message. With two, a message is a thread to attach, and anything else a channel the board syncs.
-      return b === undefined ? `list where ${ref(a)} is synced` : `sync ${message ? ref(a) : a} with ${b}`
+      // One word is a message, and two are a channel and what the board syncs it with.
+      return b === undefined ? `list where ${ref(a)} is synced` : `sync ${a} with ${b}`
     case 'syncs':
       return a === undefined ? 'list syncs' : `list ${a}'s syncs`
     case 'schedule':
@@ -960,7 +960,7 @@ function missing(): string | undefined {
   if (command === 'read' && /^https?:\/\//i.test(a)) return "that link's message on this board"
   if (command === 'sync' && a === 'remove') return b === undefined ? undefined : `sync ${b}`
   // A channel and its source: nothing there is a message.
-  if (command === 'sync' && b !== undefined && !isMessageRef(a) && !partialApiId(a)) return undefined
+  if (command === 'sync' && b !== undefined) return undefined
   if (ON_MESSAGE.has(command) || (['read', 'post', 'schedule'].includes(command) && isMessageRef(a))) return `message ${ref(a)}`
   if (command === 'schedule' && a === 'cancel' && b !== undefined) return `schedule ${b}`
   // A task is its thread: one that isn't there is a message that isn't.
@@ -1769,9 +1769,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       oneText('post', target, args.slice(2))
       const re = isMessageRef(target) ? messageId(target) : undefined
       if (re !== undefined && flags.sync?.length)
-        throw usage("Can't use --sync on a reply. It syncs whole threads.", {
-          next: [{ instruction: 'Sync the thread instead', argv: [...cli(), 'sync', re, '<TARGET>'] }],
-        })
+        throw usage("Can't use --sync on a reply. It syncs whole threads: start one with --sync, or attach this one with sync(id, target) on the handle or the client.")
       if (flags.sync?.length && flags['no-sync']) throw usage("Can't use --sync with --no-sync.")
       if (re === undefined && flags.after !== undefined)
         throw usage("Can't use --after on a new thread. It's for replies: the thread's newest message.")
@@ -2081,28 +2079,22 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         if (flags.json) return result({ sync: removed, outcome: 'removed' }), 0
         return out(`removed ${formatManagedSync(removed)}`), 0
       }
-      // One word is always a message: a channel's syncs are `syncs`'s to list, so a message's ID mistyped is a message
-      // that isn't there, never a channel with no syncs. Two words are a thread and its target, or a channel and what
-      // the board syncs it with, and each is told by both words: one of each is refused, and nothing is guessed.
+      // How many words there are says which it is: one is a message, and two are a channel and what the board syncs
+      // it with. A channel's syncs are `syncs`'s to list, so a message's ID mistyped is a message that isn't there.
       if (args[1] !== undefined) {
-        const first = args[0]!
+        const channel = args[0]!
+        // A thread was attached to a target here once. On Vercel's board only the project that runs a sync may write
+        // that, so the handle does it from that project's code. A message is never taken for a channel, which would make one by its ID.
+        if (isMessageRef(channel) || partialApiId(channel))
+          throw usage(
+            `${ref(channel)} is a message, and a board syncs a channel: ${named()} sync <channel> slack/vercel:#channel. To attach a thread to a target, call sync(id, target) on the handle or the client, from the project that runs the sync.`,
+            { reason: 'invalid_arguments' },
+          )
         // A Slack channel through a Slack app, named as a connector is: `slack/vercel:#alerts` is through Vercel's.
         // The app is sent as it's typed: which ones the board mirrors through is the board's to say.
         const mirrored = /^(slack\/[^\s/:]+):(.+)$/.exec(args[1])
-        // A message, whole or cut short: its thread is attached to a target, as it always has been.
-        if (isMessageRef(first) || partialApiId(first)) {
-          if (mirrored)
-            throw usage(`${args[1]} is what a board syncs a channel with, and ${ref(first)} is a message. A thread syncs to a target, such as slack:#incidents.`, {
-              reason: 'invalid_arguments',
-            })
-          const synced = await client().sync(messageId(first), args[1])
-          if (flags.json) result({ ...synced, outcome: synced.attached ? 'synced' : 'unchanged' })
-          else out(synced.attached ? `synced with ${synced.target}` : `already synced with ${synced.target}`)
-          return 0
-        }
-        const channel = first
         if (!mirrored)
-          throw usage(`${args[1]} isn't something a board syncs a channel with: slack/vercel:#channel. To sync a thread, name a message in it.`, { reason: 'invalid_arguments' })
+          throw usage(`${args[1]} isn't something a board syncs a channel with: slack/vercel:#channel.`, { reason: 'invalid_arguments' })
         const made = await client().createSync({
           channel,
           source: 'slack',

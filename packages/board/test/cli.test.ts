@@ -538,7 +538,9 @@ describe('cli', () => {
     expect([thread.message, ...thread.replies].map((m: { text: string }) => m.text)).toEqual(['export is broken', 'fixed in a1b2c3', 'and deployed'])
     const synced = await vb(['post', id, 'x', '--sync', 'slack:#incidents'])
     expect(synced).toMatchObject({ code: 2, stderr: expect.stringMatching(/^error: Can't use --sync on a reply\./) })
-    expect(synced.stderr).toContain(`vb sync ${id} <TARGET>`)
+    // No command attaches a thread that's there: the handle does.
+    expect(synced.stderr).toContain('sync(id, target)')
+    expect(synced.stderr).not.toContain('<TARGET>')
   })
 
   it('labels a reply as it posts it', async () => {

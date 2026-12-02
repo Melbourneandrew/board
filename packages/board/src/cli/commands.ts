@@ -503,19 +503,18 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
   {
     group: 'messages',
     name: 'sync',
-    description: "where a thread is synced, or with a target, attach it there (backfilling it); with a channel and a source, have the board sync the channel with it",
+    description: 'where a thread is synced; or with a channel and a source, have the board sync the channel with it',
     arguments: [
-      { name: 'id|channel', required: true, description: 'a message in the thread; or with a source, a channel' },
+      { name: 'id|channel', required: true, description: 'alone, a message in the thread; with a source, a channel' },
       {
-        name: 'target|source',
+        name: 'source',
         required: false,
-        description: "where to sync the thread (slack:#incidents), or what the board syncs the channel with: slack/vercel:#channel, a Slack channel through Vercel's Slack app (on Vercel's board)",
+        description: "what the board syncs the channel with: slack/vercel:#channel, a Slack channel through Vercel's Slack app (on Vercel's board)",
       },
     ],
     options: [option('workspace')],
     examples: [
       { name: 'list where a thread is synced', value: 'sync 812' },
-      { name: 'sync a thread to a Slack channel', value: 'sync 812 slack:#incidents' },
       { name: 'mirror a Slack channel both ways, once someone there agrees', value: 'sync alerts slack/vercel:#alerts' },
     ],
     runsWithoutSubcommand: true,

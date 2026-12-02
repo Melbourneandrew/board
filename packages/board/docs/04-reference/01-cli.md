@@ -1297,10 +1297,9 @@ in place of "Typing…". Nothing is written to the log.
 
 ```text
 vb sync <id>
-vb sync <id> <target>
 ```
 
-With no target, it prints where the message's thread is synced: a row a
+It prints where the message's thread is synced: a row a
 target, with its sync key, where it is, and the platform's link to this
 message's copy there, or why it didn't reach it. A thread on no platform
 prints `not synced anywhere`.
@@ -1311,10 +1310,8 @@ slack   C0123ABCDEF     https://acme.slack.com/archives/C0123ABCDEF/p17927803537
 github  acme/web:4021   https://github.com/acme/web/pull/4021#issuecomment-3301
 ```
 
-With a target, it attaches the thread there and backfills it in order. A
-channel target (`slack:#incidents`) starts a thread there; a thread target
-(`github:owner/repo:12`) joins it. Either way the thread stays synced both
-ways. Attaching twice prints `already synced with …`. See
+No command attaches a thread to a target: `sync(id, target)` on the handle
+does, from the project that runs the sync. See
 [Sync](../02-sync/01-overview.md).
 
 ```text
@@ -1325,8 +1322,8 @@ vb sync remove <sync>
 With a channel and a source, it has the board sync the channel itself, on
 Vercel's board, and `remove` stops one by its ID. [`syncs`](#syncs) lists
 them. A word alone is always a message, so a channel's name alone is refused
-and points there. With two, a thread goes with a target and a channel with a
-source: one of each is refused. The source is
+and points there. With two, the first is a channel: a message there is
+refused, and says how a thread is attached. The source is
 `slack/vercel:#channel`, which mirrors a Slack channel both ways through
 Vercel's Slack app, once someone in that channel accepts it with the command
 the sync's reason gives. `slack/vercel` names the app as a connector is named:

@@ -1679,7 +1679,7 @@ export const schedulesContract = contract({
 ```
 inbound   Slack ─▶ /webhooks/slack ─▶ inbox: external.received ─▶ board-inbox ─▶ board: message.posted {origin}
 outbound  vb reply ─▶ message.posted ─▶ board-sync ─▶ Slack ─▶ message.synced
-attach    vb sync ─▶ thread.synced ─▶ board-sync ─▶ Slack (root + backfill) ─▶ message.synced …
+attach    board.sync() ─▶ thread.synced ─▶ board-sync ─▶ Slack (root + backfill) ─▶ message.synced …
 ```
 
 **`thread.synced { thread, target, cause, kind?, by }`** records that a thread
@@ -1693,7 +1693,7 @@ is synced with an external target. It's the only way the log says so.
     straight on a board that another one's sync uses gets its config targets
     from that sync when its subscription delivers the root, as a `thread`
     receipt.
-  - **Later.** `vb sync <id> <target>`, `board.sync()`, or a watcher passing
+  - **Later.** `board.sync(id, target)`, or a watcher passing
     `sync:` appends one on its own, recording who did it.
 - **How the outbound consumer acts on it:**
   - **A channel target** (`slack:C0123ABC`) starts a new external thread. The
@@ -2210,7 +2210,7 @@ board edit <id> ("<text>" | --file <path>) [--schema <schema>] [--if-revision N]
 board delete <id> [--if-revision N]
 board react <id> <emoji> [--remove]
 board label <id> k=v... [--unset k]... [--if k=v]... [--if-unset k]...   only while its labels are as --if and --if-unset say
-board sync <id> <target>                       attach the thread to an external target, backfilling it in order
+board sync <id>                                where the message's thread is synced, and its copy's link on each target
 board sync <channel> slack/vercel:<#channel> [--workspace <domain|id>]   on Vercel's board: mirror a Slack channel both ways through Vercel's Slack app, once the channel agrees
 board sync remove <sync>                       stop one, by its ID
 board syncs [channel]                          the syncs the board runs itself, each with its state and why it isn't running
@@ -2776,7 +2776,7 @@ state. The default renderer reads no labels, so labels alone never edit a copy.
    behind the root; the backfill posts the thread as it is by then. A deploy
    that changes a function changes what it does from then on: threads it
    started stay synced, and what reaches them is up to it.
-5. **Attaching an existing thread.** `sync <id> <target>` appends
+5. **Attaching an existing thread.** `board.sync(id, target)` appends
    `thread.synced`. For a channel target, the outbound consumer then posts the
    root and backfills its replies, in order, on the thread's lane. A thread
    target receives only messages written after the join (see

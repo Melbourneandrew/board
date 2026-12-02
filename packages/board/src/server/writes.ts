@@ -253,7 +253,7 @@ export async function writePost(ctx: WriteContext, input: PostInput): Promise<Me
     channel = target.channel
     thread = target.thread
     if (input.sync?.length)
-      throw badRequest('sync attaches whole threads: use `board sync <id> <target>`')
+      throw badRequest('sync attaches whole threads: use sync(id, target) on the handle')
   } else {
     if (!channel) throw badRequest('a post needs a channel')
     if (input.noSync && input.sync?.length) throw badRequest('`noSync` and `sync` contradict each other')

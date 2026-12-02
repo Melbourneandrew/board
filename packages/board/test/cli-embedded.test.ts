@@ -390,7 +390,7 @@ describe('the embedded CLI', () => {
     }
   })
 
-  it('takes one word for a message, and tells a thread and its target from a channel and its source by both words', async () => {
+  it('goes by how many words sync is given: one is a message, and two are a channel and its source', async () => {
     const home = await isolated()
     vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
     const api = fakeMessageboard({ slug: 'acme' })
@@ -410,20 +410,20 @@ describe('the embedded CLI', () => {
       expect([alone.code, alone.stdout]).toEqual([2, ''])
       expect(alone.stderr).toContain("alerts isn't a message")
       expect(alone.stderr).toContain('syncs alerts')
-      // One of each is refused: a message is never taken for a channel, which would make one by its ID.
+      // A message with a second word was a thread to attach once. It is refused whatever the second word is, and
+      // says where attaching went: taken for a channel, a message's ID would be made into one.
       for (const message of [whole, 'msg_4116cf0d']) {
-        const mixed = await run('sync', message, 'slack/vercel:#alerts')
-        expect([mixed.code, mixed.stdout]).toEqual([2, ''])
-        expect(mixed.stderr).toContain('is what a board syncs a channel with')
+        for (const second of ['slack:#incidents', 'slack/vercel:#alerts']) {
+          const attached = await run('sync', message, second)
+          expect([attached.code, attached.stdout]).toEqual([2, ''])
+          expect(attached.stderr).toContain('is a message, and a board syncs a channel')
+          expect(attached.stderr).toContain('sync(id, target)')
+        }
       }
       const target = await run('sync', 'alerts', 'slack:#incidents')
       expect([target.code, target.stdout]).toEqual([2, ''])
       expect(target.stderr).toContain("slack:#incidents isn't something a board syncs a channel with")
-      // A thread and a target is still a thread to attach: it goes to the thread, and asks for no sync of a channel.
-      const attached = await run('sync', whole, 'slack:#incidents')
-      expect(attached.stderr).not.toContain('a board syncs a channel')
-      expect(api.requests.filter((request) => request.startsWith('POST ') && request.includes('/syncs'))).toEqual([])
-      expect(api.requests.some((request) => request.includes('/channels') && request.startsWith('POST '))).toBe(false)
+      expect(api.requests.filter((request) => request.startsWith('POST '))).toEqual([])
     } finally {
       fetching.mockRestore()
       process.chdir(cwd)
