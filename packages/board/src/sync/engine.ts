@@ -90,6 +90,9 @@ const linkKey = (link: ImportLink) => JSON.stringify([link.url, link.message, li
 /** Whether two link lists say the same, whatever order their keys were written in. */
 const sameLinks = (a: ImportLink[], b: ImportLink[]) => a.length === b.length && a.every((link, i) => linkKey(link) === linkKey(b[i]!))
 
+/** How a sync function's `deliver` asked for its copies: its renderer, and which of the platform's ways to post them. */
+type How = { render?: Renderer; mode?: string }
+
 /** Tries per file before it's noted instead: a retry repeats the whole message, so keep it short. */
 const FILE_ATTEMPTS = 3
 
@@ -853,8 +856,8 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     return platform.mention({ ...account!, id: `${platform.platform}:${user}` })
   }
 
-  /** A board message as markdown for a platform, which converts it to its own format: by `renderer`, or the provider's own. */
-  async function render(key: string, target: string, message: MessageView, actors: Actors, renderer?: Renderer): Promise<{ markdown: string; as?: ProviderSender; deployments?: VercelDeployment[] }> {
+  /** A board message as markdown for a platform, which converts it to its own format: by `how`'s renderer, or the provider's own. */
+  async function render(key: string, target: string, message: MessageView, actors: Actors, how: How = {}): Promise<{ markdown: string; as?: ProviderSender; deployments?: VercelDeployment[] }> {
     const actor = actors.byId[message.by.actor]
     // Whose word it is: the principal an actor with a profile writes for, and the platform of the
     // sync key an import came through, which may be another board's. A deployment writing as itself
@@ -867,12 +870,13 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     const attribution = `${environment}${after}`
     const platform = platformOf(key)
     const bot = byVercelBot(message, actor)
-    const body = (renderer ?? ((input) => platform.render(input)))(immutable({
+    const body = (how.render ?? ((input) => platform.render(input)))(immutable({
       message: { ...structuredClone(message), text: displayText(message.text, bot) },
       author: actor ? { ...actor } : null,
       mentionOf: (id: string) => nativeMention(key, id, actors),
       label: name,
       target,
+      ...(how.mode !== undefined ? { mode: how.mode } : {}),
     }))
     if (typeof body !== 'string') throw badRequest('a provider renderer must return markdown')
     // A text that opens a block is one only at a line's start: under its label, whichever renderer wrote it, not beside it.
@@ -906,20 +910,23 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
    * `render`, with a line per file where the files won't follow: on a platform
    * that takes no uploads, or one that refused them (`noted`).
    */
-  const renderFor = async (target: string, message: MessageView, actors: Actors, noted = false, renderer?: Renderer) => {
+  const renderFor = async (target: string, message: MessageView, actors: Actors, noted = false, how: How = {}) => {
     const key = keyOf(target)
-    const { markdown, ...rest } = await render(key, target, message, actors, renderer)
+    const { markdown, ...rest } = await render(key, target, message, actors, how)
     const lines = message.attachments.length > 0 && (noted || !platformOf(key).uploadsFiles)
-    return { markdown: lines ? `${markdown}\n${attachmentNotes(message)}` : markdown, ...rest, external: message.from !== null && message.from !== 'board' }
+    return {
+      markdown: lines ? `${markdown}\n${attachmentNotes(message)}` : markdown, ...rest, external: message.from !== null && message.from !== 'board',
+      ...(how.mode !== undefined ? { mode: how.mode } : {}),
+    }
   }
 
-  async function postReply(message: MessageView, target: string, externalThread: string, actors: Actors, renderer?: Renderer) {
+  async function postReply(message: MessageView, target: string, externalThread: string, actors: Actors, how: How = {}) {
     const replyCopy = message.replyTo === null ? undefined : (await copiesOf([message.replyTo]))[message.replyTo]?.[target]
     // A reply to a message in a platform sub-thread goes into that sub-thread; elsewhere into the main thread, as written.
     const inSubthread = replyCopy !== undefined && replyCopy.thread !== externalThread
     const place = inSubthread ? replyCopy.thread : externalThread
     const platform = platformOf(keyOf(target))
-    let body = await renderFor(target, message, actors, false, renderer)
+    let body = await renderFor(target, message, actors, false, how)
     let files: string[] | null | undefined
     let sentId: string
     if (!body.markdown.trim() && message.attachments.length && platform.uploadsFiles) {
@@ -930,7 +937,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
       } catch (error) {
         // A platform that won't take them, or a board that no longer keeps them: the text says they were there.
         if (!platform.refusesFiles(error) && !keepsNoFiles(error)) throw error
-        body = await renderFor(target, message, actors, true, renderer)
+        body = await renderFor(target, message, actors, true, how)
         sentId = (await platform.post(native(place), 'thread', body)).message
         files = null
       }
@@ -971,7 +978,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
    * receipt comes first, so a retry sends only what's missing. If the platform
    * refuses files, the text gets a line for each; any other failure retries.
    */
-  async function deliverFiles(message: MessageView, target: string, copy: ExternalCopy, actors: Actors, renderer?: Renderer) {
+  async function deliverFiles(message: MessageView, target: string, copy: ExternalCopy, actors: Actors, how: How = {}) {
     const platform = platformOf(keyOf(target))
     if (!platform.uploadsFiles || message.attachments.length === 0 || copy.files !== undefined) return
     let ids: string[] | null
@@ -983,7 +990,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
         throw Object.assign(new Error(`files: ${describe(error)}`), { cause: error, data: { error: `files: ${describe(error)}` } })
       console.warn(`[board] ${target} won't take #${message.id}'s files (${describe(error)}); noting them in its text`)
       ids = null
-      await renderFor(target, message, actors, true, renderer).then((body) => platform.edit(native(copy.thread), copy.message, body)).catch((edit: unknown) =>
+      await renderFor(target, message, actors, true, how).then((body) => platform.edit(native(copy.thread), copy.message, body)).catch((edit: unknown) =>
         console.warn(`[board] couldn't note #${message.id}'s files on ${target}:`, describe(edit)),
       )
     }
@@ -1012,11 +1019,12 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
    * Hands one board event, for one target, to its entry's sync function: `send` is what its
    * `deliver` does, at most once. A throw, the function's or the delivery's, comes back here.
    */
-  async function offer(key: string, event: SyncEvent, message: MessageView, target: string | null, send: (renderer?: Renderer) => Promise<void>) {
+  async function offer(key: string, event: SyncEvent, message: MessageView, target: string | null, send: (how: How) => Promise<void>) {
     let sent: Promise<void> | undefined
     let active = true
     const finished = () => badRequest('the sync function has finished')
-    const sync: SyncOut = {
+    // Any platform's function: `mode` is whatever its own `deliver` takes.
+    const sync: SyncOut<string> = {
       direction: 'out',
       key,
       channel: target === null ? null : channelIn(key, target),
@@ -1025,7 +1033,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
       target,
       deliver(options = {}) {
         if (!active) throw finished()
-        sent ??= target === null ? Promise.resolve() : send(options.render)
+        sent ??= target === null ? Promise.resolve() : send({ render: options.render, mode: options.mode })
         return sent
       },
       start(channel) {
@@ -1083,7 +1091,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     if (!root || root.id !== synced.root || root.deleted || root.noSync) return
     const failures: Failure[] = []
     try {
-      await offer(keyOf(target), event, root, target, (renderer) => backfill(synced, root, replies, target, failures, renderer))
+      await offer(keyOf(target), event, root, target, (how) => backfill(synced, root, replies, target, failures, how))
     } catch (error) {
       failed(failures, root.id, target, error)
     }
@@ -1094,7 +1102,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
    * A thread's root into a platform channel, then what's been said in it, each once. A reply
    * waits for its root; every reply is tried, and the first failure is thrown.
    */
-  async function backfill(synced: SyncThreadView, root: MessageView, replies: MessageView[], target: string, failures: Failure[], renderer?: Renderer) {
+  async function backfill(synced: SyncThreadView, root: MessageView, replies: MessageView[], target: string, failures: Failure[], how: How = {}) {
     const actors = await actorsNow()
     const copies = await copiesOf([root.id, ...replies.map((reply) => reply.id)])
     const rootFailed = (error: unknown) => {
@@ -1105,7 +1113,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     if (!externalThread) {
       try {
         const platform = platformOf(keyOf(target))
-        const body = await renderFor(target, root, actors, false, renderer)
+        const body = await renderFor(target, root, actors, false, how)
         const mediaOnly = !body.markdown.trim() && root.attachments.length > 0 && platform.uploadsFiles
         if (!body.markdown.trim() && !mediaOnly) throw badRequest('a renderer must return text unless the message has media')
         let uploaded: string[] | null | undefined
@@ -1121,14 +1129,14 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
           } catch (error) {
             if (!platform.refusesFiles(error) && !keepsNoFiles(error)) throw error
             uploaded = null
-            return platform.post(native(target), 'channel', await renderFor(target, root, actors, true, renderer))
+            return platform.post(native(target), 'channel', await renderFor(target, root, actors, true, how))
           }
         }
         const sent = await post()
         externalThread = `${keyOf(target)}:${sent.thread}`
         const external: ExternalCopy = { thread: externalThread, message: sent.message, ...(uploaded !== undefined ? { files: uploaded } : {}) }
         await recordDelivery(root, target, external)
-        await deliverFiles(root, target, external, actors, renderer)
+        await deliverFiles(root, target, external, actors, how)
       } catch (error) {
         throw rootFailed(error)
       }
@@ -1136,7 +1144,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
       const copy = copies[root.id]?.[target]
       if (copy)
         try {
-          await deliverFiles(root, target, copy, actors, renderer)
+          await deliverFiles(root, target, copy, actors, how)
         } catch (error) {
           throw rootFailed(error)
         }
@@ -1145,8 +1153,8 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     for (const reply of replies) {
       if (reply.deleted || reply.noSync || cameFrom(reply, target)) continue
       try {
-        const copy = copies[reply.id]?.[target] ?? (await postReply(reply, target, externalThread, actors, renderer))
-        await deliverFiles(reply, target, copy, actors, renderer)
+        const copy = copies[reply.id]?.[target] ?? (await postReply(reply, target, externalThread, actors, how))
+        await deliverFiles(reply, target, copy, actors, how)
       } catch (error) {
         mine.push({ id: reply.id, target, error })
       }
@@ -1179,9 +1187,9 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
       if (!(await ours(target)) || !externalThread) continue // the root isn't there yet; its thread.synced delivery backfills
       if (cameFrom(message, target)) continue
       try {
-        await offer(keyOf(target), event, message, target, async (renderer) => {
-          const copy = (await copiesOf([message.id]))[message.id]?.[target] ?? (await postReply(message, target, externalThread, actors, renderer))
-          await deliverFiles(message, target, copy, actors, renderer)
+        await offer(keyOf(target), event, message, target, async (how) => {
+          const copy = (await copiesOf([message.id]))[message.id]?.[target] ?? (await postReply(message, target, externalThread, actors, how))
+          await deliverFiles(message, target, copy, actors, how)
         })
       } catch (error) {
         failed(failures, message.id, target, error)
@@ -1202,10 +1210,10 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     for (const [target, copy] of Object.entries(copies)) {
       if (!(await ours(target)) || (event.payload.from !== null && keyOf(target) === event.payload.from)) continue
       try {
-        await offer(keyOf(target), event, message, target, async (renderer) => {
+        await offer(keyOf(target), event, message, target, async (how) => {
           const platform = platformOf(keyOf(target))
           const thread = native(copy.thread)
-          if (event.type === 'message.edited') await platform.edit(thread, copy.message, await renderFor(target, message, actors, copy.files === null, renderer))
+          if (event.type === 'message.edited') await platform.edit(thread, copy.message, await renderFor(target, message, actors, copy.files === null, how))
           else if (event.type === 'message.deleted') {
             await platform.delete(thread, copy.message)
             // The files went as a message of their own.
@@ -1239,9 +1247,9 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     for (const [target, copy] of Object.entries(copies)) {
       if (!(await ours(target))) continue
       try {
-        await offer(keyOf(target), event, message, target, async (renderer) => {
-          const body = await renderFor(target, message, actors, copy.files === null, renderer)
-          if (body.markdown === (await renderFor(target, previous, actors, copy.files === null, renderer)).markdown) return
+        await offer(keyOf(target), event, message, target, async (how) => {
+          const body = await renderFor(target, message, actors, copy.files === null, how)
+          if (body.markdown === (await renderFor(target, previous, actors, copy.files === null, how)).markdown) return
           await platformOf(keyOf(target)).edit(native(copy.thread), copy.message, body)
         })
       } catch (error) {

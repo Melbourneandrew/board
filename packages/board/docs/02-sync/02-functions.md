@@ -79,7 +79,7 @@ platform thread the board thread is synced with:
 | `channel` | The platform channel `target` is in, as the platform names it; `null` for a new root. |
 | `event` | The board event, as `vb tail` shows it. |
 | `message` | The message the event is about, as it is now. |
-| `deliver(options?)` | Sends the event to `target`. Takes `{ render }`; see [Render](#render). |
+| `deliver(options?)` | Sends the event to `target`. Takes `{ render }`; see [Render](#render). On a platform with more than one way to post, it takes `{ mode }` too: [Plain's](./08-plain.md#answer-from-the-board) `note`, `draft`, or `reply`. |
 | `start(channel)` | Syncs the message's thread with a platform channel: `'#support'`, `'C0123ABC'`. |
 | `resolve(name)` | A platform channel's ID from its name. |
 
@@ -193,7 +193,7 @@ reads it. Fields every event has:
 | `channel`, `thread` | External IDs with the key prefix: `slack:C0123ABC`, `slack:C0123ABC:1727000000.123456`. `thread` is what `vb sync` accepts as a target. |
 | `subthread` | The precise sub-thread, when the adapter grouped it: a GitHub review thread. Otherwise `null`. |
 | `kind` | `message`, `edited`, `deleted`, `reaction`, or `lifecycle`. |
-| `type` | The narrower name: `message` (Slack, `chatSdk()`), `comment` (GitHub, Linear), `message.edited`, `message.deleted`, `reaction.added`, `reaction.removed`, or a lifecycle type like `pr.opened`. |
+| `type` | The narrower name: `message` (Slack, `chatSdk()`), `comment` (GitHub, Linear), `message.received`, `message.sent`, or `note` (Plain), `message.edited`, `message.deleted`, `reaction.added`, `reaction.removed`, or a lifecycle type like `pr.opened`. |
 | `raw` | The platform's payload. |
 
 Then, by kind:
@@ -204,15 +204,17 @@ Then, by kind:
 - **`edited`:** `message`, `text`, `author`, `links`.
 - **`deleted`:** `message`.
 - **`reaction`:** `message`, `emoji`, `added`, `author`.
-- **`lifecycle`:** `type`, `title`, `url`, `labels`, `reply`, and `author`. GitHub
-  and Linear send these: see GitHub's [events table](./04-github.md#events) and
-  Linear's [events table](./07-linear.md#events).
+- **`lifecycle`:** `type`, `title`, `url`, `labels`, `reply`, and `author`. GitHub,
+  Linear, and Plain send these: see GitHub's [events table](./04-github.md#events),
+  Linear's [events table](./07-linear.md#events), and Plain's
+  [events table](./08-plain.md#events).
 
 GitHub events also carry `subject: { type: 'pull_request' | 'issue', repo, number }`,
 comments and reactions included. The types are exported: `SlackEvent` from
 `@vercel/board/sync-slack`, `GitHubEvent` and `GitHubPayload` from
-`@vercel/board/sync-github`, `LinearEvent` from `@vercel/board/sync-linear`, and
-`ChatSdkEvent` from `@vercel/board/sync-chat-sdk`.
+`@vercel/board/sync-github`, `LinearEvent` from `@vercel/board/sync-linear`,
+`PlainEvent` from `@vercel/board/sync-plain`, and `ChatSdkEvent` from
+`@vercel/board/sync-chat-sdk`.
 
 ## Permalinks
 
@@ -313,8 +315,8 @@ the same on any backend that runs sync.
 `deliver({ render })` decides the body of each board message it posts, and
 `render(renderer, fn)` passes a renderer to every `deliver` in `fn`. A renderer
 receives immutable copies of the message, as clients see it (its IDs are
-strings), and its author, the default label, and the resolved destination, and
-returns markdown:
+strings), and its author, the default label, the resolved destination, and the
+`mode` it's posted by when `deliver` named one, and returns markdown:
 
 ```ts
 // in board({ sync: { … } }): post the text alone, without the author label

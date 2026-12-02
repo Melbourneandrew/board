@@ -20,6 +20,8 @@ export type RenderInput = {
   mentionOf: (actor: string) => string | null
   label: string
   target: string
+  /** How it's being posted, as the sync function's `deliver({ mode })` said, on a platform with more than one way. */
+  mode?: string
 }
 /** How a platform shows a board message: markdown, which the platform converts to its own format. */
 export type Renderer = (input: RenderInput) => string
@@ -65,6 +67,12 @@ export type ProviderPost = {
   deployments?: VercelDeployment[]
   /** Written on another platform, not on the board: markup in it that notifies people here is the platform's to keep inert. */
   external?: boolean
+  /**
+   * Which of the platform's ways to post it, as the sync function's `deliver({ mode })` said, on a
+   * platform with more than one (Plain's `note`, `draft`, and `reply`). Without it, the platform's
+   * default: what a post nobody chose a way for goes by, so the one that reaches the fewest people.
+   */
+  mode?: string
 }
 export type { VercelDeployment }
 export type ProviderDelivery = { thread: string; message: string; files?: string[] }
@@ -85,17 +93,18 @@ const routed = new WeakMap<object, Routes>()
 /** The channels a provider's sync function routes, when a helper made it: the webhook keeps only theirs. */
 export const routesFor = (provider: object): Routes | undefined => routed.get(provider)
 
-export abstract class SyncProvider<E extends ProviderEvent = ProviderEvent> {
+/** `M` is the platform's ways of posting, where it has more than one: what its sync function's `deliver({ mode })` takes. */
+export abstract class SyncProvider<E extends ProviderEvent = ProviderEvent, M extends string = never> {
   readonly platform: string
   readonly canStartThreads: boolean
   readonly singleReaction: boolean
   readonly uploadsFiles: boolean
   readonly startsThreadsWithFiles: boolean
   // A method's parameter is checked both ways, so a SlackProvider is still a SyncProvider.
-  private readonly fn: { run(sync: Sync<E>): unknown }
+  private readonly fn: { run(sync: Sync<E, M>): unknown }
   protected readonly options: ProviderOptions
 
-  constructor(options: ProviderOptions, sync: SyncFn<E>) {
+  constructor(options: ProviderOptions, sync: SyncFn<E, M>) {
     if (typeof sync !== 'function') throw new Error(`${options.platform} needs a sync function: what each event does, like channels({ '#dev': 'dev' })`)
     this.fn = { run: sync }
     const routes = routesOf(sync)
@@ -169,7 +178,7 @@ export abstract class SyncProvider<E extends ProviderEvent = ProviderEvent> {
   abstract event(context: SyncContext): E
 
   /** Runs the sync function the provider was made with: what every event does, both ways. */
-  sync(sync: Sync<E>): unknown {
+  sync(sync: Sync<E, M>): unknown {
     return this.fn.run(sync)
   }
 

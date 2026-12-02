@@ -26,8 +26,11 @@ export type SyncIn<E extends ProviderEvent = ProviderEvent> = {
   resolve(name: string): Promise<string>
 }
 
-/** A board event going out to the platform. */
-export type SyncOut = {
+/**
+ * A board event going out to the platform. `M` is the platform's ways of posting, where it has
+ * more than one (Plain's `note`, `draft`, and `reply`): what `deliver`'s `mode` takes.
+ */
+export type SyncOut<M extends string = never> = {
   direction: 'out'
   key: string
   /** The platform channel `target` is in, as the platform names it; null for a new root, which isn't on the platform yet. */
@@ -40,9 +43,11 @@ export type SyncOut = {
   /**
    * Sends the event to `target`: a new thread's root and what's been said in it, a reply, an
    * edit, a delete, a reaction, or the copy a label change re-renders. A new root has no target
-   * yet, so it sends nothing. Runs once: a second call answers what the first did.
+   * yet, so it sends nothing. Runs once: a second call answers what the first did. `mode` is
+   * which of the platform's ways a new copy is posted, where it has more than one: without it,
+   * the platform's default.
    */
-  deliver(options?: { render?: Renderer }): Promise<void>
+  deliver(options?: { render?: Renderer; mode?: M }): Promise<void>
   /**
    * Syncs the message's thread with a platform channel (`#dev`, `C0123ABC`): the board starts a
    * thread there, and its root and replies follow. Never the channel it came from.
@@ -51,7 +56,7 @@ export type SyncOut = {
   resolve(name: string): Promise<string>
 }
 
-export type Sync<E extends ProviderEvent = ProviderEvent> = SyncIn<E> | SyncOut
+export type Sync<E extends ProviderEvent = ProviderEvent, M extends string = never> = SyncIn<E> | SyncOut<M>
 
 /**
  * What every event does, both ways. Inbound, it calls `import` to bring the event onto the board;
@@ -62,7 +67,7 @@ export type Sync<E extends ProviderEvent = ProviderEvent> = SyncIn<E> | SyncOut
  * thread, or when its channel is one that `channels`, `repos`, or `numbers` routes. A function of
  * your own at the top keeps every event the platform sends, so keep the helper outermost.
  */
-export type SyncFn<E extends ProviderEvent = ProviderEvent> = (sync: Sync<E>) => unknown
+export type SyncFn<E extends ProviderEvent = ProviderEvent, M extends string = never> = (sync: Sync<E, M>) => unknown
 
 /** Whether a helper's function routes a platform channel, which the webhook keeps events for. */
 export type Routes = (channel: string, resolve: (name: string) => Promise<string>) => Promise<boolean>
@@ -78,7 +83,7 @@ export function withRoutes<F extends (sync: never) => unknown>(fn: F, routes: Ro
 export const routesOf = (fn: (sync: never) => unknown): Routes | undefined => (fn as { [ROUTES]?: Routes })[ROUTES]
 
 /** A sync function, or a board channel: what a string means is up to the helper that takes it. */
-export type SyncUnit<E extends ProviderEvent = ProviderEvent> = string | SyncFn<E>
+export type SyncUnit<E extends ProviderEvent = ProviderEvent, M extends string = never> = string | SyncFn<E, M>
 
 /**
  * A two-way mirror of a board channel: what comes in lands in `channel`, what's said on the
@@ -100,8 +105,8 @@ export function into(channel: string): SyncFn {
 }
 
 /** `inner`, delivering with `renderer` unless it passes its own. */
-export function render<E extends ProviderEvent = ProviderEvent>(renderer: Renderer, inner: SyncFn<E>): SyncFn<E> {
-  const fn: SyncFn<E> = (sync) =>
+export function render<E extends ProviderEvent = ProviderEvent, M extends string = never>(renderer: Renderer, inner: SyncFn<E, M>): SyncFn<E, M> {
+  const fn: SyncFn<E, M> = (sync) =>
     inner(sync.direction === 'in' ? sync : { ...sync, deliver: (options = {}) => sync.deliver({ render: renderer, ...options }) })
   const routes = routesOf(inner)
   return routes ? withRoutes(fn, routes) : fn
@@ -124,11 +129,11 @@ const follow = async (sync: Sync) => {
  * name may be, it refuses, so the platform sends it again and nothing off the map is stored. A
  * new root starts only in the channels that resolved.
  */
-export function channels<E extends ProviderEvent = ProviderEvent>(map: Record<string, SyncUnit<E>>): SyncFn<E> {
+export function channels<E extends ProviderEvent = ProviderEvent, M extends string = never>(map: Record<string, SyncUnit<E, M>>): SyncFn<E, M> {
   const units = Object.entries(map).map(([name, unit]) => [name, typeof unit === 'string' ? mirror(unit) : unit] as const)
   const resolved = async (resolve: (name: string) => Promise<string>) => {
     const ids = await Promise.allSettled(units.map(([name]) => resolve(name)))
-    const found = new Map<string, SyncFn<E>>()
+    const found = new Map<string, SyncFn<E, M>>()
     const unchecked: { key: string; reason: unknown }[] = []
     ids.forEach((id, i) => {
       if (id.status === 'fulfilled') found.set(id.value, units[i]![1])
@@ -139,7 +144,7 @@ export function channels<E extends ProviderEvent = ProviderEvent>(map: Record<st
       unchecked.find(({ key }) => key.toLowerCase() === channel.toLowerCase()) ?? unchecked.find(({ key }) => key.startsWith('#'))
     return { found, pending }
   }
-  const fn: SyncFn<E> = async (sync) => {
+  const fn: SyncFn<E, M> = async (sync) => {
     const { found, pending } = await resolved(sync.resolve)
     if (sync.direction === 'out' && sync.target === null) {
       for (const [channel, unit] of found) await unit({ ...sync, channel })

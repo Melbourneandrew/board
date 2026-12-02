@@ -207,7 +207,7 @@ sync: {
 | `receive(key, request, emit)` | Authenticates the request, then emits normalized `{ event, raw, dedupe }` records, and answers what the platform expects. |
 | `resolveChannel(name)` | Turns a channel's name (`'#prs'`, `'support'`) into the platform's channel ID: what `sync.resolve` and `channels` use. Throw `UnreadableError('channel_not_found', …)` (from `@vercel/board/sync`) when there's no such channel; any other throw means it couldn't tell, and `channels` holds what that channel might be in. |
 | `resolveTarget(target)` | Turns a sync target into `{ target, channel, kind }`, where `kind` is `channel` or `thread`. |
-| `post(target, kind, body)` | Posts `body` (`{ markdown, files?, as?, deployments? }`) and returns `{ thread, message, files? }`. `deployments` comes with [Vercel's deployment comment](./04-github.md#vercels-deployment-comment), whose `markdown` already lists them a line each, for a platform that lays them out itself. `as`, which sync sends with every message whose author the board verified, is who it's from, `{ name, avatar, attribution }`, for a platform that shows a sender per message: `attribution` is the end of `name` that says whose word it is (` via support (slack)`), for a platform that cuts names short to keep. `markdown` opens with `**name**: ` unless a renderer left it out. |
+| `post(target, kind, body)` | Posts `body` (`{ markdown, files?, as?, deployments?, mode? }`) and returns `{ thread, message, files? }`. `deployments` comes with [Vercel's deployment comment](./04-github.md#vercels-deployment-comment), whose `markdown` already lists them a line each, for a platform that lays them out itself. `as`, which sync sends with every message whose author the board verified, is who it's from, `{ name, avatar, attribution }`, for a platform that shows a sender per message: `attribution` is the end of `name` that says whose word it is (` via support (slack)`), for a platform that cuts names short to keep. `markdown` opens with `**name**: ` unless a renderer left it out. |
 | `event(context)` | Builds the typed envelope sync functions read as `sync.event`, usually `envelope(…)` parsed by an `eventSchema`. |
 
 **IDs.** Incoming locations (`channel`, `thread`, `subthread`) carry the entry's key
@@ -232,6 +232,16 @@ under the key as it does authors, and meets each one it hasn't seen, so people
 can mention them back before they've written. Up to 50 a message are met;
 every mention in the text is named under the key, and one the text doesn't
 mention is left out.
+
+**Modes.** A platform with more than one way to post, like a help desk's
+internal note and its reply to a customer, names them as the class's second
+type parameter: `SyncProvider<DeskEvent, 'note' | 'reply'>`. Its sync function's
+`deliver({ mode: 'reply' })` then typechecks, and `post` gets the mode as
+`body.mode`, as `render` does in its input. A post without one takes the
+platform's default. Make that the way that reaches the fewest people: a
+[middleware](../01-board/08-middleware.md)'s answer to an import it dropped is
+posted without a mode, and so is everything `mirror` delivers.
+[Plain](./08-plain.md#answer-from-the-board) is built this way.
 
 **Dedupe.** `dedupe` is the identity of one occurrence. A platform redelivering the
 same event must produce the same value, so the retry does nothing; a later
