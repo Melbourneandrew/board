@@ -371,7 +371,7 @@ const THREAD_PAGE_MAX = 100
 /** The shortest text the API's search takes, and the most matches one of its pages holds. */
 const SEARCH_TEXT_MIN = 3
 const SEARCH_PAGE_MAX = 50
-/** The most pages of the API's search one read of threads asks for, however few threads they hold. */
+/** The most requests to the API's search one read of threads sends, its pages and their retries together, however few threads they hold. */
 const SEARCH_CALLS_MAX = 5
 /** What starts an `older` that goes on with a search: the API's own cursor follows it. */
 const SEARCH_OLDER = 's1.'
@@ -783,8 +783,11 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   /** The last answer to a read of channels or actors with its `ETag`, by its URL and who asked: sent back, a 304 says it holds. The newest few. */
   const tagged = new Map<string, { etag: string; text: string }>()
 
-  /** `reads`: a `POST` that changes nothing, as a search is, which goes again as a read does. */
-  type Init = { query?: Record<string, string | readonly string[] | undefined>; body?: unknown; signal?: AbortSignal; version?: 2; reads?: true }
+  /**
+   * `reads`: a `POST` that changes nothing, as a search is, which goes again as a read does. `budget`: how many requests
+   * it may still send, shared with the others that spend it, each try one: it goes again only while one is left.
+   */
+  type Init = { query?: Record<string, string | readonly string[] | undefined>; body?: unknown; signal?: AbortSignal; version?: 2; reads?: true; budget?: { left: number } }
 
   /**
    * A request to the API, as `who`. A path that names the board by its name (`onBoard`) asked nothing
@@ -830,7 +833,9 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const repeatable = init.reads === true || (method !== 'POST' && method !== 'PATCH') || typeof (init.body as { operationId?: unknown } | undefined)?.operationId === 'string'
     const started = Date.now()
     let renewed = false
+    const spare = () => init.budget === undefined || init.budget.left > 0
     for (let attempt = 0; ; attempt++) {
+      if (init.budget) init.budget.left--
       let response: Response
       try {
         response = await doFetch(url, {
@@ -843,7 +848,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       } catch (error) {
         if (error instanceof HttpError || (error instanceof Error && error.name === 'AbortError')) throw error
         // An answer lost on the way may follow a write that landed: one the API can tell it has seen goes again, and is answered as it was.
-        if (attempt < RETRIES && repeatable && !init.signal?.aborted) {
+        if (attempt < RETRIES && repeatable && spare() && !init.signal?.aborted) {
           await pause(retryWait(attempt, null), init.signal)
           init.signal?.throwIfAborted()
           continue
@@ -870,7 +875,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         }
         return body as T
       }
-      if (attempt < RETRIES && !init.signal?.aborted && (response.status === 429 || (TRANSIENT.has(response.status) && repeatable))) {
+      if (attempt < RETRIES && spare() && !init.signal?.aborted && (response.status === 429 || (TRANSIENT.has(response.status) && repeatable))) {
         await pause(retryWait(attempt, response.headers.get('retry-after')), init.signal)
         init.signal?.throwIfAborted()
         continue
@@ -879,7 +884,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       // A token that expired while this ran, as a long wait outlives a login's access token: the API did nothing
       // with it, and the credential is asked for again on each try, which refreshes a login. Once, so a token
       // that's revoked or the one passed fails here as it is.
-      if (response.status === 403 && error?.invalidToken === true && !renewed && !init.signal?.aborted) {
+      if (response.status === 403 && error?.invalidToken === true && !renewed && spare() && !init.signal?.aborted) {
         renewed = true
         await pause(retryWait(0, null), init.signal)
         init.signal?.throwIfAborted()
@@ -2161,59 +2166,81 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     return only[1] === null ? only[0] : `${only[0]}=${only[1][0]}`
   }
 
+  /** What a search's `older` that no search goes on from answers: one of another search, or of a channel that isn't there or the caller can't read. */
+  const notThisSearch = () => new HttpError(400, 'invalid_cursor', "before isn't a page of this search: pass a page's older as it came, with the same text, label, and channel")
+
   /**
    * A read of threads by text through the API's search: one channel's, or with none the board's, as far as the caller
    * reads. It answers the messages that match, newest first, each with its thread, and a thread is listed once, where
-   * its newest match is: pages are read until there are `limit` threads, the search ends, or it has read 5. `older`
-   * goes on with the search from there. Null where the API has no search, which is asked once: the read goes as before.
+   * its newest match is: pages are read until there are `limit` threads, the search ends, or it has sent 5 requests,
+   * retries included. `older` goes on with the search from there. Null where the API has no search, which is asked
+   * once: the read goes as before.
    */
   async function searched(who: Who, query: Filters, label: string | null, signal: AbortSignal): Promise<Protocol['threads']['output'] | null> {
     const limit = query.limit ?? THREADS_LIMIT_DEFAULT
     const started = Date.now()
     const path = await onBoard(who, '/search')
+    const budget = { left: SEARCH_CALLS_MAX }
+    // A 404 from the search itself, for no board or channel it names: the API has none.
+    let unsearched = false
     const run = async (channel: ChannelRef | null) => {
       // The head first, as a channel's read takes it: what's posted while it searches comes after its cursor.
       const feed = channel && (await head(who, channel))
-      const found = new Map<string, ApiThread>()
+      const found = new Map<string, { thread: ApiThread; ends: [ApiMessage, ApiMessage | null] }>()
       let cursor = query.before?.slice(SEARCH_OLDER.length)
-      for (let calls = 0; calls < SEARCH_CALLS_MAX && found.size < limit; calls++) {
-        const page = await api<{ results: { message: ApiMessage; thread: ApiThread }[]; cursor: string | null }>(who, 'POST', path, {
-          body: { text: query.text, ...(label !== null ? { label } : {}), ...(channel ? inChannel(channel) : {}), ...(cursor !== undefined ? { cursor } : {}), limit: Math.min(SEARCH_PAGE_MAX, limit - found.size) },
-          signal,
-          reads: true,
-        })
-        // A page holds no more matches than the threads still wanted, so the read never stops inside one.
-        for (const { thread } of page.results) if (!found.has(thread.id)) found.set(thread.id, thread)
+      for (let pages = 0; budget.left > 0 && found.size < limit; pages++) {
+        let page: { results: { message: ApiMessage; thread: ApiThread }[]; cursor: string | null }
+        try {
+          page = await api(who, 'POST', path, {
+            body: { text: query.text, ...(label !== null ? { label } : {}), ...(channel ? inChannel(channel) : {}), ...(cursor !== undefined ? { cursor } : {}), limit: Math.min(SEARCH_PAGE_MAX, limit - found.size) },
+            signal,
+            reads: true,
+            budget,
+          })
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 404 && error.code !== 'board_not_found' && error.code !== 'channel_not_found') unsearched = true
+          // The requests ran out on one the API put off: what the pages before it found, from where the last stopped.
+          else if (pages > 0 && budget.left === 0 && error instanceof HttpError && (error.status === 429 || TRANSIENT.has(error.status))) break
+          throw error
+        }
+        for (const { thread } of page.results) {
+          // Its summary is what the API answered with the match, so it shows the text that matched.
+          const replied = thread.lastMessage !== undefined && thread.lastMessage.sequence > 1
+          if (!thread.rootMessage || (replied && !thread.latestMessage)) throw new HttpError(502, 'remote_error', "Vercel's API answered a search result without its thread's first and newest messages")
+          // A page holds no more matches than the threads still wanted, so the read never stops inside one.
+          if (!found.has(thread.id)) found.set(thread.id, { thread, ends: [thread.rootMessage, replied ? thread.latestMessage! : null] })
+        }
         cursor = page.cursor ?? undefined
         // A page can hold fewer matches than asked for, or none, and the search still goes on.
         if (cursor === undefined) break
       }
-      return { feed, id: channel?.id ?? found.values().next().value?.channelId, threads: [...found.values()], cursor }
+      return { feed, id: channel?.id ?? found.values().next().value?.thread.channelId, threads: [...found.values()], cursor }
     }
     let read: Awaited<ReturnType<typeof run>> | null
     try {
       read = query.channel === undefined ? await run(null) : await inNamed(who, query.channel, run)
     } catch (error) {
-      if (error instanceof HttpError && error.status === 404 && error.code !== 'channel_not_found') {
+      if (unsearched) {
         searches = false
         return null
       }
       // Text the API counts shorter than this does, as it may count characters otherwise, is read as short text is.
       if (error instanceof HttpError && error.code === 'text_too_short') return null
-      if (error instanceof HttpError && error.code === 'invalid_cursor')
-        throw new HttpError(400, 'invalid_cursor', "before isn't a page of this search: pass a page's older as it came, with the same text, label, and channel")
+      if (error instanceof HttpError && (error.code === 'invalid_cursor' || (query.before !== undefined && error.code === 'channel_not_found'))) throw notThisSearch()
       throw error
     }
+    // A search goes on only in the channel it read.
+    if (!read && query.before !== undefined) throw notThisSearch()
     if (!read) return { threads: [], cursor: cursorOf({ t: 0, feeds: {} }), older: null }
     const name = query.channel
     if (name !== undefined && read.id !== undefined) learn(who, { id: read.id, name })
     // A whole board's matches name their channels by ID: each is asked for once.
-    const named = new Map(name === undefined ? await Promise.all([...new Set(read.threads.map((thread) => thread.channelId))].map(async (id) => [id, (await channelById(who, id)).name] as const)) : [])
+    const named = new Map(name === undefined ? await Promise.all([...new Set(read.threads.map(({ thread }) => thread.channelId))].map(async (id) => [id, (await channelById(who, id)).name] as const)) : [])
     // The newest match first, as the API answers them: a page lists the latest last.
-    const page = read.threads.map((thread) => ({ thread, channel: { name: name ?? named.get(thread.channelId)! } })).reverse()
+    const page = read.threads.map(({ thread, ends }) => ({ thread, ends, channel: { name: name ?? named.get(thread.channelId)! } })).reverse()
     const id = name === undefined ? undefined : (read.id ?? (await channelNamed(who, name))?.id)
     // A channel's cursor is its feed from before the search; the board's, the time it started.
-    const cursor = cursorOf(read.feed && id !== undefined ? { t: read.threads.reduce((max, thread) => Math.max(max, thread.lastActivityAt), 0), feeds: { [id]: read.feed } } : { t: started, feeds: {}, floor: started })
+    const cursor = cursorOf(read.feed && id !== undefined ? { t: read.threads.reduce((max, { thread }) => Math.max(max, thread.lastActivityAt), 0), feeds: { [id]: read.feed } } : { t: started, feeds: {}, floor: started })
     return { threads: await summaries(who, page, signal), cursor, older: read.cursor === undefined ? null : `${SEARCH_OLDER}${read.cursor}` }
   }
 
@@ -3428,17 +3455,27 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
     async threads(caller, query, signal) {
       const who = whoOf(caller)
+      // Text the API's search finds, in one channel or the whole board, with a label at most: where it has none, or
+      // for text too short for it, the read goes on as it did without it.
+      const searchedLabel = searchLabel(query)
+      const bySearch =
+        searches &&
+        searchedLabel !== undefined &&
+        query.text !== undefined &&
+        query.text.length >= SEARCH_TEXT_MIN &&
+        [query.mentions, query.re, query.after, query.by, query.from].every((filter) => filter === undefined) &&
+        !query.channel?.endsWith('/')
+      // A search's `older` goes on with that search, before anything else is chosen: no other read takes it.
+      if (query.before?.startsWith(SEARCH_OLDER)) {
+        const found = bySearch ? await searched(who, query, searchedLabel, signal) : null
+        if (!found) throw notThisSearch()
+        return found
+      }
       // What the API keeps no index for: answering either would read every thread of every channel it names, a request each.
       const unindexed = [query.by !== undefined && 'author', query.from !== undefined && 'source'].filter((name) => name !== false)
       if (unindexed.length > 0)
         throw notSupported(`reading threads by ${unindexed.join(', ')}`, "their search finds threads by text alone. Read one channel's threads, or one thread, and look through what it answers")
-      // Text the API's search finds, in one channel or the whole board, with a label at most: where it has none, or
-      // for text too short for it, the read goes on as it did without it.
-      const searchedLabel = searchLabel(query)
-      const bySearch = query.text !== undefined && query.text.length >= SEARCH_TEXT_MIN && query.mentions === undefined && query.re === undefined && query.after === undefined && !query.channel?.endsWith('/')
-      // An `older` of a page it didn't search for goes on as that page was read, and a search's is no `older` of a
-      // channel's threads (400 `invalid_cursor`).
-      if (bySearch && searchedLabel !== undefined && searches && (query.before === undefined || query.before.startsWith(SEARCH_OLDER))) {
+      if (bySearch && query.before === undefined) {
         const found = await searched(who, query, searchedLabel, signal)
         if (found) return found
       }

@@ -2203,20 +2203,24 @@ function fakeBoard(shared: Shared, boardId: string) {
   }
 
   /**
-   * `POST /search`: the messages whose text holds `text`, in any case and as written (`%` and `_` are characters), and
-   * that have `label` (`key` or `key=value`) themselves or on their thread's root, newest first, each with its thread as
-   * a thread list with `include=messages` answers it. In the channel `channelId` or `channel` names, or with neither,
-   * every channel the caller reads. Its cursor reads on only the search that answered it.
+   * `POST /search`: the messages whose text holds `text`, in any case and as written (`%` and `_` are characters), newest
+   * first, each with its thread as a thread list with `include=messages` answers it. With `label` (`key` or
+   * `key=value`) too, those that have it themselves or on their thread's root while the root isn't deleted (a task's
+   * thread keeps it); with a label alone, those that have it themselves. In the channel `channelId` or `channel` names,
+   * or with neither, every channel the caller reads. A page holds `limit` whenever that many are left after its cursor,
+   * but one by text and a label, which stops once it has read past twice `limit` (20 to 100) messages that hold the text
+   * without the label, and answers what it found, maybe nothing, with a cursor that reads on. Its cursor reads on only
+   * the search that answered it, from the last message it read.
    */
   function search(body: Record<string, any>, actor: Actor) {
     const { text, label, channelId, channel, cursor, limit = 30, ...rest } = body
-    const extra = Object.keys(rest)[0]
-    if (extra !== undefined) throw new Refused(400, 'invalid_request', `Invalid request: should NOT have additional property \`${extra}\`.`)
+    if (Object.keys(rest).length > 0) throw new Refused(400, 'invalid_request', 'The search takes text, label, channelId or channel, cursor, and limit.')
     if (text !== undefined && typeof text !== 'string') throw new Refused(400, 'invalid_request', 'text is a string.')
     if (typeof text === 'string' && text.length < 3) throw new Refused(400, 'text_too_short', 'Search for 3 characters or more.')
     if (typeof text === 'string' && text.length > 200) throw new Refused(400, 'invalid_request', 'Search for 200 characters at most.')
-    if (label !== undefined && (typeof label !== 'string' || !/^[a-z0-9][a-z0-9_.-]*(=.*)?$/.test(label))) throw new Refused(400, 'invalid_request', 'label is key or key=value.')
+    if (label !== undefined && (typeof label !== 'string' || !/^[a-z0-9][a-z0-9_.-]*(=.*)?$/.test(label))) throw new Refused(400, 'invalid_label', 'label is key or key=value.')
     if (text === undefined && label === undefined) throw new Refused(400, 'invalid_request', 'Search by text, a label, or both.')
+    if (text === undefined && label.startsWith('board.')) throw new Refused(400, 'invalid_request', 'A label under board. is searched with text.')
     if (channelId !== undefined && channel !== undefined) throw new Refused(400, 'invalid_request', 'Invalid request: should match exactly one schema in oneOf.')
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Refused(400, 'invalid_request', 'A page holds 1 to 50 results.')
     const named = channelId !== undefined ? channels.find((c) => c.id === channelId) : channel !== undefined ? channels.find((c) => c.name === channel) : undefined
@@ -2227,27 +2231,46 @@ function fakeBoard(shared: Shared, boardId: string) {
     const [key, value] = typeof label !== 'string' ? [] : at === -1 ? [label] : [label.slice(0, at), label.slice(at + 1)]
     const has = (labels: Record<string, string>) => key === undefined || (Object.hasOwn(labels, key) && (value === undefined || labels[key] === value))
     const needle = typeof text === 'string' ? text.toLowerCase() : undefined
-    const matched = [...threads.values()]
+    /** By text and a label, a message that has the label, or a reply whose root does and is there or is a task's. */
+    const wears = (m: Message, t: Thread) => has(labelsOf(m)) || (needle !== undefined && (t.messages[0]!.deletedAt === undefined || t.task !== undefined) && has(rootLabels(t)))
+    // What it reads: every message there that holds the text, or with a label alone, that has the label.
+    const read = [...threads.values()]
       .filter((t) => within.has(t.channelId))
-      .flatMap((t) => t.messages.filter((m) => m.deletedAt === undefined && (needle === undefined || m.text.toLowerCase().includes(needle)) && (has(labelsOf(m)) || has(rootLabels(t)))).map((m) => ({ m, t })))
-      .sort((a, b) => b.m.createdAt - a.m.createdAt)
-    const scope = createHash('sha256').update(JSON.stringify([text ?? null, label ?? null, named?.id ?? null])).digest('hex').slice(0, 16)
-    let from: string | null = null
+      .flatMap((t) => t.messages.filter((m) => m.deletedAt === undefined && (needle === undefined ? has(labelsOf(m)) : m.text.toLowerCase().includes(needle))).map((m) => ({ m, t })))
+      .sort((a, b) => b.m.createdAt - a.m.createdAt || b.m.id.localeCompare(a.m.id))
+    const scope = createHash('sha256').update(JSON.stringify([text ?? null, label ?? null, named?.id ?? null, [...within].sort()])).digest('hex').slice(0, 16)
+    const cursorOf = (m: Message) => Buffer.from(JSON.stringify({ scope, at: m.createdAt, id: m.id })).toString('base64url')
+    let from = 0
     if (cursor !== undefined) {
-      const read = (() => {
+      const after = (() => {
         try {
-          return JSON.parse(Buffer.from(String(cursor), 'base64url').toString()) as { scope?: unknown; value?: unknown }
+          return JSON.parse(Buffer.from(String(cursor), 'base64url').toString()) as { scope?: unknown; at?: unknown; id?: unknown }
         } catch {
           return null
         }
       })()
-      if (read?.scope !== scope || typeof read.value !== 'string' || !/^\d+$/.test(read.value)) throw new Refused(400, 'invalid_cursor', 'Invalid cursor.')
-      from = read.value
+      if (after?.scope !== scope || typeof after.at !== 'number' || typeof after.id !== 'string') throw new Refused(400, 'invalid_cursor', 'Invalid cursor.')
+      const older = read.findIndex(({ m }) => m.createdAt < (after.at as number) || (m.createdAt === after.at && m.id < (after.id as string)))
+      from = older === -1 ? read.length : older
     }
-    const { items, cursor: next } = page(matched, from, limit)
+    const results: { m: Message; t: Thread }[] = []
+    const pastMax = Math.max(20, Math.min(100, 2 * limit))
+    let passed = 0
+    let next = from
+    for (; next < read.length && results.length < limit; next++) {
+      const { m, t } = read[next]!
+      if (key === undefined || wears(m, t)) results.push({ m, t })
+      else if (++passed >= pastMax) {
+        // It stops where it is, with what it found, and reads on from there.
+        next++
+        break
+      }
+    }
+    const stopped = passed >= pastMax
+    const more = read.slice(next).some(({ m, t }) => stopped || key === undefined || wears(m, t))
     return {
-      results: items.map(({ m, t }) => ({ message: show(m), thread: withEnds(t) })),
-      cursor: next === null ? null : Buffer.from(JSON.stringify({ scope, value: next })).toString('base64url'),
+      results: results.map(({ m, t }) => ({ message: show(m), thread: withEnds(t) })),
+      cursor: more && next > 0 ? cursorOf(read[next - 1]!.m) : null,
     }
   }
 

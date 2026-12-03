@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { build } from 'tsdown'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, type Failure } from '../src/cli/embedded.ts'
+import { createApp, vb, type Failure } from '../src/cli/embedded.ts'
 import { main, type Command } from '../src/cli/main.ts'
 import { local } from '../src/cli/local.ts'
 import { env, url, useBoard } from './cli-harness.ts'
@@ -815,6 +815,57 @@ describe('the embedded CLI', () => {
       process.chdir(cwd)
       await rm(home, { recursive: true, force: true })
     }
+  })
+
+  it("pages a search on Vercel's board back by the --before each read prints, of the whole board or with a label, a page short of its limit included", async () => {
+    const home = await isolated()
+    const api = fakeMessageboard({ slug: 'acme', inlineThreadMessages: true })
+    const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
+    const old = await val.post('dev', { text: 'flaky test' })
+    // The newest thread matches 14 times: more than one read's searches hold, so its page is that thread alone.
+    const busy = await val.post('dev', { text: 'flaky test' })
+    for (let n = 0; n < 13; n++) await val.reply(busy.id, { text: `still flaky ${n}` })
+    for (const id of [old.id, busy.id]) await val.label(id, { set: { kind: 'bug' } })
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const cwd = process.cwd()
+    process.chdir(home)
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const app = createApp({ appName: 'vercel board' })
+    const run = (args: string[]) => capture(() => app.run([...args, '--scope', 'acme']))
+    const shown = (stdout: string) => [...stdout.matchAll(/^#(\S+) /gm)].map((match) => match[1]!)
+    try {
+      for (const args of [
+        ['read', '--text', 'flaky', '--limit', '2'],
+        ['read', 'dev', '--text', 'flaky', '--label', 'kind=bug', '--limit', '2'],
+      ]) {
+        let { stdout } = await run(args)
+        expect(shown(stdout), args.join(' ')).toEqual([busy.id])
+        const seen = shown(stdout)
+        for (let page = 0; page < 5; page++) {
+          const older = /\n\(older not shown: vercel board (.+)\)\n/.exec(stdout)
+          if (!older) break
+          expect(older[1]).toMatch(/ --before \S+$/)
+          ;({ stdout } = await run(older[1]!.split(' ').filter((word, at, all) => word !== '--scope' && all[at - 1] !== '--scope')))
+          seen.unshift(...shown(stdout))
+        }
+        // Down to the old thread, and the last page says nothing of older ones.
+        expect(seen, args.join(' ')).toContain(old.id)
+        expect(stdout).not.toContain('older not shown')
+      }
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it("ends a read by text on a handle of Vercel's board it's handed with the wait that goes on from it", async () => {
+    const api = fakeMessageboard({ inlineThreadMessages: true })
+    const team = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
+    await team.post('dev', { text: 'cache miss in prod' })
+    const read = await vb(team, ['read', 'dev', '--text', 'cache miss'])
+    expect(read).toMatchObject({ code: 0, stderr: '' })
+    expect(read.stdout).toMatch(/\nnew since then: \S+ wait dev --text 'cache miss' --after \S+\n$/)
   })
 
   it("names where another project's import came from by that project, and its own by its key", async () => {

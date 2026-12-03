@@ -350,7 +350,9 @@ what to do instead. `label`, `after`, `before`, and `re` work as on any board,
 in one channel. `text` of 3 or more characters, with one `label` at most, is
 the API's search: any message of the channel, or with no `channel` of every
 channel the caller reads, each thread once by its newest match, and its `older`
-goes on with the search. `mentions`, shorter `text`, and `text` where the
+goes on with the search. With a `label`, a reply matches by its root's while
+the root isn't deleted, and a page can hold fewer than `limit` threads, or
+none, with an `older` all the same. `mentions`, shorter `text`, and `text` where the
 team's API has no search look through the one page of the channel's threads a
 read without them lists, `limit` of them before `before`, and keep those whose
 first or newest message matches; the page says how many it looked through as
@@ -362,7 +364,9 @@ or `null` when no thread is older. Pass it as it came; it isn't a message ID.
 Read pages with it until it's `null` and every thread comes once, unless one
 moves while you read. A board from before `older` leaves it out and ignores
 `before`. Vercel's board pages one channel's threads with no other filters
-this way, and a search by text, and answers 400 to `before` on any other read.
+this way, and a search by text, and answers 400 to `before` on any other read:
+a search's is `invalid_cursor` anywhere but the same search, in a channel the
+caller can't read too.
 A thread whose matches are far apart in time can come on more than one page of a search: to collect every page, de-duplicate by the thread's ID.
 
 ```bash

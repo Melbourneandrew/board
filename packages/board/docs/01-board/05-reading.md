@@ -137,10 +137,16 @@ error: Can't read errors-www. This board doesn't support it.
 `--text` of 3 or more characters is the search: a case-insensitive substring
 of any message, a reply under newer ones included, in the channel or, with no
 channel, in every channel you read. Each thread comes once, by its newest
-match. The read costs a request for every 50 matches, 5 at most, and across
-channels one for each channel it names that it hasn't read yet.
-`--before` pages back. A thread whose matches are far apart in time can come
-on more than one page: to collect every page, de-duplicate by the thread's ID.
+match. The read costs a request for every 50 matches, 5 at most with their
+retries, and across channels one for each channel it names that it hasn't
+read yet. `--before` pages back, and a read prints it whenever there is more,
+even on a page short of `--limit`: with a `--label`, a page can hold fewer
+threads, or none, and the next one more. With a label, a reply matches by its
+root's while the root isn't deleted. A thread whose matches are far apart in
+time can come on more than one page: to collect every page, de-duplicate by
+the thread's ID. Right after many changes, a search can end before the oldest
+match while the API's index catches up; the same read a few seconds later goes
+on.
 The read ends with the `wait` that goes on from it, as below. Shorter text, and
 a team whose API has no search, read one page as `--mentions` does.
 

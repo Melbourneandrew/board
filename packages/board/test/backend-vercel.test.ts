@@ -879,6 +879,126 @@ describe('vercel()', () => {
       expect(unavailable).toBe(-1)
     })
 
+    /** A handle whose requests to the search go through `search`, which answers in place of the API or hands one on (`answer`). */
+    const searchedThrough = (api: ReturnType<typeof fakeMessageboard>, search: (answer: () => Promise<Response>) => Response | Promise<Response>, options: { board?: string } = {}) => {
+      const plain = as(api, 'user:u_jb')
+      const fetch: typeof globalThis.fetch = async (input, init) =>
+        new URL(String(input instanceof Request ? input.url : input)).pathname.endsWith('/search') ? search(() => plain(input, init)) : plain(input, init)
+      return board({ backend: vercel({ team: 'team_test', api: API, fetch, files: api.files, ...options }) })
+    }
+    const unavailable = () => Response.json({ error: { code: 'search_unavailable', message: 'Search is unavailable.' } }, { status: 503, headers: { 'retry-after': '1' } })
+
+    it('sends 5 requests to the search at most for one read, retries included, and answers what it found with where it stopped', async () => {
+      const api = fakeMessageboard()
+      let asked = 0
+      let failing = 0
+      const team = searchedThrough(api, (answer) => (asked++, failing-- > 0 ? unavailable() : answer()))
+      const old = await team.post('dev', { text: 'flaky test' })
+      // Six matches in one thread, the newest: the search's pages go two matches, then one at a time.
+      const busy = await team.post('dev', { text: 'flaky test' })
+      for (let n = 0; n < 5; n++) await team.reply(busy.id, { text: `still flaky ${n}` })
+      vi.useFakeTimers()
+      onTestFinished(() => void vi.useRealTimers())
+      const read = async (query: { before?: string }) => {
+        const reading = team.threads({ channel: 'dev', text: 'flaky', limit: 2, ...query }).catch((error: unknown) => error)
+        await vi.advanceTimersByTimeAsync(10_000)
+        return reading
+      }
+      // One 503, then four pages: five requests, and its older is the fourth page's.
+      failing = 1
+      const page = (await read({})) as Awaited<ReturnType<typeof team.threads>>
+      expect([ids(page), asked]).toEqual([[busy.id], 5])
+      asked = 0
+      // The fifth match is the next page's first, and the old thread after it.
+      const next = (await read({ before: page.older! })) as Awaited<ReturnType<typeof team.threads>>
+      expect([ids(next), next.older]).toEqual([[old.id, busy.id], null])
+      // With every request refused, the 503 is the read's.
+      asked = 0
+      failing = 10
+      expect(await read({})).toMatchObject({ status: 503, code: 'search_unavailable' })
+      expect(asked).toBe(5)
+    })
+
+    it("turns the search off only for its own route's 404, and answers a board or channel the API doesn't have as any read does", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      const root = await team.post('dev', { text: 'checkout is slow' })
+      await team.reply(root.id, { text: 'a cache miss here' })
+      await team.reply(root.id, { text: 'fixed' })
+      // The channel's feed answers 404 once, before the search is asked.
+      let missing = 1
+      const plain = as(api, 'user:u_jb')
+      const fetch: typeof globalThis.fetch = async (input, init) =>
+        new URL(String(input instanceof Request ? input.url : input)).pathname.endsWith('/changes') && missing-- > 0
+          ? Response.json({ error: { code: 'not_found', message: 'Not found.' } }, { status: 404 })
+          : plain(input, init)
+      const flaky = board({ backend: vercel({ team: 'team_test', api: API, fetch, files: api.files }) })
+      await expect(flaky.threads({ channel: 'dev', text: 'cache miss' })).rejects.toMatchObject({ status: 404 })
+      // The next read still searches: the match under a newer reply is found, and no page is looked through.
+      const page = await flaky.threads({ channel: 'dev', text: 'cache miss' })
+      expect([ids(page), page.scanned]).toEqual([[root.id], undefined])
+      // A board the API doesn't have is its 404 on a whole board's search, as on a channel's read.
+      const nowhere = board({ backend: vercel({ team: 'team_test', board: 'brd_missing', api: API, fetch: plain, files: api.files }) })
+      await expect(nowhere.threads({ channel: 'dev' })).rejects.toMatchObject({ status: 404, code: 'board_not_found' })
+      await expect(nowhere.threads({ text: 'cache miss' })).rejects.toMatchObject({ status: 404, code: 'board_not_found' })
+    })
+
+    it("answers a search result without its thread's first and newest messages as a malformed answer, and reads nothing more for it", async () => {
+      const api = fakeMessageboard()
+      const team = searchedThrough(api, async (answer) => {
+        const page = (await (await answer()).json()) as { results: { message: unknown; thread: Record<string, unknown> }[]; cursor: string | null }
+        return Response.json({ ...page, results: page.results.map(({ message, thread: { rootMessage: _root, latestMessage: _latest, ...thread } }) => ({ message, thread })) })
+      })
+      const root = await team.post('dev', { text: 'cache key changed' })
+      await team.reply(root.id, { text: 'cache key reverted' })
+      api.requests.length = 0
+      await expect(team.threads({ channel: 'dev', text: 'cache key' })).rejects.toMatchObject({ status: 502, code: 'remote_error' })
+      expect(api.requests.filter((request) => /^GET .*\/messages(\/|$)/.test(request))).toEqual([])
+    })
+
+    it("reads a search's older as a search before anything else, and refuses it as invalid_cursor where none goes on from it", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      for (let n = 0; n < 3; n++) await team.post('dev', { text: `build ${n} failed` })
+      await team.post('ops', { text: 'ops is quiet' })
+      const { older } = await team.threads({ channel: 'dev', text: 'build', limit: 1 })
+      expect(older).toEqual(expect.any(String))
+      const refusal = (who: typeof team, query: Parameters<typeof team.threads>[0]) => who.threads({ ...query, limit: 1, before: older! }).catch((error: unknown) => error)
+      // A channel that isn't there, and one the caller can't read, answer the same.
+      const missing = await refusal(team, { channel: 'nope', text: 'build' })
+      const unreadable = await refusal(team.as('ops', { can: { ops: ['read'] } }), { channel: 'dev', text: 'build' })
+      expect(missing).toMatchObject({ status: 400, code: 'invalid_cursor' })
+      expect((unreadable as Error).message).toBe((missing as Error).message)
+      // Nor does it go on as a read the search doesn't answer.
+      for (const query of [{ channel: 'dev', text: 'build', label: { kind: 'bug', area: 'ci' } }, { text: 'build', label: { kind: 'bug', area: 'ci' } }, {}, { channel: 'dev', mentions: 'me' }])
+        expect(await refusal(team, query), JSON.stringify(query)).toMatchObject({ status: 400, code: 'invalid_cursor' })
+    })
+
+    it('reads on past a page of a search by text and a label that holds nothing, to the match after it', async () => {
+      const api = fakeMessageboard()
+      const answered: { results: unknown[]; cursor: string | null }[] = []
+      const team = searchedThrough(api, async (answer) => {
+        const response = await answer()
+        answered.push(await response.clone().json())
+        return response
+      })
+      const bug = await team.post('dev', { text: 'flaky test' })
+      await team.label(bug.id, { set: { kind: 'bug' } })
+      // Newer than it, more of the text without the label than the search reads past for a page of one.
+      for (let n = 0; n < 25; n++) await team.post('dev', { text: `flaky test ${n}` })
+      const page = await team.threads({ channel: 'dev', text: 'flaky', label: { kind: 'bug' }, limit: 1 })
+      expect(answered.map(({ results, cursor }) => [results.length, cursor !== null])).toEqual([
+        [0, true],
+        [1, false],
+      ])
+      expect([ids(page), page.older]).toEqual([[bug.id], null])
+      // A reply finds its thread by its root's label while the root is there, and not once it's deleted.
+      await team.reply(bug.id, { text: 'still flaky' })
+      expect(ids(await team.threads({ channel: 'dev', text: 'still flaky', label: { kind: 'bug' } }))).toEqual([bug.id])
+      await team.delete(bug.id)
+      expect(ids(await team.threads({ channel: 'dev', text: 'still flaky', label: { kind: 'bug' } }))).toEqual([])
+    })
+
     it('reads one page of the channel for text under 3 characters, and where the team has no search, which it asks once', async () => {
       for (const search of [true, false]) {
         const api = fakeMessageboard({ search, inlineThreadMessages: true })
