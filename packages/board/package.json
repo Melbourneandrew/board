@@ -56,6 +56,10 @@
       "types": "./dist/inspect.d.mts",
       "default": "./dist/inspect.mjs"
     },
+    "./ahp": {
+      "types": "./dist/ahp.d.mts",
+      "default": "./dist/ahp.mjs"
+    },
     "./backend-local": {
       "types": "./dist/backend-local.d.mts",
       "default": "./dist/backend-local.mjs"

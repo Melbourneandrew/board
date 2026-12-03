@@ -54,6 +54,8 @@ export default defineConfig([
       'cli-commands': 'src/cli/commands.ts',
       // `@vercel/board/inspect`: the inspector as a route handler in your app, with its page beside it.
       inspect: 'src/inspect/handler.ts',
+      // `@vercel/board/ahp`: Agent Host Protocol (AHP 1.1.0) types, reducers, host adapter, client, and board bridge.
+      ahp: 'src/ahp/index.ts',
     },
     format: 'esm',
     platform: 'node',
