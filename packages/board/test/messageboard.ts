@@ -2204,7 +2204,7 @@ function fakeBoard(shared: Shared, boardId: string) {
   }
 
   /** The search's refusals, fixed as Vercel's API words them: none repeats what was sent. */
-  const SEARCH_TAKES = 'Search takes `text`, `label` or `labels`, `channelId`, `channel` or `tree`, `threadId`, `by`, `sources`, `cursor`, and `limit`.'
+  const SEARCH_TAKES = 'Search takes `text`, `labels`, `channelId`, `channel` or `tree`, `threadId`, `by`, `sources`, `cursor`, and `limit`.'
   const SEARCH_LABEL =
     'Search `label` is `key` or `key=value`: a key is 1 to 64 lowercase letters, numbers, `.`, `_`, and `-`, starting with a letter or number; a value is 1 to 256 bytes without control characters.'
   const SEARCH_LABELS = 'Search `labels` is 1 to 5 of `{ key, values? }`, each with 1 to 10 values.'
@@ -2227,7 +2227,7 @@ function fakeBoard(shared: Shared, boardId: string) {
    * that reads on. Its cursor reads on only the search that answered it, from the last message it read.
    */
   function search(body: Record<string, any>, actor: Actor) {
-    const { text, label, labels: given, channelId, channel, tree, threadId, by, sources, cursor, limit = 30, ...rest } = body
+    const { text, labels: given, channelId, channel, tree, threadId, by, sources, cursor, limit = 30, ...rest } = body
     if (Object.keys(rest).length > 0) throw new Refused(400, 'invalid_request', SEARCH_TAKES)
     if (text !== undefined && typeof text !== 'string') throw new Refused(400, 'invalid_request', 'text is a string.')
     if (typeof text === 'string' && text.length < 3) throw new Refused(400, 'text_too_short', 'Search for 3 characters or more.')
@@ -2241,13 +2241,9 @@ function fakeBoard(shared: Shared, boardId: string) {
     if (sources !== undefined && !strings(sources, 1, 10, (source) => /^(board|[A-Za-z0-9_-]{0,64}\/(?!vercel$)[A-Za-z0-9][A-Za-z0-9_.-]{0,63})$/.test(source))) throw new Refused(400, 'invalid_request', SEARCH_SOURCES)
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Refused(400, 'invalid_request', 'A page holds 1 to 50 results.')
     if ([channelId, channel, tree].filter((named) => named !== undefined).length > 1) throw new Refused(400, 'invalid_request', 'Name the channels by one of `channelId`, `channel`, or `tree`.')
-    if (label !== undefined && given !== undefined) throw new Refused(400, 'invalid_request', 'Search by `label` or by `labels`, not both.')
-    if (label !== undefined && typeof label !== 'string') throw new Refused(400, 'invalid_request', SEARCH_TAKES)
-    // `label` is one entry of `labels`: `key`, or `key=value`.
-    const at = typeof label === 'string' ? label.indexOf('=') : -1
-    const wanted: { key: string; values?: string[] }[] = given ?? (label === undefined ? [] : at === -1 ? [{ key: label }] : [{ key: label.slice(0, at), values: [label.slice(at + 1)] }])
+    const wanted: { key: string; values?: string[] }[] = given ?? []
     if (wanted.some(({ key, values }) => !labelKey(key) || (values ?? []).some((value) => !labelValue(value)))) throw new Refused(400, 'invalid_label', SEARCH_LABEL)
-    if (text === undefined && wanted.length === 0) throw new Refused(400, 'invalid_request', 'Search by `text`, by `label`, or by both.')
+    if (text === undefined && wanted.length === 0) throw new Refused(400, 'invalid_request', 'Search by `text`, by `labels`, or by both.')
     if (text === undefined && wanted.some(({ key }) => key.startsWith('board.'))) throw new Refused(400, 'invalid_request', 'Search by a `board.` label needs `text` too.')
     const named = channelId !== undefined ? channels.find((c) => c.id === channelId) : channel !== undefined ? channels.find((c) => c.name === channel) : undefined
     if ((channelId !== undefined || channel !== undefined) && (!named || !mayRead(actor, named.id))) throw new Refused(404, 'channel_not_found')

@@ -1073,7 +1073,24 @@ describe('vercel()', () => {
       const six = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`k${n}`, 'v']))
       await expect(team.threads({ channel: 'dev', text: 'deploy', label: six })).rejects.toMatchObject({ status: 501, code: 'not_supported', message: expect.stringContaining('reading threads by text and more than 5 labels') })
       await expect(team.threads({ re: reply.id, text: 'deploy' })).rejects.toMatchObject({ status: 501, code: 'not_supported', message: expect.stringContaining('reading threads by text in one reply') })
+      const eleven = Array.from({ length: 11 }, (_, n) => `v${n}`).join('|')
+      await expect(team.threads({ channel: 'dev', text: 'deploy', label: { kind: eleven } })).rejects.toMatchObject({ status: 501, code: 'not_supported', message: expect.stringContaining('reading threads by text and a label of more than 10 values') })
       expect(api.requests).toEqual([])
+      // Ten values are a search.
+      const ten = Array.from({ length: 10 }, (_, n) => `v${n}`).join('|')
+      expect(ids(await team.threads({ channel: 'dev', text: 'deploy', label: { kind: ten } }))).toEqual([])
+      expect(searches(api)).toBe(1)
+    })
+
+    it("sends labels to the search, which takes no label field: the fake refuses one as Vercel's API does", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      await team.post('dev', { text: 'deploy failed' })
+      const search = (body: Record<string, unknown>) =>
+        as(api, 'user:u_jb')(`${API}/v1/messageboard/boards/brd_test/search?teamId=team_test`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      const refused = await search({ text: 'deploy', label: 'kind=bug' })
+      expect([refused.status, ((await refused.json()) as { error: { code: string } }).error.code]).toEqual([400, 'invalid_request'])
+      expect((await search({ text: 'deploy', labels: [{ key: 'kind', values: ['bug'] }] })).status).toBe(200)
     })
 
     it('matches --text in tail and wait as the search folds it', async () => {

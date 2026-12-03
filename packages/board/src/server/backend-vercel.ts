@@ -369,10 +369,11 @@ const PAGE_MAX = 100
 const WAIT_MAX_S = 25
 /** The most threads a page of the API's thread list holds (`limit`): without it, 25. */
 const THREAD_PAGE_MAX = 100
-/** The shortest text the API's search takes, the most threads one of its pages holds, and the most labels it takes. */
+/** The shortest text the API's search takes, the most threads one of its pages holds, and the most labels, and values of one, it takes. */
 const SEARCH_TEXT_MIN = 3
 const SEARCH_PAGE_MAX = 50
 const SEARCH_LABELS_MAX = 5
+const SEARCH_LABEL_VALUES_MAX = 10
 /** What starts an `older` that goes on with a search: the API's own cursor follows it. */
 const SEARCH_OLDER = 's1.'
 /** The most recent inbox events the API lists at once. */
@@ -2159,10 +2160,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   let searches = true
   /** A label a read by text hands the API's search: any of `values`, or with none, any value. */
   type SearchLabel = { key: string; values?: readonly string[] }
-  /** The labels a read by text hands the API's search, each as it takes one: undefined for more than it takes. */
+  /** The labels a read by text hands the API's search, each as it takes one: undefined for more, or more values, than it takes. */
   function searchLabels(filters: Filters): SearchLabel[] | undefined {
     const labels = filters.label ?? []
-    if (labels.length > SEARCH_LABELS_MAX) return undefined
+    if (labels.length > SEARCH_LABELS_MAX || labels.some(([, values]) => (values?.length ?? 0) > SEARCH_LABEL_VALUES_MAX)) return undefined
     return labels.map(([key, values]) => ({ key, ...(values === null ? {} : { values }) }))
   }
 
@@ -3509,7 +3510,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         if (!found) throw notThisSearch()
         return found
       }
-      if (searchable && labels === undefined) throw notSupported('reading threads by text and more than 5 labels', "the team's search takes 5 labels at most: read with fewer, and look through what it answers")
+      if (searchable && labels === undefined)
+        throw (query.label?.length ?? 0) > SEARCH_LABELS_MAX
+          ? notSupported('reading threads by text and more than 5 labels', "the team's search takes 5 labels at most: read with fewer, and look through what it answers")
+          : notSupported('reading threads by text and a label of more than 10 values', "the team's search takes 10 values of a label at most: read with fewer, and look through what it answers")
       if (searchable && query.re !== undefined && (locate(query.re)?.sequence ?? 1) > 1) throw notSupported('reading threads by text in one reply', "pass the thread's root as --re")
       if (bySearch && query.before === undefined) {
         const found = await searched(who, query, labels!, signal)
