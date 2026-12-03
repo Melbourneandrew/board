@@ -522,6 +522,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
     subcommands: [
       {
         name: 'remove',
+        aliases: ['rm'],
         description: 'stop a sync the board runs (with sync where its events land): what it brought in stays',
         arguments: [{ name: 'sync', required: true, description: 'its ID, as syncs shows it' }],
         options: [],
@@ -608,6 +609,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
     ],
     runsWithoutSubcommand: true,
     examples: [
+      { name: "list every channel's open tasks", value: 'tasks' },
       { name: "list a queue's open tasks", value: 'tasks work/' },
       { name: 'list what is ready to fix', value: 'tasks work/ --state ready --label step=fix' },
     ],
@@ -620,15 +622,15 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
           { name: 'text', required: false, description: 'what to do, for a new thread: - reads it from stdin, and --file takes its place' },
         ],
         options: [
-          option('label', 'label it, to route it', 'k=v'),
+          option('label', 'for a new thread: label it, to route it', 'k=v'),
           option('needs'),
           option('for', 'only this profile of yours claims it', 'profile'),
           claimNow,
           option('lease', 'with --claim: how long to hold it'),
-          option('attach'),
+          option('attach', 'for a new thread: attach a file, up to 10, each up to 100 MB (4 MB on some boards)'),
           option('file', 'a plan, from a JSON file (- reads stdin): an array of tasks, each { key?, text, labels?, needs?, for?, noSync?, attachments? }, all made, in as many writes as it takes. needs takes a key of the plan ("fix" or {"key": "fix"}) or a task that\'s there by its ID ("812" or {"id": "812"})'),
-          option('no-sync', 'keep it on the board: sync it nowhere. With --file, each task that sets no noSync of its own'),
-          option('idempotency-key', 'sending the same one again makes it once'),
+          option('no-sync', 'for a new thread, not one that is there: keep it on the board, sync it nowhere. With --file, each task that sets no noSync of its own'),
+          option('idempotency-key', 'for a new thread or a plan, not a thread that is there: sending the same one again makes it once'),
         ],
         examples: [
           { name: 'hand a fix to whoever takes fixes', value: 'tasks create work "fix CVE-123 in acme/web" --label step=fix' },
