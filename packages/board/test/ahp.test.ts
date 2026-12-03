@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   AhpErrorCodes,
   JsonRpcErrorCodes,
@@ -24,15 +27,21 @@ import {
   type JsonRpcMessage,
   type TransportFrame,
 } from '@microsoft/agent-host-protocol/client'
+import { WebSocketTransport } from '@microsoft/agent-host-protocol/ws'
 import { describe, expect, it } from 'vitest'
 import {
   AHP_ROOT_URI,
   bridgeAhpToBoard,
   chatUri,
   createAhpHost,
+  fromWebSocket,
   parseAhpUri,
   sessionUri,
+  type NodeWebSocketLike,
+  type WebStandardWebSocketLike,
 } from '../src/ahp/index.ts'
+import { serveLocal } from '../src/cli/serve.ts'
+import { createBoardClient } from '../src/client/client.ts'
 import { testBoard } from './harness.ts'
 
 const STATUS_IDLE = 1 as SessionStatus.Idle
@@ -534,5 +543,123 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
     ).toHaveLength(0)
 
     await bridge.close()
+  })
+})
+
+describe('WebSocket transport adapter and vb serve /ahp endpoint', () => {
+  it('adapts both EventEmitter (ws / @vercel/functions) and WHATWG WebSockets via fromWebSocket()', async () => {
+    const sentNode: string[] = []
+    const nodeListeners = new Map<string, Set<(...args: unknown[]) => void>>()
+    const nodeWs: NodeWebSocketLike = {
+      send: (d) => sentNode.push(d),
+      close: () => {
+        for (const fn of nodeListeners.get('close') ?? []) fn()
+      },
+      on: (ev, fn) => {
+        if (!nodeListeners.has(ev)) nodeListeners.set(ev, new Set())
+        nodeListeners.get(ev)!.add(fn as (...args: unknown[]) => void)
+      },
+      off: (ev, fn) => {
+        nodeListeners.get(ev)?.delete(fn)
+      },
+    }
+
+    const tNode = fromWebSocket(nodeWs)
+    tNode.send({ jsonrpc: '2.0', id: 1, method: 'ping', params: { channel: AHP_ROOT_URI } })
+    expect(JSON.parse(sentNode[0]!)).toEqual({ jsonrpc: '2.0', id: 1, method: 'ping', params: { channel: AHP_ROOT_URI } })
+
+    const nextNodeFrame = tNode.recv()
+    for (const fn of nodeListeners.get('message') ?? []) fn(Buffer.from('{"jsonrpc":"2.0","id":1,"result":{}}'))
+    expect(await nextNodeFrame).toEqual({ kind: 'text', text: '{"jsonrpc":"2.0","id":1,"result":{}}' })
+    tNode.close()
+    expect(await tNode.recv()).toBeNull()
+
+    const sentWeb: string[] = []
+    const webListeners = new Map<string, Set<(e: unknown) => void>>()
+    const webWs: WebStandardWebSocketLike = {
+      send: (d) => sentWeb.push(d),
+      close: () => {
+        for (const fn of webListeners.get('close') ?? []) fn(undefined)
+      },
+      addEventListener: (ev, fn) => {
+        if (!webListeners.has(ev)) webListeners.set(ev, new Set())
+        webListeners.get(ev)!.add(fn as (e: unknown) => void)
+      },
+      removeEventListener: (ev, fn) => {
+        webListeners.get(ev)?.delete(fn as (e: unknown) => void)
+      },
+    }
+
+    const tWeb = fromWebSocket(webWs)
+    tWeb.send('{"jsonrpc":"2.0","id":2,"result":{}}')
+    expect(sentWeb[0]).toBe('{"jsonrpc":"2.0","id":2,"result":{}}')
+    const nextWebFrame = tWeb.recv()
+    for (const fn of webListeners.get('message') ?? []) fn({ data: '{"jsonrpc":"2.0","id":2,"result":{}}' })
+    expect(await nextWebFrame).toEqual({ kind: 'text', text: '{"jsonrpc":"2.0","id":2,"result":{}}' })
+    tWeb.close()
+    expect(await tWeb.recv()).toBeNull()
+  })
+
+  it('serves authenticated AHP over real WebSockets at /ahp in serveLocal()', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'board-ahp-ws-'))
+    const served = await serveLocal({ dir, port: 0 })
+    try {
+      const httpBoard = createBoardClient({ url: served.url, token: served.token })
+      const rootMsg = await httpBoard.post('general', 'Hello over HTTP')
+
+      // Unauthenticated upgrade must be rejected
+      await expect(WebSocketTransport.connect(served.ahpUrl)).rejects.toThrow()
+
+      // Authenticated upgrade connects via Microsoft's official WebSocketTransport + AhpClient
+      const wsTransport = await WebSocketTransport.connect(
+        `${served.ahpUrl}?token=${encodeURIComponent(served.token)}`,
+      )
+      const client = new AhpClient(wsTransport)
+      client.connect()
+
+      const init = await client.initialize({
+        clientId: 'real-ws-client',
+        protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+        initialSubscriptions: [AHP_ROOT_URI],
+      })
+      expect(init.protocolVersion).toBe('1.0.0')
+      expect((init.snapshots[0]?.state as RootState).activeSessions).toBe(1)
+
+      const sessions = await client.request('listSessions', { channel: AHP_ROOT_URI })
+      expect(sessions.items.map((s) => s.title)).toEqual(['general'])
+
+      const cUri = chatUri(rootMsg.id)
+      const { result: sub, subscription } = await client.subscribe(cUri)
+      let chatState = sub.snapshot!.state as ChatState
+      expect(chatState.turns.map((t) => t.message.text)).toEqual(['Hello over HTTP'])
+
+      void (async () => {
+        for await (const ev of subscription) {
+          if (ev.type === 'action') {
+            chatState = chatReducer(chatState, ev.params.action as ChatAction)
+          }
+        }
+      })()
+
+      client.dispatch(cUri, {
+        type: 'chat/turnStarted' as ActionType.ChatTurnStarted,
+        turnId: 'ws-turn-1',
+        startedAt: new Date().toISOString(),
+        message: { text: 'Reply over real WebSocket', origin: { kind: 'user' as MessageKind.User } },
+      })
+
+      await waitFor(
+        () => chatState.turns.map((t) => t.message.text),
+        (texts) => texts.includes('Reply over real WebSocket'),
+      )
+
+      const thread = await httpBoard.thread(rootMsg.id)
+      expect(thread.replies.map((r) => r.text)).toEqual(['Reply over real WebSocket'])
+
+      await client.shutdown()
+    } finally {
+      await served.close()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })

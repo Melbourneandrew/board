@@ -15,6 +15,7 @@ import { tailscale, tailscaleLogin } from './tailscale.ts'
 export const DEFAULT_SERVE_PORT = 4100
 /** Where the board is mounted on its server: every other path is the inspector's, when it's served. */
 const MOUNT = '/api/board'
+const AHP_MOUNT = '/ahp'
 const mounted = (path: string) => path === MOUNT || path.startsWith(`${MOUNT}/`)
 const ISSUER = 'board:local'
 const BODY_MAX = 8 * 1024 * 1024
@@ -25,6 +26,8 @@ type Handler = (request: IncomingMessage, response: ServerResponse) => void
 export type LocalBoard = {
   /** The board's URL, `http://127.0.0.1:<port>/api/board`. */
   url: string
+  /** The AHP WebSocket URL, `ws://127.0.0.1:<port>/ahp` (requires `@microsoft/agent-host-protocol`). */
+  ahpUrl: string
   /** The port its server listens on, where a page beside the board is served too. */
   port: number
   /** Answers every request outside the board's mount (`/api/board`) with `handler`: the inspector. Without one, the board answers them 404. */
@@ -156,10 +159,59 @@ export async function serveLocal(options: { dir: string; port?: number; handle?:
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   await writeFile(file, JSON.stringify({ url, token, handle }), { mode: 0o600 })
 
+  // Lazily initialized when a client upgrades `/ahp`, so `vb serve` never requires `@microsoft/agent-host-protocol`.
+  let ahpHost: { connect(t: unknown): unknown; close(): Promise<void> } | null = null
+  server.on('upgrade', (request, socket, head) => {
+    void (async () => {
+      const at = originOf(request, origin, hosts)
+      const parsedUrl = new URL(request.url ?? '/', at)
+      if (parsedUrl.pathname !== AHP_MOUNT) {
+        socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      const authHeaders = new Headers()
+      const authHeader = request.headers.authorization
+      const queryToken = parsedUrl.searchParams.get('token')
+      if (typeof authHeader === 'string' && authHeader) authHeaders.set('authorization', authHeader)
+      else if (queryToken) authHeaders.set('authorization', `Bearer ${queryToken}`)
+      const tsLogin = request.headers['tailscale-user-login']
+      if (typeof tsLogin === 'string' && tsLogin) authHeaders.set('tailscale-user-login', tsLogin)
+      const me = await team.fetch(new Request(`${at}${MOUNT}/me`, { headers: authHeaders }))
+      if (me.status !== 200) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      let upgradeAhpWebSocket: typeof import('../ahp/ws-server.ts').upgradeAhpWebSocket
+      try {
+        if (!ahpHost) {
+          const { createAhpHost } = await import('../ahp/host.ts')
+          ahpHost = createAhpHost({ board: team })
+        }
+        upgradeAhpWebSocket = (await import('../ahp/ws-server.ts')).upgradeAhpWebSocket
+      } catch {
+        socket.write('HTTP/1.1 501 Not Implemented\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      const transport = upgradeAhpWebSocket(request, socket, head)
+      if (!transport) {
+        socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
+        socket.destroy()
+        return
+      }
+      ahpHost.connect(transport)
+    })().catch(() => {
+      socket.destroy()
+    })
+  })
+
   // One client a person at each host: the page's requests reach the board in this process, as Tailscale named them.
   const visitors = new Map<string, BoardClient>()
   return {
     url,
+    ahpUrl: `ws://127.0.0.1:${port}${AHP_MOUNT}`,
     port,
     page(handler) {
       page = handler
@@ -192,6 +244,7 @@ export async function serveLocal(options: { dir: string; port?: number; handle?:
     token,
     dir,
     async close() {
+      if (ahpHost) await ahpHost.close()
       await rm(file, { force: true })
       server.closeAllConnections()
       await new Promise<void>((done) => server.close(() => done()))
