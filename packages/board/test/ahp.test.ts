@@ -225,6 +225,18 @@ describe('createAhpHost with official @microsoft/agent-host-protocol AhpClient',
       (texts) => texts.includes('External board reply'),
     )
 
+    // createChat honors the client-chosen chat URI for subscribe and dispatch
+    const customChatUri = chatUri('client-chosen-uuid-1')
+    await client1.request('createChat', {
+      channel: alphaUri,
+      chat: customChatUri,
+      initialMessage: { text: 'Started via createChat', origin: { kind: 'user' as MessageKind.User } },
+    })
+    const { result: customSub } = await client1.subscribe(customChatUri)
+    const customState = customSub.snapshot!.state as ChatState
+    expect(customState.resource).toBe(customChatUri)
+    expect(customState.turns.map((t) => t.message.text)).toEqual(['Started via createChat'])
+
     await client1.shutdown()
     await client2.shutdown()
     await host.close()
@@ -541,6 +553,169 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
         (d) => d.action.type === 'chat/turnStarted' && (d.action.message as { text: string }).text.includes('42'),
       ),
     ).toHaveLength(0)
+
+    await bridge.close()
+  })
+
+  it('paginates listSessions and posts approval prompts for tool calls already pending in the subscribe snapshot', async () => {
+    const team = testBoard()
+    const s1 = sessionUri('paged-session-1')
+    const s2 = sessionUri('paged-session-2')
+    const c2 = chatUri('paged-chat-2')
+    const dispatched: { channel: string; action: Record<string, unknown> }[] = []
+
+    const [clientT, hostT] = InMemoryTransport.pair()
+    void (async () => {
+      for (;;) {
+        const frame = await hostT.recv()
+        if (frame === null) break
+        const msg = decodeFrame(frame)
+        if ('id' in msg && 'method' in msg) {
+          const req = msg as JsonRpcRequest
+          const params = req.params as Record<string, unknown>
+          if (req.method === 'initialize') {
+            void hostT.send({
+              jsonrpc: '2.0',
+              id: req.id,
+              result: {
+                protocolVersion: '1.0.0',
+                serverSeq: 1,
+                snapshots: [{ resource: AHP_ROOT_URI, state: { agents: [] }, fromSeq: 1 }],
+              },
+            })
+          } else if (req.method === 'listSessions') {
+            if (!params.cursor) {
+              void hostT.send({
+                jsonrpc: '2.0',
+                id: req.id,
+                result: {
+                  items: [
+                    {
+                      resource: s1,
+                      provider: 'copilot',
+                      title: 'Page 1 session',
+                      status: STATUS_IDLE,
+                      createdAt: '2026-01-01T00:00:00.000Z',
+                      modifiedAt: '2026-01-01T00:00:00.000Z',
+                    },
+                  ],
+                  nextCursor: 'page-2',
+                },
+              })
+            } else {
+              void hostT.send({
+                jsonrpc: '2.0',
+                id: req.id,
+                result: {
+                  items: [
+                    {
+                      resource: s2,
+                      provider: 'copilot',
+                      title: 'Page 2 session',
+                      status: STATUS_IDLE,
+                      createdAt: '2026-01-01T00:00:00.000Z',
+                      modifiedAt: '2026-01-01T00:00:00.000Z',
+                    },
+                  ],
+                },
+              })
+            }
+          } else if (req.method === 'subscribe') {
+            const ch = params.channel as string
+            if (ch === s1) {
+              void hostT.send({
+                jsonrpc: '2.0',
+                id: req.id,
+                result: {
+                  snapshot: {
+                    resource: s1,
+                    fromSeq: 1,
+                    state: { provider: 'copilot', title: 'Page 1 session', status: STATUS_IDLE, lifecycle: LIFECYCLE_READY, activeClients: [], chats: [] },
+                  },
+                },
+              })
+            } else if (ch === s2) {
+              void hostT.send({
+                jsonrpc: '2.0',
+                id: req.id,
+                result: {
+                  snapshot: {
+                    resource: s2,
+                    fromSeq: 1,
+                    state: {
+                      provider: 'copilot',
+                      title: 'Page 2 session',
+                      status: STATUS_IDLE,
+                      lifecycle: LIFECYCLE_READY,
+                      activeClients: [],
+                      chats: [{ resource: c2, title: 'Pending migration', status: STATUS_IDLE, modifiedAt: '2026-01-01T00:00:00.000Z' }],
+                    },
+                  },
+                },
+              })
+            } else if (ch === c2) {
+              void hostT.send({
+                jsonrpc: '2.0',
+                id: req.id,
+                result: {
+                  snapshot: {
+                    resource: c2,
+                    fromSeq: 1,
+                    state: {
+                      resource: c2,
+                      title: 'Pending migration',
+                      status: STATUS_IDLE,
+                      modifiedAt: '2026-01-01T00:00:00.000Z',
+                      turns: [],
+                      activeTurn: {
+                        id: 't-snap',
+                        message: { text: 'Migrate prod table', origin: { kind: 'user' } },
+                        responseParts: [
+                          {
+                            kind: 'toolCall',
+                            toolCall: {
+                              status: 'pending-confirmation',
+                              toolCallId: 'tc-snap-1',
+                              toolName: 'run_sql',
+                              displayName: 'Run SQL',
+                              invocationMessage: 'ALTER TABLE orders ADD COLUMN v2',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              })
+            }
+          }
+        } else if ('method' in msg && msg.method === 'dispatchAction') {
+          dispatched.push(msg.params as { channel: string; action: Record<string, unknown> })
+        }
+      }
+    })()
+
+    const bridge = await bridgeAhpToBoard({
+      board: team,
+      transport: clientT,
+      channel: 'agent-runs',
+    })
+
+    // Bridge followed nextCursor to page 2 and surfaced the already-pending confirmation from the snapshot
+    const threadId = (await waitFor(
+      () => bridge.threadForChat(c2),
+      (id) => typeof id === 'string',
+    ))!
+    await waitFor(
+      async () => (await team.thread(threadId)).replies.map((r) => r.text),
+      (replies) => replies.some((r) => r.includes('Approval requested: Run SQL')),
+    )
+
+    await team.reply(threadId, 'approve')
+    await waitFor(
+      () => dispatched,
+      (list) => list.some((d) => d.action.type === 'chat/toolCallConfirmed' && d.action.toolCallId === 'tc-snap-1'),
+    )
 
     await bridge.close()
   })

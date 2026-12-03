@@ -95,10 +95,14 @@ const MSG_USER = 'user' as MessageKind.User
 const MSG_AGENT = 'agent' as MessageKind.Agent
 
 function decodeFrame(frame: TransportFrame): JsonRpcMessage | null {
-  if (frame.kind === 'parsed') return frame.message as unknown as JsonRpcMessage
+  if (frame.kind === 'parsed') {
+    const msg = frame.message as unknown
+    return msg && typeof msg === 'object' ? (msg as JsonRpcMessage) : null
+  }
   const text = frame.kind === 'text' ? frame.text : new TextDecoder().decode(frame.data)
   try {
-    return JSON.parse(text) as JsonRpcMessage
+    const parsed: unknown = JSON.parse(text)
+    return parsed && typeof parsed === 'object' ? (parsed as JsonRpcMessage) : null
   } catch {
     return null
   }
@@ -163,6 +167,16 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
 
   const clients = new Set<ClientConn>()
   const replayBuffer: ActionEnvelope[] = []
+  // Maps client-chosen `ahp-chat:/<uuid>` URIs from `createChat` to board thread root IDs.
+  const chatAliases = new Map<URI, string>()
+  const threadToChatUri = new Map<string, URI>()
+  const chatUriForThread = (threadId: string): URI => threadToChatUri.get(threadId) ?? chatUri(threadId)
+  const resolveThreadId = (uri: URI): string | null => {
+    const aliased = chatAliases.get(uri)
+    if (aliased !== undefined) return aliased
+    const parsed = parseAhpUri(uri)
+    return parsed.kind === 'chat' ? parsed.id : null
+  }
   let seq = 0
   let closed = false
   let eventLoopAbort: AbortController | null = null
@@ -286,8 +300,21 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
       if (!found) {
         throw new HostRpcError(AhpErrorCodes.SessionNotFound, `Session not found: ${uri}`)
       }
-      const threads = await board.threads({ channel: channelPath, limit: 100 })
-      const chats = threads.threads.map(threadToChatSummary)
+      const allThreads: ThreadSummaryView[] = []
+      let before: string | undefined
+      do {
+        const threadPage = await board.threads({
+          channel: channelPath,
+          limit: 100,
+          ...(before ? { before } : {}),
+        })
+        allThreads.push(...threadPage.threads)
+        before = threadPage.older ?? undefined
+      } while (before)
+      const chats = allThreads.map((t) => ({
+        ...threadToChatSummary(t),
+        resource: chatUriForThread(t.message.id),
+      }))
       const state: SessionState = {
         provider,
         title: channelPath,
@@ -301,19 +328,23 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
     }
 
     if (parsed.kind === 'chat') {
-      const threadId = parsed.id
+      const threadId = resolveThreadId(uri)
+      if (!threadId) {
+        throw new HostRpcError(AhpErrorCodes.NotFound, `Chat not found: ${uri}`)
+      }
       try {
         const view = await board.thread(threadId)
         const turns = [view.message, ...view.replies].map(messageToTurn)
         const modifiedAt = view.replies.at(-1)?.createdAt ?? view.message.createdAt
+        const resolvedUri = chatUriForThread(view.message.id)
         const state: ChatState = {
-          resource: chatUri(view.message.id),
+          resource: resolvedUri,
           title: titleFromText(view.message.text, view.message.id),
           status: SESSION_STATUS_IDLE,
           modifiedAt,
           turns,
         }
-        return { resource: chatUri(view.message.id), state, fromSeq: seq }
+        return { resource: resolvedUri, state, fromSeq: seq }
       } catch (err) {
         if (err instanceof BoardError && err.status === 404) {
           throw new HostRpcError(AhpErrorCodes.NotFound, `Chat not found: ${uri}`)
@@ -343,7 +374,7 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
       const sUri = sessionUri(msg.channel)
       if (msg.re === null) {
         const summary: ChatSummary = {
-          resource: chatUri(msg.id),
+          resource: chatUriForThread(msg.id),
           title: titleFromText(msg.text, msg.id),
           status: SESSION_STATUS_IDLE,
           modifiedAt: msg.createdAt,
@@ -354,7 +385,7 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
           changes: { modifiedAt: msg.createdAt },
         })
       } else {
-        const cUri = chatUri(msg.re)
+        const cUri = chatUriForThread(msg.re)
         const turn = messageToTurn(msg)
         emitAction(cUri, {
           type: 'chat/turnStarted' as ActionType.ChatTurnStarted,
@@ -544,30 +575,39 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
 
     if (method === 'createChat') {
       const p = params as CreateChatParams | undefined
-      if (!p || typeof p.channel !== 'string') {
-        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createChat requires channel')
+      if (!p || typeof p.channel !== 'string' || typeof p.chat !== 'string') {
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createChat requires channel and chat URIs')
       }
-      const parsed = parseAhpUri(p.channel)
-      if (parsed.kind !== 'session') {
+      const parsedSession = parseAhpUri(p.channel)
+      if (parsedSession.kind !== 'session') {
         throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createChat channel must be an ahp-session:/ URI')
       }
+      const parsedChat = parseAhpUri(p.chat)
+      if (parsedChat.kind !== 'chat') {
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createChat chat must be an ahp-chat:/ URI')
+      }
+      if (chatAliases.has(p.chat)) {
+        throw new HostRpcError(AhpErrorCodes.AlreadyExists, `Chat already exists: ${p.chat}`)
+      }
       const text = p.initialMessage?.text ?? 'New chat'
-      const key = markWritePending(`channel:${parsed.id}`, text)
+      const key = markWritePending(`channel:${parsedSession.id}`, text)
       let msg: MessageView
       try {
-        msg = await board.post(parsed.id, text)
+        msg = await board.post(parsedSession.id, text)
         settleWrite(key, msg.id)
       } catch (err) {
         settleWrite(key)
         throw err
       }
+      chatAliases.set(p.chat, msg.id)
+      threadToChatUri.set(msg.id, p.chat)
       const summary: ChatSummary = {
-        resource: chatUri(msg.id),
+        resource: p.chat,
         title: titleFromText(msg.text, msg.id),
         status: SESSION_STATUS_IDLE,
         modifiedAt: msg.createdAt,
       }
-      emitAction(sessionUri(parsed.id), { type: 'session/chatAdded' as ActionType.SessionChatAdded, summary })
+      emitAction(sessionUri(parsedSession.id), { type: 'session/chatAdded' as ActionType.SessionChatAdded, summary })
       return null
     }
 
@@ -576,11 +616,11 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
       if (!p || typeof p.channel !== 'string') {
         throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'fetchTurns requires channel')
       }
-      const parsed = parseAhpUri(p.channel)
-      if (parsed.kind !== 'chat') {
+      const threadId = resolveThreadId(p.channel)
+      if (!threadId) {
         throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'fetchTurns channel must be an ahp-chat:/ URI')
       }
-      await board.thread(parsed.id)
+      await board.thread(threadId)
       const result: FetchTurnsResult = {}
       return result
     }
@@ -609,19 +649,22 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
           : undefined
 
       if (parsed.kind === 'chat' && p.action.type === 'chat/turnStarted') {
+        const threadId = resolveThreadId(p.channel)
+        if (!threadId) return
         const action = p.action as ChatTurnStartedAction
-        const key = markWritePending(`thread:${parsed.id}`, action.message.text)
+        const key = markWritePending(`thread:${threadId}`, action.message.text)
         let msg: MessageView
         try {
-          msg = await board.reply(parsed.id, action.message.text)
+          msg = await board.reply(threadId, action.message.text)
           settleWrite(key, msg.id)
         } catch (err) {
           settleWrite(key)
           throw err
         }
         const turnId = action.turnId || msg.id
+        const resolvedChatUri = chatUriForThread(threadId)
         emitAction(
-          p.channel,
+          resolvedChatUri,
           {
             type: 'chat/turnStarted' as ActionType.ChatTurnStarted,
             turnId,
@@ -633,10 +676,10 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
           },
           origin,
         )
-        emitAction(p.channel, { type: 'chat/turnComplete' as ActionType.ChatTurnComplete, turnId, duration: 0 })
+        emitAction(resolvedChatUri, { type: 'chat/turnComplete' as ActionType.ChatTurnComplete, turnId, duration: 0 })
         emitAction(sessionUri(msg.channel), {
           type: 'session/chatUpdated' as ActionType.SessionChatUpdated,
-          chat: p.channel,
+          chat: resolvedChatUri,
           changes: { modifiedAt: msg.createdAt },
         })
         return

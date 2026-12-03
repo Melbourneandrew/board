@@ -98,6 +98,7 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
   const chatToThread = new Map<URI, string>()
   const threadToChat = new Map<string, URI>()
   const pendingConfirmations = new Map<string, PendingConfirmation>()
+  const promptedToolCalls = new Set<string>()
   const postedTurnPrompts = new Set<string>()
   const bridgeMessageIds = new Set<string>()
   const pendingBridgeReplies = new Map<string, number>()
@@ -172,6 +173,30 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     return posted.id
   }
 
+  function notifyPendingConfirmation(
+    channel: URI,
+    turnId: string,
+    tc: { toolCallId: string; toolName: string; displayName: string; invocationMessage?: string | { markdown: string } },
+  ) {
+    const promptKey = `${channel}\0${tc.toolCallId}`
+    if (promptedToolCalls.has(promptKey)) return
+    promptedToolCalls.add(promptKey)
+    void enqueueChat(channel, async () => {
+      const state = chatStates.get(channel)
+      const title = state?.activeTurn?.message.text || state?.title || `AHP chat ${channel}`
+      const threadId = await ensureThreadForChat(channel, title, turnId)
+      pendingConfirmations.set(threadId, { turnId, toolCallId: tc.toolCallId })
+      const lines = [
+        `Approval requested: ${tc.displayName} (${tc.toolName})`,
+        ...(tc.invocationMessage
+          ? [typeof tc.invocationMessage === 'string' ? tc.invocationMessage : tc.invocationMessage.markdown]
+          : []),
+        'Reply "approve" or "deny".',
+      ]
+      await replyAsBridge(threadId, lines.join('\n'))
+    })
+  }
+
   async function subscribeChat(sUri: URI, cUri: URI) {
     chatToSession.set(cUri, sUri)
     if (subscribedChats.has(cUri)) return
@@ -179,7 +204,15 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     try {
       const { result } = await client.subscribe(cUri)
       if (result.snapshot) {
-        chatStates.set(cUri, result.snapshot.state as ChatState)
+        const chatState = result.snapshot.state as ChatState
+        chatStates.set(cUri, chatState)
+        if (chatState.activeTurn) {
+          for (const part of chatState.activeTurn.responseParts) {
+            if (part.kind === 'toolCall' && part.toolCall.status === 'pending-confirmation') {
+              notifyPendingConfirmation(cUri, chatState.activeTurn.id, part.toolCall)
+            }
+          }
+        }
       }
     } catch {
       subscribedChats.delete(cUri)
@@ -230,21 +263,7 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     if (action.type === 'chat/responsePart') {
       const a = action as ChatResponsePartAction
       if (a.part.kind === 'toolCall' && a.part.toolCall.status === 'pending-confirmation') {
-        const tc = a.part.toolCall
-        void enqueueChat(channel, async () => {
-          const state = chatStates.get(channel)
-          const title = state?.activeTurn?.message.text || state?.title || `AHP chat ${channel}`
-          const threadId = await ensureThreadForChat(channel, title, a.turnId)
-          pendingConfirmations.set(threadId, { turnId: a.turnId, toolCallId: tc.toolCallId })
-          const lines = [
-            `Approval requested: ${tc.displayName} (${tc.toolName})`,
-            ...(tc.invocationMessage
-              ? [typeof tc.invocationMessage === 'string' ? tc.invocationMessage : tc.invocationMessage.markdown]
-              : []),
-            'Reply "approve" or "deny".',
-          ]
-          await replyAsBridge(threadId, lines.join('\n'))
-        })
+        notifyPendingConfirmation(channel, a.turnId, a.part.toolCall)
       }
       return
     }
@@ -291,10 +310,17 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     initialSubscriptions: [AHP_ROOT_URI],
   })
 
-  const sessions = await client.request('listSessions', { channel: AHP_ROOT_URI })
-  for (const summary of sessions.items) {
-    await subscribeSession(summary)
-  }
+  let cursor: string | undefined
+  do {
+    const page = await client.request('listSessions', {
+      channel: AHP_ROOT_URI,
+      ...(cursor ? { cursor } : {}),
+    })
+    for (const summary of page.items) {
+      await subscribeSession(summary)
+    }
+    cursor = page.nextCursor
+  } while (cursor)
 
   const handleBoardEvent = (event: BoardEventView) => {
     if (event.type !== 'message.posted') return
