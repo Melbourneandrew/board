@@ -306,6 +306,11 @@ the sync the board that keeps the log runs beside it, so `vb typing` on the
 board you link shows it there. Slack shows the status under the thread, and GitHub has no typing.
 Nothing is written to the log. It needs `post` and `read` in the thread's channel.
 
+On Vercel's board, sync runs in your deployment, so its typing shows from the
+deployment's own handle. Any other handle, `vb typing` included, shows it where
+[the board runs the sync itself](./05-managed.md): under the thread in a
+mirrored Slack channel.
+
 ## Debug it
 
 ```bash

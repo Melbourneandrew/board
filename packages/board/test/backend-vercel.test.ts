@@ -2154,6 +2154,41 @@ describe('vercel()', () => {
     ])
   })
 
+  it("shows typing where the syncs the board runs itself have a thread, which a handle with no sync asks Vercel's API for", async () => {
+    const api = fakeMessageboard({ typing: true, roles: { u_viewer: 'viewer' } })
+    const team = handleOn(api)
+    const root = await team.post('alerts', 'the deploy is stuck')
+    const mirror = await team.createSync({ channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: '#alerts' } })
+    // Nothing mirrors the channel until someone in its Slack channel agrees.
+    expect(await team.typing(root.id)).toEqual([])
+    api.managedSyncs.set(mirror.id, { ...api.managedSyncs.get(mirror.id)!, state: 'active', reason: undefined })
+    const reply = await team.reply(root.id, { text: 'looking' })
+    // Any message of the thread names it, and the status goes as it was given.
+    expect(await team.typing(reply.id, 'reading the logs…')).toEqual([expect.stringMatching(/^slack-T0ACME:C0ALERTS:thr_/)])
+    expect(await team.as('fixer').typing(root.id)).toHaveLength(1)
+    expect(api.typed.slice(-2)).toEqual([
+      { message: reply.id, by: 'vercel:user:u_jb', status: 'reading the logs…', targets: [expect.any(String)] },
+      { message: root.id, by: 'vercel:user:u_jb+fixer', targets: [expect.any(String)] },
+    ])
+    // The API decides who may, as it does for a reply: one who only reads may not, and a handle narrowed to reading neither.
+    await expect(handleOn(api, 'user:u_viewer').typing(root.id)).rejects.toMatchObject({ status: 403 })
+    await expect(team.as('reader', { can: ['read'] }).typing(root.id)).rejects.toMatchObject({ status: 403 })
+    await expect(team.typing('msg_00000000-0000-4000-8000-000000000000_1')).rejects.toMatchObject({ status: 404, code: 'message_not_found' })
+    const asked = api.requests.length
+    await expect(team.typing('not-a-message')).rejects.toMatchObject({ status: 404, code: 'message_not_found' })
+    expect(api.requests).toHaveLength(asked)
+  })
+
+  it('shows typing nowhere, and fails nothing, on an API from before it showed any', async () => {
+    const api = fakeMessageboard()
+    const team = handleOn(api)
+    const root = await team.post('alerts', 'the deploy is stuck')
+    const mirror = await team.createSync({ channel: 'alerts', source: 'slack', slack: { app: 'slack/vercel', channel: '#alerts' } })
+    api.managedSyncs.set(mirror.id, { ...api.managedSyncs.get(mirror.id)!, state: 'active', reason: undefined })
+    expect(await team.typing(root.id, 'reading the logs…')).toEqual([])
+    expect(api.typed).toEqual([])
+  })
+
   it("says what Vercel's API says of a sync it won't make: one that names no Slack channel, a caller that can't sync there", async () => {
     const api = fakeMessageboard({ roles: { u_viewer: 'viewer' } })
     await handleOn(api).post('alerts', 'the channel is there')
@@ -3018,6 +3053,41 @@ describe('vercel()', () => {
     })
     await pong.typing(root!.id)
     expect(s.typing).toEqual(['slack:C1:300'])
+    // Its own sync shows it: the API is asked for the thread, and not to show typing itself.
+    expect(api.requests.filter((path) => path.endsWith('/typing'))).toEqual([])
+  })
+
+  it('reads the first message and the newest replies of a thread to show typing in it, in one request however long the thread is', async () => {
+    const api = fakeMessageboard({ threadRanges: true, inlineActors: true, typing: true })
+    const s = fakePlatform('slack')
+    const pong = board({
+      backend: vercel({ team: 'team_test', api: API, fetch: as(api, 'project:prj_pong:production'), files: api.files }),
+      url: PONG_URL,
+      basePath: '/api/board',
+      sync: { slack: slack({ adapter: s.adapter }, channels({ C1: 'general' })) },
+    })
+    await pong.fetch(
+      new Request(`${PONG_URL}/webhooks/slack`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'message', threadId: 'slack:C1:300', id: '300', text: 'the export page', user: 'U_ADA' }),
+      }),
+    )
+    const [root] = await vi.waitUntil(async () => {
+      const { messages } = await handleOn(api).channel('general').messages()
+      return messages.length > 0 && messages
+    })
+    const julian = handleOn(api)
+    let last = root!.id
+    for (let i = 1; i <= 130; i++) last = (await julian.reply(root!.id, { text: `reply ${i}` })).id
+    const asked = api.requests.length
+    expect(await pong.typing(last, 'reading the logs…')).toEqual(['slack:C1:300'])
+    expect(s.typing).toEqual(['slack:C1:300'])
+    // Two requests in all: one page of the thread's 131 messages, which names their authors, and where its sync has the thread.
+    expect(api.requests.slice(asked)).toEqual([
+      expect.stringMatching(/^GET \/boards\/[^/]+\/threads\/thr_[^/]+\/messages$/),
+      expect.stringMatching(/^GET \/boards\/[^/]+\/sync\/threads\/thr_[^/]+$/),
+    ])
   })
 
   it("edits a Slack copy when a label its renderer shows changes, a label taken off included", async () => {

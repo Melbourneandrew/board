@@ -241,7 +241,9 @@ rejects an option on the call it doesn't belong to; nothing checks at runtime.
   own caller. `readSource` and `typing` are protocol methods, which `local()`
   and `vercel()` answer through the binding. On `local()` they work from the
   CLI against the board that runs the sync; on Vercel's board, whose API keeps
-  no platform's app, only from the deployment that runs it. A board that runs
+  no platform's app for a deployment, only from the deployment that runs it:
+  typing from any other handle is the API's to show, where the syncs the board
+  runs itself have the thread (see [Typing](#typing)). A board that runs
   no such entry answers 404 `not_synced_here` for a source read.
 - **SSE is built from `events`,** the long-poll: `board()` loops it, sends each
   event with `id: <its cursor>`, and a bare `id:` when a page's cursor moved
@@ -276,7 +278,9 @@ checked with `@vercel/board/conformance`.
   sync's records and says which of the project's deployments holds each key.
   `readSource` and `typing` go to the sync this deployment runs: a source read
   for an entry it doesn't run answers 404 `not_synced_here`, and typing from a
-  handle with no sync, the CLI's included, reaches no targets. Only a deployment's
+  handle with no sync, the CLI's included, is asked of the API, which shows it
+  where the syncs the board runs itself have the thread and reaches no
+  deployment's targets. Only a deployment's
   own credentials register watchers there: its OIDC token. Its watchers run as
   [watchers woken by their board](#watchers-woken-by-their-board) says: it registers their tails with the API, which wakes
   this deployment by its path on its project, through Deployment Protection,
@@ -2915,6 +2919,13 @@ sync that runs beside it, and on Vercel's board, the sync of the deployment
 that calls it. It's ephemeral: nothing is written to the log, and it
 isn't synced or replayed.
 
+On Vercel's board, a handle that runs no sync, the CLI's included, asks the
+API (`POST /boards/:board/messages/:id/typing`), which shows typing where the
+syncs the board runs itself (`/syncs`) deliver the thread: under its thread in
+a mirrored Slack channel. It answers the same `{ targets }`, and an API without
+the route answers none. A deployment's sync is shown only from its own
+deployment, and a deployment that runs one asks only its own.
+
 - **Best-effort,** like edits and reactions: a platform that fails is skipped
   and logged, and the response's `targets` lists the external threads that took
   it. An unsynced thread answers `{ targets: [] }`.
@@ -2924,6 +2935,10 @@ isn't synced or replayed.
   replaces the default "Typing…". **GitHub** has no
   typing, so it's a no-op.
 - It needs `post` and `read` in the thread's channel.
+- On Vercel's board, a deployment's sync reads the thread's first message and
+  its 20 newest replies, in one request, and where its sync has the thread:
+  never the thread whole. The `latest` a provider's `startTyping` is given is
+  the newest of those that came from its platform thread, or null.
 
 ### Adapters
 

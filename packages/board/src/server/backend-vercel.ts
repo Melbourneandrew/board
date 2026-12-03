@@ -367,6 +367,8 @@ const PAGE_MAX = 100
 const WAIT_MAX_S = 25
 /** The most threads a page of the API's thread list holds (`limit`): without it, 25. */
 const THREAD_PAGE_MAX = 100
+/** How many of a thread's newest replies typing reads, to find the newest that came from a platform. */
+const TYPING_REPLIES = 20
 /** The most recent inbox events the API lists at once. */
 const INBOX_LIST_MAX = 100
 /** The API's codes board()'s sync doesn't know: on sync's routes, each is answered as the board's code for its status. */
@@ -4029,10 +4031,25 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       return { task: await rootOf(who, await taskWrite(who, `${await taskPath(who, id, signal)}/cancel`, { reason }, { id, signal })) }
     },
     events: (caller, query, signal) => eventsAs(whoOf(caller), query, signal),
-    // Typing shows where this board's own sync has the thread: Vercel's API keeps no platform's app.
+    // Typing shows where a sync has the thread. A deployment's sync shows it from here, with its platform's app, which
+    // Vercel's API doesn't keep. A handle with no sync asks the API, which shows it where the syncs the board runs itself have it.
     async typing(caller, { id, status }, signal) {
-      if (!binding || binding.sync.length === 0) return { targets: [] }
-      const { message, replies } = await methods.message(caller, { id }, signal)
+      if (!binding || binding.sync.length === 0) {
+        if (!locate(id)) throw notFound(`message not found: ${id}`, 'message_not_found')
+        try {
+          const who = whoOf(caller)
+          const { targets } = await api<{ targets: string[] }>(who, 'POST', await onBoard(who, `/messages/${encodeURIComponent(id)}/typing`), { body: status === undefined ? {} : { status }, signal })
+          return { targets }
+        } catch (error) {
+          // An API from before it showed typing has no such route: its 404 names nothing of the board's as missing, as one
+          // for a message, its thread or the board does. No sync shows typing then, as before.
+          if (error instanceof HttpError && error.status === 404 && !error.code.endsWith('_not_found')) return { targets: [] }
+          throw error
+        }
+      }
+      // The thread's first message and its newest replies, in one request: where it's synced is the thread's to say, and
+      // the newest message that came from a platform is among the newest. Typing reads no thread whole.
+      const { message, replies } = await methods.message(caller, { id, limit: TYPING_REPLIES }, signal)
       // Typing is a reply about to come: a narrowed handle needs `post` where the thread is, as on a board of its own.
       if ('self' in caller && caller.can !== undefined && !compileAccess(parseCan(caller.can)).can('post', message.channel))
         throw new HttpError(403, 'forbidden', `this handle can't post in ${message.channel}`)

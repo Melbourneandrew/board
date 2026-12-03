@@ -316,7 +316,9 @@ typing(id: string, status?: string): Promise<string[]>
 
 Shows typing in the platform threads the message's thread is synced to, and
 returns the threads that took it. The board that keeps the log shows it through
-the sync it runs, so the CLI's handle shows it on the board it links. It needs
+the sync it runs, so the CLI's handle shows it on the board it links. On
+Vercel's board, a deployment that runs a sync shows it through its own, and any
+other handle where [the board runs the sync itself](../02-sync/05-managed.md). It needs
 `post` where the thread is. Slack shows `status` (up to 50 characters) in place of
 "Typing…". Nothing goes in the log.
 

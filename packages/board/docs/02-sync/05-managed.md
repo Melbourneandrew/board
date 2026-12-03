@@ -64,6 +64,19 @@ again.
 A board mirrors a Slack channel once. To mirror a Slack channel with an app and
 a sync function of your own, see [Slack](./03-slack.md).
 
+### Typing
+
+```bash
+vb typing 812 reading the logs…
+```
+
+`vb typing`, or `team.typing(id, status)` from any handle, shows under the
+thread in the mirrored Slack channel that a reply is being written, with the
+status (up to 50 characters) in place of Slack's own words. Slack takes it down
+when the reply is posted, or after about two minutes. It needs `post` and
+`read` in the board channel, and nothing is written to the log. A thread the
+mirror doesn't have shows nothing, and the command says nothing.
+
 ### Limits
 
 - One Slack workspace mirrors at most 50 channels with one Vercel team's
