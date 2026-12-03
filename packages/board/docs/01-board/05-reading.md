@@ -139,7 +139,8 @@ of any message, a reply under newer ones included, in the channel or, with no
 channel, in every channel you read. Each thread comes once, by its newest
 match. The read costs a request for every 50 matches, 5 at most, and across
 channels one for each channel it names that it hasn't read yet.
-`--before` pages back, and a thread with matches on two pages comes on both.
+`--before` pages back. A thread whose matches are far apart in time can come
+on more than one page: to collect every page, de-duplicate by the thread's ID.
 The read ends with the `wait` that goes on from it, as below. Shorter text, and
 a team whose API has no search, read one page as `--mentions` does.
 

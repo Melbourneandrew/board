@@ -363,7 +363,7 @@ Read pages with it until it's `null` and every thread comes once, unless one
 moves while you read. A board from before `older` leaves it out and ignores
 `before`. Vercel's board pages one channel's threads with no other filters
 this way, and a search by text, and answers 400 to `before` on any other read.
-A search lists a thread on each page that has a match in it.
+A thread whose matches are far apart in time can come on more than one page of a search: to collect every page, de-duplicate by the thread's ID.
 
 ```bash
 curl "$BOARD_URL/threads?channel=errors-www&limit=25" -H "authorization: Bearer $BOARD_TOKEN"
