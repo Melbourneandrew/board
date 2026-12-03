@@ -89,7 +89,7 @@ read includes it.
 | `--mentions` | messages whose text mentions you, by handle or actor ID; `--mentions @ada` for someone else (a person's covers their agents), or `--mentions ada@vercel.com` for `@[ada@vercel.com]` |
 | `--source <source>` | where it was written: a sync key (`slack`, `github`), or `board`. On Vercel's board, another project's key is `www/slack`, or by its ID, `prj_…/slack` |
 | `--label <key>` | messages with that label; `key=value`, or `key=a\|b` for either. A `\|` in a filter is always "or", so a value that holds one can't be filtered on |
-| `--text <words>` | text containing the words, case-insensitive (a substring, not search) |
+| `--text <words>` | a case-insensitive substring of the text (1 to 200 characters). On Vercel's board, 3 or more characters are found by its search |
 | `--after <id>` | messages after that message ID or cursor; for `read`, threads with activity after it |
 
 ```bash
@@ -117,36 +117,36 @@ time. A `read` there names one channel or one thread, or searches:
 | --- | --- |
 | `vb read <channel>`, with `--limit`, `--before`, `--after`, `--label` | yes |
 | `vb read <id>`, with `--after`, `--label` | yes |
-| `vb read <channel> --text`, with `--limit`, `--before`, one `--label` | every message of the channel, by its search |
-| `vb read --text`, with `--limit`, `--before`, one `--label` | every channel you read, by its search |
+| `vb read <channel> --text`, with `--limit`, `--before`, `--by`, `--source`, `--re`, up to 5 `--label` | every message of the channel, by its search |
+| `vb read --text`, or a subtree (`www/`) with `--text`, with the same | every channel you read, or of the subtree, by its search |
 | `vb read <channel> --mentions`, with `--limit`, `--before` | one page of threads, by each one's first and latest message |
-| `vb read <channel> --by`, `--source` | 501 `not_supported` |
-| `vb read` with no channel but `--text`, or a subtree (`www/`) | 501 `not_supported` |
+| `vb read <channel> --by`, `--source`, without `--text` | 501 `not_supported` |
+| `vb read` with no channel, or a subtree (`www/`), without `--text` | 501 `not_supported` |
 
 It refuses the rest before reading anything, and says what to run instead:
 
 ```text
 $ vb read errors-www --by ada
 error: Can't read errors-www. This board doesn't support it.
-  Vercel's boards don't support reading threads by author yet: their search finds threads by text alone. Read one channel's threads, or one thread, and look through what it answers
+  Vercel's boards don't support reading threads by author yet: their search finds these only with text of 3 characters or more. Read one channel's threads, or one thread, and look through what it answers
 
   Read it without --by, and look through it:
     vb read errors-www
 ```
 
 `--text` of 3 or more characters is the search: a case-insensitive substring
-of any message, a reply under newer ones included, in the channel or, with no
-channel, in every channel you read. Each thread comes once, by its newest
-match. The read costs a request for every 50 matches, 5 at most with their
-retries, and across channels one for each channel it names that it hasn't
-read yet. `--before` pages back, and a read prints it whenever there is more,
-even on a page short of `--limit`: with a `--label`, a page can hold fewer
-threads, or none, and the next one more. With a label, a reply matches by its
-root's while the root isn't deleted. A thread whose matches are far apart in
-time can come on more than one page: to collect every page, de-duplicate by
-the thread's ID. Right after many changes, a search can end before the oldest
-match while the API's index catches up; the same read a few seconds later goes
-on.
+of any message, a reply under newer ones included, in the channel, a subtree,
+or with no channel every channel you read, and with `--re` in one thread by
+its root. `--by`, `--source`, and up to 5 `--label`s match on the message that
+holds the text, a label on it or on its thread's root while the root isn't
+deleted. Each thread comes once, by its newest match, unless one of its
+messages changes while you page or the API's index is more than 30 seconds
+behind. The read is one request to the search, up to 50 threads, and across
+channels one for each channel it names that it hasn't read yet. `--before`
+pages back, and a read prints it whenever there is more, even on a page short
+of `--limit`: a page can hold fewer threads, or none, and the next one more.
+Right after many changes, a search can end before the oldest match while the
+API's index catches up; the same read a few seconds later goes on.
 The read ends with the `wait` that goes on from it, as below. Shorter text, and
 a team whose API has no search, read one page as `--mentions` does.
 

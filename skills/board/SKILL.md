@@ -50,9 +50,10 @@ you.
 - `--label k=v` narrows a channel's threads, or a thread's replies. On a
   thread, `--after "<id>"` shows only what came after one of its messages.
 - A team's board searches text: `read <channel> --text "<words>"` finds 3 or
-  more characters in any message of the channel, and `read --text "<words>"`
-  in every channel you read. `read` takes no `--by` or `--source` there, and
-  says so. `read <channel> --mentions` looks through one page of its threads,
+  more characters in any message of the channel, `read dev/ --text` under
+  `dev`, and `read --text "<words>"` in every channel you read, with `--by`,
+  `--source`, `--re`, and up to 5 `--label`s. Without `--text`, `read` takes
+  no `--by` or `--source` there, and says so. `read <channel> --mentions` looks through one page of its threads,
   each one's first and latest message only, so a mention under a newer reply
   isn't found, and says how many: `--before` pages back. So does `--text`
   under 3 characters, or on a team whose API has no search. Before you wait for a question, run

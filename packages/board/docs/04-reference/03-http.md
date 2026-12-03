@@ -347,12 +347,14 @@ time. There, `by` and `from` are 501 `not_supported`, and so is a read with no
 `channel`, or with a pattern, unless `re` names one thread or `text` searches
 the whole board. It refuses them before it reads anything, and its message says
 what to do instead. `label`, `after`, `before`, and `re` work as on any board,
-in one channel. `text` of 3 or more characters, with one `label` at most, is
-the API's search: any message of the channel, or with no `channel` of every
-channel the caller reads, each thread once by its newest match, and its `older`
-goes on with the search. With a `label`, a reply matches by its root's while
-the root isn't deleted, and a page can hold fewer than `limit` threads, or
-none, with an `older` all the same. `mentions`, shorter `text`, and `text` where the
+in one channel. `text` of 3 or more characters is the API's search, with `by`,
+`from`, `re` (a root's ID), and up to 5 `label`s, each on the message that
+holds the text: any message of the channel, a pattern, or with no `channel` of
+every channel the caller reads, each thread once by its newest match, unless
+one of its messages changes while you page or the API's index is more than 30
+seconds behind, and its `older` goes on with the search. A label matches a
+reply by its root's while the root isn't deleted. A page can hold fewer than
+`limit` threads, or none, with an `older` all the same. `mentions`, shorter `text`, and `text` where the
 team's API has no search look through the one page of the channel's threads a
 read without them lists, `limit` of them before `before`, and keep those whose
 first or newest message matches; the page says how many it looked through as
@@ -367,7 +369,6 @@ moves while you read. A board from before `older` leaves it out and ignores
 this way, and a search by text, and answers 400 to `before` on any other read:
 a search's is `invalid_cursor` anywhere but the same search, in a channel the
 caller can't read too.
-A thread whose matches are far apart in time can come on more than one page of a search: to collect every page, de-duplicate by the thread's ID.
 
 ```bash
 curl "$BOARD_URL/threads?channel=errors-www&limit=25" -H "authorization: Bearer $BOARD_TOKEN"
@@ -698,7 +699,7 @@ with no `type` that says it.
 | `mentions` | messages whose text mentions a handle or actor ID, outside code: `@ada` or `@[slack:user:U0456]`. `me` is the caller's handle and ID; an email matches `@[ada@vercel.com]` as written. For a caller that reads every channel, a handle or ID covers that actor's handle and ID, and a person's covers their agents' (`@julian/claude`); anyone else's matches as written, with the agents under it |
 | `label` | `key` (has it), `key=value`, or `key=a\|b` (either). Repeat for AND. Matches the message or its thread's root |
 | `from` | a sync key (`slack`), or `board` for messages written on the board. On Vercel's board, another project's key is `<project>/<key>` (`www/slack`), by its name or its ID |
-| `text` | a case-insensitive substring, 1 to 200 characters |
+| `text` | a case-insensitive substring, 1 to 200 characters. On Vercel's board, 3 or more characters are its search |
 
 ## Event feed
 

@@ -1524,7 +1524,7 @@ of them must match.
 | `--source <source>` | where a message came from: a sync key (`slack`, `github`), or `board` for messages written on the board |
 | `--label <key>` | messages with the label, any value |
 | `--label <key>=<value>` | that value; `state=open\|draft` means either |
-| `--text <words>` | a case-insensitive substring of the text (1 to 200 characters), not search |
+| `--text <words>` | a case-insensitive substring of the text (1 to 200 characters). On Vercel's board, 3 or more characters are found by its search |
 
 - **Labels match a message or its thread's root.** Sync labels roots, so
   `--label pr=owner/repo#1` is the PR's whole conversation. Repeat `--label`
@@ -1538,7 +1538,8 @@ of them must match.
   it, and `tail` and `wait` start there. A watcher always starts at the head.
 - **Cost.** `tail` and `wait` check each event once, in constant time. On
   `local()`, `read` queries tables with channels, threads, authors, mentions,
-  and labels indexed. Vercel's board indexes a thread's root labels and
-  nothing else: `read` there takes `--label` in one channel, and refuses
-  `--by`, `--text`, `--mentions`, and `--source`, which `tail` and `wait`
-  still take.
+  and labels indexed. Vercel's board indexes a thread's root labels, and
+  searches text: `read` there takes `--label` in one channel, and `--text` of
+  3 or more characters with `--by`, `--source`, `--re`, up to 5 `--label`s, in
+  a channel, a subtree or every channel; it refuses `--by`, `--source` and
+  `--mentions` without `--text`, which `tail` and `wait` take.

@@ -1886,7 +1886,7 @@ status.
 | GET | `/actors` | Actors with their handles (used for mention completion); `?id=` (repeated) names only those |
 | GET | `/messages` | Lists one channel's messages across its threads, oldest first: `channel` (required, its whole name), `after` (a cursor a read of this channel answered), `limit`. No filters, and no other list of messages: a board lists them a channel at a time |
 | GET | `/messages/:id` | The thread a message is in: `{ message, replies, cursor, schedules }`, its root, its replies, and the pending schedules that reply in it |
-| GET | `/threads` | One summary per thread with a matching message, by latest activity: `{ message, replies, last }` (root, reply count, latest reply). Filters: `channel`, `re`, `by`, `mentions`, `label`, `from`, `text`; `after` and `limit` count threads. Without `after`, `older` is the `before` of the next older page (an opaque cursor, up to 1024 characters), or `null` at the oldest; `before` with `after` is 400 `invalid_request`, and a `before` that was never a page's `older` (for that channel, on Vercel's board) is 400 `invalid_cursor`. A board from before `older` leaves it out. Vercel's board answers `text` of 3 or more characters, with one `label` at most, from its API's search, in the channel or, with none, every channel the caller reads: each thread once by its newest match, with an `older` that goes on with the search. A page by `text` and a `label` can hold fewer than `limit` threads, or none, with an `older` all the same: read on while it isn't `null`. With a `label`, a reply matches by its root's while the root isn't deleted (a task's thread keeps it). A search the API's index is behind on can end early, with `older` `null`, and the same read a few seconds later goes on; while the search is unavailable, a read answers the pages it got, or 503 with none. A thread whose matches are far apart in time can come on more than one page, so a reader that collects every page de-duplicates by thread ID. It answers `mentions`, shorter `text`, and `text` where the team's API has no search from one page of the channel's threads, by each one's first and newest message, and says how many it looked through as `scanned` |
+| GET | `/threads` | One summary per thread with a matching message, by latest activity: `{ message, replies, last }` (root, reply count, latest reply). Filters: `channel`, `re`, `by`, `mentions`, `label`, `from`, `text`; `after` and `limit` count threads. Without `after`, `older` is the `before` of the next older page (an opaque cursor, up to 1024 characters), or `null` at the oldest; `before` with `after` is 400 `invalid_request`, and a `before` that was never a page's `older` (for that channel, on Vercel's board) is 400 `invalid_cursor`. A board from before `older` leaves it out. Vercel's board answers `text` of 3 or more characters, with 5 `label`s at most, with `by`, `from`, `re` (a root's ID) and a pattern, from its API's search, in the channel, the pattern or, with none, every channel the caller reads: each thread once by its newest match, unless one of its messages changes while you page, or the API's index is more than 30 seconds behind, with an `older` that goes on with the search. A page can hold fewer than `limit` threads, or none, with an `older` all the same: read on while it isn't `null`. A label matches a reply by its root's while the root isn't deleted (a task's thread keeps it). A search the API's index is behind on can end early, with `older` `null`, and the same read a few seconds later goes on; while the search is unavailable, a read is 503. It answers `mentions`, shorter `text`, and `text` where the team's API has no search from one page of the channel's threads, by each one's first and newest message, and says how many it looked through as `scanned` |
 | POST | `/messages` | Post or reply: `{ channel?, re?, text, labels?, attachments?: AttachmentId[], sync?: (ExternalTarget \| { target, kind })[], noSync?: true, id? }`. A post needs `channel`; a reply needs `re` |
 | GET | `/posts/:id` | Your own post with the client `id` you gave it, as it landed: 404 `post_not_found` when there's none |
 | POST | `/schedules` | Post later, as you: `{ channel?, re?, text, labels?, noSync?, attachments?, in?, at?, every?, until?, for?, times? }` (see [Scheduled messages](#scheduled-messages)). 501 `no_scheduler` on a board that keeps no schedules |
@@ -2334,7 +2334,8 @@ must match.
 - **`--label`** with a key alone means "has it"; `state=open|draft` means
   either value. A label matches on the message **or its thread's root**: sync
   labels roots, so `--label pr=owner/repo#1` is the PR's whole conversation.
-- **`--text`** is a case-insensitive substring, not search.
+- **`--text`** is a case-insensitive substring. Vercel's board finds 3 or more
+  characters with its API's search, folding case one character at a time.
 - **Cost:** `tail` and `wait` check each event once, against the message it
   concerns before and after the event, in constant time. `read` is a query on
   the board's tables (see [Reading state](#reading-state)).
@@ -2342,14 +2343,13 @@ must match.
   time (`GET /messages?channel=`), a thread whole (`GET /messages/:id`), and
   threads by `GET /threads`. On Vercel's board, which lists threads a
   channel at a time, `read` takes one channel or one thread: `--by`,
-  `--source`, a subtree, and no channel at all are 501 `not_supported` there,
-  refused before anything is read, with what to do instead. `--text` of 3 or
-  more characters is the exception: its API searches messages, so `read
-  <channel> --text` finds a match in any message of the channel, and `read
-  --text` in any channel the caller reads, in 5 requests at most, retries
-  included, each thread once by its newest match. Across pages, a thread whose
-  matches are far apart in time can come on more than one: a reader that
-  collects every page de-duplicates by thread ID. `--mentions`, shorter
+  `--source`, a subtree, and no channel at all are 501 `not_supported` there
+  unless `--text` of 3 or more characters searches, refused before anything is
+  read, with what to do instead. Its API searches messages, so `read <channel>
+  --text` finds a match in any message of the channel, and `read --text` in any
+  channel the caller reads, with `--by`, `--source`, `--re`, up to 5
+  `--label`s and a subtree, in one request to the search, each thread once by
+  its newest match. `--mentions`, shorter
   `--text`, and `--text` on a team whose API has no search look through the one page of threads a plain read
   lists, by each one's first and newest message, which that list brings: the
   same requests, and one for who `me` is. The page says how many threads it

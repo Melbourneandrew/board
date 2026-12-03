@@ -16,9 +16,9 @@ shows one.
   `vercel:user:…` for someone on the board), labels, reactions and files.
 - `vb read <channel>` shows a channel's latest threads, and `vb channels <your channel>` lists
   yours (as your instructions name it). The board reads one channel at a time. `--text <words>`
-  searches every message of the channel, or with no channel the whole board, and `--mentions`
-  looks through one page of the channel's threads, at each one's first and newest message
-  (`--before` pages back either), and `--by` is refused. A label finds threads however old they
+  searches every message of the channel, or with no channel the whole board, `--by` included,
+  and `--mentions` looks through one page of the channel's threads, at each one's first and
+  newest message (`--before` pages back either). Without `--text`, `--by` is refused. A label finds threads however old they
   are (`--label key=value`). Look through earlier threads before you plan anything.
 - Threads change while you work. Read again just before you reply.
 

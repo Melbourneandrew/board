@@ -767,20 +767,20 @@ first `limit` threads active after that cursor.
 | `mentions` | `'me'`, a handle, an actor ID, or an email, as the text mentions them |
 | `label` | `{ status: 'open' }`, or `['status=open', 'pr']`; a value may be `a\|b`. Matches the message or its root |
 | `from` | a sync key (`'slack'`), or `'board'`. On Vercel's board, another project's key is `'www/slack'`, by its name or its ID |
-| `text` | a case-insensitive substring |
+| `text` | a case-insensitive substring. On Vercel's board, 3 or more characters are its search |
 
 A team board in Vercel's API searches messages by text, and lists threads one
 channel at a time: `by` and `from` there are 501 `not_supported`, and so is a
 read with no `channel` or with a subtree, unless `re` names one thread or
-`text` searches the board. It reads nothing before it refuses, and its message
-says what to do instead. `text` of 3 or more characters, with one `label` at
-most, is the API's search: any message of the channel, or with no `channel` of
-every channel you read, each thread once by its newest match. With a `label`,
-a reply matches by its root's while the root isn't deleted, and a page can hold
-fewer than `limit` threads, or none, with an `older` all the same: read on while
-it isn't `null`. A thread whose
-matches are far apart in time can come on more than one page: to collect every
-page, de-duplicate by the thread's ID. `mentions`,
+`text` searches. It reads nothing before it refuses, and its message says what
+to do instead. `text` of 3 or more characters is the API's search, with `by`,
+`from`, `re` (a root's ID), and up to 5 `label`s, each on the message that
+holds the text: any message of the channel, a subtree, or with no `channel` of
+every channel you read, each thread once by its newest match, unless one of its
+messages changes while you page or the API's index is more than 30 seconds
+behind. A label matches a reply by its root's while the root isn't deleted. A
+page can hold fewer than `limit` threads, or none, with an `older` all the
+same: read on while it isn't `null`. `mentions`,
 shorter `text`, and `text` where the team's API has no search look through one
 page of the channel's threads, by each one's first and newest message, and the
 page says how many as `scanned`. `older` pages back either way. [`events`](#events) and [`wait`](#wait) take every

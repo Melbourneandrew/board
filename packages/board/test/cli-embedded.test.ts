@@ -644,7 +644,7 @@ describe('the embedded CLI', () => {
       const root = (await as('u_val', ['post', 'dev', 'A by val'])).stdout.trim()
       expect((await as('u_jb', ['reply', root, 'on A, by jb'])).code).toBe(0)
       // The board's own words, under what the run was doing: what it doesn't do, and what to do there.
-      const index = "their search finds threads by text alone. Read one channel's threads, or one thread, and look through what it answers"
+      const index = "their search finds these only with text of 3 characters or more. Read one channel's threads, or one thread, and look through what it answers"
       for (const [flags, named] of [[['--by', 'me'], 'author'], [['--source', 'slack'], 'source']] as const) {
         const refused = await as('u_val', ['read', 'dev', ...flags])
         expect([refused.code, refused.stdout, refused.stderr], flags[0]).toEqual([
@@ -827,10 +827,14 @@ describe('the embedded CLI', () => {
     const api = fakeMessageboard({ slug: 'acme', inlineThreadMessages: true })
     const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
     const old = await val.post('dev', { text: 'flaky test' })
-    // The newest thread matches 14 times: more than one read's searches hold, so its page is that thread alone.
+    const other = await val.post('ops', { text: 'flaky test' })
+    // The newest thread matches 14 times: it comes once, by its newest.
     const busy = await val.post('dev', { text: 'flaky test' })
     for (let n = 0; n < 13; n++) await val.reply(busy.id, { text: `still flaky ${n}` })
-    for (const id of [old.id, busy.id]) await val.label(id, { set: { kind: 'bug' } })
+    // A labeled match, then more without the label than a page by it reads past: that page holds nothing, and goes on.
+    const bug = await val.post('dev', { text: 'noisy test' })
+    await val.label(bug.id, { set: { kind: 'bug' } })
+    for (let n = 0; n < 25; n++) await val.post('dev', { text: `noisy test ${n}` })
     const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
     const cwd = process.cwd()
     process.chdir(home)
@@ -839,12 +843,12 @@ describe('the embedded CLI', () => {
     const run = (args: string[]) => capture(() => app.run([...args, '--scope', 'acme']))
     const shown = (stdout: string) => [...stdout.matchAll(/^#(\S+) /gm)].map((match) => match[1]!)
     try {
-      for (const args of [
-        ['read', '--text', 'flaky', '--limit', '2'],
-        ['read', 'dev', '--text', 'flaky', '--label', 'kind=bug', '--limit', '2'],
-      ]) {
-        let { stdout } = await run(args)
-        expect(shown(stdout), args.join(' ')).toEqual([busy.id])
+      for (const [args, first, last] of [
+        [['read', '--text', 'flaky', '--limit', '2'], [other.id, busy.id], old.id],
+        [['read', 'dev', '--text', 'noisy', '--label', 'kind=bug', '--limit', '2'], [], bug.id],
+      ] as const) {
+        let { stdout } = await run([...args])
+        expect(shown(stdout), args.join(' ')).toEqual(first)
         const seen = shown(stdout)
         for (let page = 0; page < 5; page++) {
           const older = /\n\(older not shown: vercel board (.+)\)\n/.exec(stdout)
@@ -853,8 +857,8 @@ describe('the embedded CLI', () => {
           ;({ stdout } = await run(older[1]!.split(' ').filter((word, at, all) => word !== '--scope' && all[at - 1] !== '--scope')))
           seen.unshift(...shown(stdout))
         }
-        // Down to the old thread, and the last page says nothing of older ones.
-        expect(seen, args.join(' ')).toContain(old.id)
+        // Down to the oldest match, and the last page says nothing of older ones.
+        expect(seen, args.join(' ')).toContain(last)
         expect(stdout).not.toContain('older not shown')
       }
     } finally {

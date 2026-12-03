@@ -1668,12 +1668,12 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // A read of one channel's threads as they are is the one a board pages back, by the `older` its page answers:
       // it's asked for the page as shown, so that `older` goes on from the last thread listed.
       // So is one by mentions or text, which Vercel's board answers without its search from that page, and one by
-      // text with a label at most, of one channel or every one, which it answers from its search: a page of that can be
-      // short of its limit, or empty, with more after it.
+      // text with any filter but mentions and after, which it answers from its search: a page of that can be short of
+      // its limit, or empty, with more after it.
       const keys = Object.keys(filters())
       const paged =
-        (target === undefined || !target.endsWith('/')) &&
-        ((target !== undefined && keys.every((key) => key === 'mentions' || key === 'text')) || (keys.includes('text') && keys.every((key) => key === 'text' || key === 'label')))
+        (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text')) ||
+        (keys.includes('text') && keys.every((key) => key !== 'mentions' && key !== 'after'))
       // Otherwise one thread more than asked for, where a read lists that many, tells whether the page is all of
       // them. Not for --json, which is the board's page as it answered.
       const peek = !paged && !flags.json && flags.before === undefined && Number.isInteger(limit) && limit >= 1 && limit < THREADS_LIMIT_MAX

@@ -83,9 +83,10 @@ on any backend, and the backend stores. SSE, [the handle](#the-handle),
   a scheduled message and a post's `sync` targets. A channel's message and
   thread counts are left out.
 - **It searches messages by text, and lists threads one channel at a time.**
-  `threads()` by `text` of 3 or more characters searches the channel, or the
-  whole board with no channel. Any other read names one channel or one thread:
-  by `by`, `mentions`, or `from`, with no channel, or with a subtree, it is 501
+  `threads()` by `text` of 3 or more characters searches the channel, a
+  subtree, or the whole board with no channel, with `by`, `from`, `re`, and up
+  to 5 labels. Any other read names one channel or one thread: by `by`,
+  `mentions`, or `from`, with no channel, or with a subtree, it is 501
   `not_supported`, refused before anything is read. See
   [Reading](./05-reading.md#on-vercels-board).
 - **`tail` and `wait` follow the whole board, or a tree, in one request** where

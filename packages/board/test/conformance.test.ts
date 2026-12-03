@@ -891,10 +891,7 @@ describe('the conformance kit', () => {
     const report = await conformance(await clientOf(unindexed))
     expect(report.ok).toBe(true)
     const search = report.checks.filter((check) => check.group === 'search')
-    expect(search.map((check) => [check.status, check.detail])).toEqual([
-      ['skipped', "not kept here: this board doesn't find threads that way"],
-      ['skipped', "not kept here: this board doesn't find threads that way"],
-    ])
+    expect(search.map((check) => [check.status, check.detail])).toEqual(Array(5).fill(['skipped', "not kept here: this board doesn't find threads that way"]))
     expect(asked.length).toBeGreaterThan(0)
   })
 
@@ -908,6 +905,18 @@ describe('the conformance kit', () => {
         name: 'finds threads by text anywhere in a message of theirs, in any case, as it reads now',
         status: 'failed',
         detail: expect.stringContaining('the threads "DEPLOY failed" finds: expected'),
+      },
+      {
+        group: 'search',
+        name: 'finds threads by text with who wrote it, where it came from, and several labels, on the message that holds it',
+        status: 'failed',
+        detail: expect.stringMatching(/^the threads pq\w+ by me finds: expected/),
+      },
+      {
+        group: 'search',
+        name: 'lists each thread once across the pages of a read by text, by its newest match',
+        status: 'failed',
+        detail: expect.stringContaining('should end within 10 pages'),
       },
     ])
   })

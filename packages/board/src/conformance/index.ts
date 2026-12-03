@@ -770,6 +770,69 @@ const CHECKS: Check[] = [
   },
   {
     group: 'search',
+    name: 'finds threads by text with who wrote it, where it came from, and several labels, on the message that holds it',
+    run: async (ctx) => {
+      // A word of this run's alone, so no other run's messages match it.
+      const word = `pq${ctx.labels.conformance}`
+      const root = await ctx.board.post(ctx.channel, { text: 'conformance: parity root', labels: { ...ctx.labels, kind: 'parity' }, noSync: true })
+      ctx.posted.push(root.id)
+      await reply(ctx, root.id, `conformance: ${word} in a reply`)
+      const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads({ channel: ctx.channel, text: word, ...filters })).threads.map((t) => t.message.id)
+      alike(await found({ by: 'me' }), [root.id], `the threads ${word} by me finds`)
+      alike(await found({ from: 'board' }), [root.id], `the threads ${word} from board finds`)
+      // Labels on the root count for its reply, every one of them, one of a label's values.
+      alike(await found({ label: { ...ctx.labels, kind: 'nope|parity' } }), [root.id], `the threads ${word} with kind=nope|parity finds, by the labels on its root`)
+      alike(await found({ by: `nobody-${ctx.labels.conformance}` }), [], `the threads ${word} by someone no one goes by finds`)
+      alike(await found({ from: 'slack' }), [], `the threads ${word} from slack finds`)
+      alike(await found({ label: { ...ctx.labels, kind: 'nope' } }), [], `the threads ${word} with kind=nope finds`)
+    },
+  },
+  {
+    group: 'search',
+    name: 'finds threads by text in one thread, and under a pattern',
+    run: async (ctx) => {
+      const word = `pq${ctx.labels.conformance}`
+      const a = await post(ctx, `conformance: ${word} in A`)
+      const b = await post(ctx, `conformance: ${word} in B`)
+      // The tasks checks' channel, so a run leaves no channel behind.
+      const under = besideOf(ctx)
+      const child = await ctx.board.post(under, { text: `conformance: ${word} under`, labels: ctx.labels, noSync: true }).catch((error: unknown) => {
+        if (error instanceof BoardError && error.status === 403) return null
+        throw error
+      })
+      if (!child) return `this token can't post in ${under}`
+      ctx.posted.push(child.id)
+      alike((await ctx.board.threads({ re: a.id, text: word })).threads.map((t) => t.message.id), [a.id], `the threads ${word} finds in ${a.id}'s thread`)
+      const tree = (await ctx.board.threads({ channel: `${ctx.channel}/`, text: word })).threads.map((t) => t.message.id)
+      for (const id of [a.id, b.id, child.id]) check(tree.includes(id), `the threads ${word} finds under ${ctx.channel}/ should include ${id}, got ${show(tree)}`)
+    },
+  },
+  {
+    group: 'search',
+    name: 'lists each thread once across the pages of a read by text, by its newest match',
+    run: async (ctx) => {
+      const word = `pq${ctx.labels.conformance}`
+      const made: string[] = []
+      for (const name of ['A', 'B', 'C']) made.push((await post(ctx, `conformance: ${word} in ${name}`)).id)
+      await reply(ctx, made[0]!, `conformance: ${word} again`)
+      const seen: string[] = []
+      // 10 pages at most, and 5 more past ones that held nothing: a page can be short with an older all the same.
+      let before: string | undefined
+      for (let pages = 0, empty = 0; ; ) {
+        const page = await ctx.board.threads({ channel: ctx.channel, text: word, limit: 1, ...(before ? { before } : {}) })
+        seen.push(...page.threads.map((t) => t.message.id))
+        if (page.threads.length > 0) pages++
+        else empty++
+        if (!page.older) break
+        check(pages < 10 && empty <= 5, `a read of ${word} a thread to a page should end within 10 pages, and it went on past ${pages} pages and ${empty} empty ones`)
+        before = page.older
+      }
+      check(new Set(seen).size === seen.length, `each thread should come once across the pages, got ${show(seen)}`)
+      for (const id of made) check(seen.includes(id), `the pages should hold ${id}, got ${show(seen)}`)
+    },
+  },
+  {
+    group: 'search',
     name: 'lists the threads of every channel under a pattern at once',
     run: async (ctx) => {
       const { root } = needRoot(ctx)
