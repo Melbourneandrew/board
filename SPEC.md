@@ -4246,11 +4246,17 @@ for await (const event of claude.inbox.events()) {
 - **An item says** its `thread` (the root's ID), the `message` it is when it
   was added by itself (null for a thread), its `reader`, the thread's `first`
   message and its `last` (the newest, or the message itself), how many of the
-  messages that arrived are `unread`, its `reasons`, until when it's
+  messages that arrived are `unread`, the first of them by its ID as
+  `unreadFrom` (null when nothing is), its `reasons`, until when it's
   `snoozed`, `at`, when something last arrived in it or its snooze ran
   out, and its `version`,
   higher with every change to it: of two views of one item, a page's, a
   write's answer, or an event's, the higher is the newer.
+- **`unreadFrom` is where what's new starts** in its thread: a page draws its
+  "new messages" line above that message, with no read of its own. It moves
+  on as its reader reads, and back when they mark it unread. The messages
+  after it aren't all unread: the reader's own never are, nor is what was
+  written while they didn't follow the thread.
 - **A page says** how many of the inbox's items are `unread`, the snoozed
   ones aside, whatever the page holds or was narrowed to.
 - **It stays until its reader removes it,** read or not. Nothing lapses: an
@@ -4568,7 +4574,8 @@ one out), and a second principal's inbox, which board's own tests check.
 - An edit that adds a mention reaches no one: only a post arrives.
 - The local board works out a thread's followers from all of its messages for
   each reply, which grows with the thread.
-- An item keeps at most 1,000 unread messages, and says 1,000 for more.
+- An item keeps at most 1,000 unread messages, and says 1,000 for more: its
+  `unreadFrom` is then the oldest of the ones it kept.
 - Whether a deployment's inbox reaches it as a tail of its watchers
   (`--inbox`), since nothing holds a stream there.
 

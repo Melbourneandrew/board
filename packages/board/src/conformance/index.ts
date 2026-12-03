@@ -1930,6 +1930,31 @@ const CHECKS: Check[] = [
   },
   {
     group: 'inbox',
+    name: "says where an item's unread messages start: at the first of them, further on as its reader reads, and nowhere once all are read",
+    run: async (ctx) => {
+      const inbox = await inboxOf(ctx)
+      if (typeof inbox === 'string') return inbox
+      const { reader } = inbox
+      const root = await post(ctx, 'conformance: a thread to read part of')
+      const mine: string[] = []
+      try {
+        mine.push((await reader.reply(root.id, { text: 'conformance: its reader, following', noSync: true })).id)
+        const one = await reply(ctx, root.id, 'conformance: one')
+        const two = await reply(ctx, root.id, 'conformance: two')
+        const item = await arrives(ctx, reader, root.id, (found) => found.unread === 2, `both replies in #${root.id} should reach who posted in it`)
+        same(item.unreadFrom, one.id, "where its unread starts: the first reply after its reader's own")
+        // Reading up to a message moves it past that one, and reading the thread leaves nowhere to start.
+        same((await reader.inbox.mark(one.id)).unreadFrom, two.id, 'where its unread starts, read up to the first of two')
+        same((await inboxItem(reader, root.id))?.unreadFrom, two.id, 'where its unread starts, as the inbox lists it')
+        same((await reader.inbox.mark(root.id)).unreadFrom, null, 'where its unread starts, once all of it is read')
+        same((await reader.inbox.mark(one.id, { unread: true })).unreadFrom, one.id, 'where its unread starts, marked unread from a message on')
+      } finally {
+        await leaveInbox(reader, [root.id], mine)
+      }
+    },
+  },
+  {
+    group: 'inbox',
     name: 'adds a thread, or a reply by itself, by hand: each is an item of its own, and adding follows nothing',
     run: async (ctx) => {
       const inbox = await inboxOf(ctx)
@@ -1943,12 +1968,14 @@ const CHECKS: Check[] = [
         same(thread.message, null, "a thread's item's message")
         same(thread.last.id, answer.id, "a thread's item's last message")
         same(thread.unread, 1, "a new item's unread")
+        same(thread.unreadFrom, answer.id, "where a new item's unread starts: its thread's last message")
         check(thread.reasons.includes('added'), `its reasons should include added, got ${show(thread.reasons)}`)
         // A reply by its own ID is that message, by itself. A thread's first message is never one by itself: it names its thread.
         const alone = await reader.inbox.add(answer.id)
         same(alone.thread, root.id, "a message's item's thread")
         same(alone.message, answer.id, "a message's item's message")
         same(alone.last.id, answer.id, "a message's item's last message")
+        same(alone.unreadFrom, answer.id, "where a message's item's unread starts: the message")
         same((await reader.inbox.add(root.id)).message, null, "the item a thread's first message names, added again")
         same((await reader.inbox.items({ limit: 100 })).items.filter((item) => item.thread === root.id).length, 2, 'the items of one thread: its own, and its reply by itself')
         // Adding follows nothing: a reply reaches no one, and the mention after it is the second thing unread.

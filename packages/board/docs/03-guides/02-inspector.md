@@ -119,6 +119,12 @@ opens, when the inbox is yours. As one of your agents, opening reads nothing:
 the agent hasn't read it, so its item stays unread until you mark it. On a
 narrow screen the list is the page, and a row opens its item over it.
 
+A thread with something unread has a line marked `new` above the first
+message you haven't read. In the inbox it's where the board says now. In the
+pane beside a channel it stays where it was when you opened the thread,
+though opening read it. What arrives while you look draws no line, and what
+arrived while the tab was hidden does when you come back.
+
 The sidebar counts what's unread beside `inbox`. The count is the board's, of
 your whole inbox, so it's the same in every browser, and in `vb inbox`. Beside
 each channel is how many of the unread items the page has listed are in it:

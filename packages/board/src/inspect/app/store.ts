@@ -1009,6 +1009,25 @@ export function unreadIn(state: State, now: number): { total: number; channels: 
 export const threadItem = (state: State, thread: string): InboxItemView | undefined =>
   state.inbox.reader === null ? undefined : state.inbox.items[itemKey({ reader: state.inbox.reader, thread, message: null })]
 
+/** Where the reader of a thread open beside a view is in it: the message its "new" line is above, and whether they're at it, looking. */
+export type Place = { newFrom: string | null; looking: boolean }
+
+/** A thread just opened: no line yet, and nobody has looked. */
+export const arriving: Place = { newFrom: null, looking: false }
+
+/**
+ * The "new" line of a thread that opening reads, as its reader looks at it and away: `unreadFrom`
+ * is its item's, as the board has it now, and `visible` whether the page is in front of them. The
+ * line goes above the first unread message they came to, by opening the thread or by coming back to
+ * its tab, and stays there while they read on: reading it moves nothing. What arrives while they're
+ * looking is read as it comes, and draws no line.
+ */
+export function lookedAt(place: Place, unreadFrom: string | null, visible: boolean): Place {
+  if (!visible) return place.looking ? { ...place, looking: false } : place
+  if (place.looking) return place
+  return { newFrom: unreadFrom ?? place.newFrom, looking: true }
+}
+
 /** What a follow is known by: a channel's name behind `#` (`#www/` for a subtree), or a thread's root. */
 export const followKey = (follow: { channel: string } | { thread: string } | FollowView) => ('channel' in follow && follow.channel !== undefined ? `#${follow.channel}` : (follow as { thread: string }).thread)
 

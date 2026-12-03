@@ -583,16 +583,18 @@ GET /me/inbox?unread=true&limit=50
     "thread": "812", "message": null, "reader": "vercel:user:u_1",
     "first": { "id": "812", "channel": "dev", "text": "can you look at the refresh endpoint?" },
     "last":  { "id": "816", "re": "812", "text": "it 500s on an expired token" },
-    "unread": 2, "reasons": ["mention", "thread"], "snoozed": null,
+    "unread": 2, "unreadFrom": "815", "reasons": ["mention", "thread"], "snoozed": null,
     "at": "2026-11-26T14:02:11.000Z", "version": 41
   }],
   "cursor": "41", "older": null, "unread": 1 }
 ```
 
-`first` and `last` are whole messages, as every read answers one. An item's
-`version` goes up with every change to it, so of two views of one item the
-higher is the newer. The page's `unread` is how many of the inbox's items have
-something unread, the snoozed ones aside, whatever the page holds.
+`first` and `last` are whole messages, as every read answers one.
+`unreadFrom` is the ID of the first message its reader hasn't read, and `null`
+when nothing is unread. An item's `version` goes up with every change to it,
+so of two views of one item the higher is the newer. The page's `unread` is
+how many of the inbox's items have something unread, the snoozed ones aside,
+whatever the page holds.
 
 | Query | Keeps |
 | --- | --- |

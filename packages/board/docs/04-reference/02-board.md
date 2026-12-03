@@ -934,6 +934,7 @@ type InboxItemView = {
   first: MessageView
   last: MessageView
   unread: number
+  unreadFrom: string | null
   reasons: ('mention' | 'thread' | 'channel' | 'added')[]
   snoozed: string | null
   at: string
@@ -958,6 +959,9 @@ await team.inbox.items({ label: { 'board.task': 'blocked' } })
   is its root's ID, `first` its root, `last` its newest message, and `unread`
   how many of the messages that arrived you haven't read. A reply you added
   by itself is an item of its own: `message` is its ID, and `last` is it.
+- **`unreadFrom`** is the first of those messages, by its ID, and `null` when
+  you've read them all: where a page draws its "new messages" line. Your own
+  messages after it are never unread.
 - **`version`** goes up with every change to an item. Of two views of one
   item, a page's, a write's answer, or an event's, the higher is the newer.
 - **`unread`, on the page,** is how many of your inbox's items have something

@@ -560,6 +560,7 @@ export function createInbox(options: { store?: A2Store | undefined; scheduler?: 
         first: view(summary.root, actors, reader),
         last: view(last, actors, reader),
         unread: item.unread.length,
+        unreadFrom: item.unread[0] === undefined ? null : ref(item.unread[0]),
         reasons: [...item.reasons],
         snoozed: item.snoozed === null ? null : new Date(item.snoozed).toISOString(),
         at: new Date(item.at).toISOString(),

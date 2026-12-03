@@ -325,7 +325,10 @@ export function answered<Inbox extends Kept>(inbox: Inbox, views: InboxItemView[
 a write's answer. An unread dot is `item.unread > 0`, the same in every
 browser, and a page's `unread` counts the unread items of the whole inbox,
 past the ones you hold: read one again, `team.inbox.items({ limit: 1 })`,
-after the inbox changes. An event's `change` says what happened, so a
+after the inbox changes. A thread's "new messages" line goes above
+`item.unreadFrom`, its first unread message. Reading the item sets it to
+`null`, so a page that reads a thread as it opens keeps the ID it opened
+with. An event's `change` says what happened, so a
 notification is `event.change === 'arrived'`. See
 [your inbox on the handle](../04-reference/02-board.md#your-inbox) for every
 method.

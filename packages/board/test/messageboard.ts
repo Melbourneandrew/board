@@ -861,6 +861,7 @@ function fakeBoard(shared: Shared, boardId: string) {
         reader: item.actor,
         reasons: item.reasons,
         unread: item.unread.length,
+        ...(item.unread[0] === undefined ? {} : { unreadFrom: `msg_${item.threadId.slice('thr_'.length)}_${item.unread[0]}` }),
         ...(snoozed(item) ? { snoozedUntil: item.snoozedUntil } : {}),
         at: item.at,
         version: item.version,

@@ -149,6 +149,7 @@ describe('vercel()', () => {
       'inbox: follows a thread for whoever a message in it mentions, from that message on, until they unfollow it': 'passed',
       "inbox: adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote": 'passed',
       "inbox: keeps an item until its reader removes it: reading leaves it, what arrives next brings a removed one back, and after unfollowing only a mention does": 'passed',
+      "inbox: says where an item's unread messages start: at the first of them, further on as its reader reads, and nowhere once all are read": 'passed',
       "inbox: adds a thread, or a reply by itself, by hand: each is an item of its own, and adding follows nothing": 'passed',
       "inbox: hides a snoozed item until something arrives in it, or its reader ends the snooze": 'passed',
       "inbox: lists an inbox by its threads' labels, a page at a time, the item that changed last first": 'passed',

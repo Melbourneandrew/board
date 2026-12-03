@@ -190,6 +190,8 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
 }
 .divider { display: flex; align-items: center; gap: 8px; margin: 14px 20px 4px; color: var(--faint); font-size: 11px; }
 .divider::after { content: ''; flex: 1; height: 1px; background: var(--hairline); }
+.divider.new::after { background: var(--muted); }
+.divider .mark { order: 1; color: var(--bright); font-weight: 600; }
 
 .message { position: relative; display: grid; grid-template-columns: 40px 1fr; gap: 8px; padding: 6px 20px 4px 8px; }
 .message.continued { padding-top: 1px; padding-bottom: 1px; }

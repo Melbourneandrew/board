@@ -240,23 +240,44 @@ function dayLabel(iso: string, now: number): string {
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
 }
 
+/** A line between messages, with what it says on its left. With `fresh`, what's under it is new to its reader, and it says so on its right. */
+export function Divider({ children, fresh = false }: { children?: ReactNode; fresh?: boolean }) {
+  return (
+    <div className={`divider${fresh ? ' new' : ''}`}>
+      {children}
+      {fresh && <span className="mark">new</span>}
+    </div>
+  )
+}
+
 export function DayDivider({ iso, now }: { iso: string; now: number }) {
-  return <div className="divider">{dayLabel(iso, now)}</div>
+  return <Divider>{dayLabel(iso, now)}</Divider>
 }
 
 /**
  * A list of messages with day dividers and author grouping. `after` is what
  * came just before the list (a thread's root), so its day isn't repeated.
  * `at` is the time a message is listed by, when it isn't when it was written.
+ * `newFrom` is the first message its reader hasn't read: the line above it
+ * says so, on the day's line when a day starts there.
  */
-export function Messages(props: { messages: MessageView[]; options: RowOptions; now: number; after?: MessageView; at?: (m: MessageView) => string }) {
+export function Messages(props: { messages: MessageView[]; options: RowOptions; now: number; after?: MessageView; at?: (m: MessageView) => string; newFrom?: string | null }) {
   const at = props.at ?? ((m: MessageView) => m.createdAt)
   const rows: ReactNode[] = []
   props.messages.forEach((m, i) => {
     const previous = props.messages[i - 1]
     const before = previous ?? props.after
-    if (!before || day(at(before)) !== day(at(m))) rows.push(<DayDivider key={`d${m.id}`} iso={at(m)} now={props.now} />)
-    const grouped = continues(previous, m, previous ? (props.options.summary?.(previous)?.count ?? 0) > 0 : false)
+    const fresh = m.id === props.newFrom
+    const dated = !before || day(at(before)) !== day(at(m))
+    if (dated || fresh) {
+      rows.push(
+        <Divider key={`d${m.id}`} fresh={fresh}>
+          {dated && dayLabel(at(m), props.now)}
+        </Divider>,
+      )
+    }
+    // What's new starts under its line with its author, whoever wrote just above it.
+    const grouped = !fresh && continues(previous, m, previous ? (props.options.summary?.(previous)?.count ?? 0) > 0 : false)
     rows.push(<MessageRow key={m.id} m={m} options={props.options} continued={grouped} />)
   })
   return <>{rows}</>

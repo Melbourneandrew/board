@@ -1272,6 +1272,8 @@ export type InboxItemView = {
   last: MessageView
   /** How many of the messages that arrived in it its reader hasn't read. */
   unread: number
+  /** The first of them, by its ID: where what's new starts in its thread. Null when nothing is unread. */
+  unreadFrom: string | null
   reasons: InboxReason[]
   /** Until when it's snoozed: null for one that isn't. */
   snoozed: string | null

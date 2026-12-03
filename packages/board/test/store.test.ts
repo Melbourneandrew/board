@@ -612,6 +612,7 @@ describe("the inspector's inbox", () => {
     first: message(thread),
     last: message(thread),
     unread: 1,
+    unreadFrom: String(thread),
     reasons: ['mention'],
     snoozed: null,
     at: `2026-10-01T00:00:${String(thread).padStart(2, '0')}.000Z`,
@@ -776,6 +777,24 @@ describe("the inspector's inbox", () => {
     // A snoozed one is no one's turn.
     state = store.takeInbox(state, [item(1, { snoozed: '2026-10-03T00:00:00.000Z', version: 7 })])
     expect(next(item(2))).toBeNull()
+  })
+
+  it("draws a thread's new line where what was unread started when its reader came to it, and leaves it there while they read on", () => {
+    // Opened with the third message unread: the line goes above it, and reading it, which the board answers with nothing unread, moves nothing.
+    const opened = store.lookedAt(store.arriving, '3', true)
+    expect(opened.newFrom).toBe('3')
+    expect(store.lookedAt(opened, null, true).newFrom).toBe('3')
+    // What arrives while they're looking is read as it comes: no line for it, where there was none, and the one there stays.
+    const caughtUp = store.lookedAt(store.arriving, null, true)
+    expect(store.lookedAt(caughtUp, '4', true).newFrom).toBeNull()
+    expect(store.lookedAt(opened, '4', true).newFrom).toBe('3')
+    // Away, nothing moves. Back, the line is at what arrived meanwhile, or where it was when nothing did.
+    const away = store.lookedAt(opened, null, false)
+    expect(store.lookedAt(away, '5', false).newFrom).toBe('3')
+    expect(store.lookedAt(store.lookedAt(away, '5', false), '5', true).newFrom).toBe('5')
+    expect(store.lookedAt(away, null, true).newFrom).toBe('3')
+    // And once back they're looking again: what comes next draws nothing.
+    expect(store.lookedAt(store.lookedAt(away, '5', true), '6', true).newFrom).toBe('5')
   })
 
   it('knows what its reader follows: what the board listed, what a write answered, a thread they post in, and one that mentions them', () => {

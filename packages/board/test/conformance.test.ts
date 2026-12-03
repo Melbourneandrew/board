@@ -92,6 +92,7 @@ const INBOX = [
   'follows a thread for whoever a message in it mentions, from that message on, until they unfollow it',
   "adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote",
   'keeps an item until its reader removes it: reading leaves it, what arrives next brings a removed one back, and after unfollowing only a mention does',
+  "says where an item's unread messages start: at the first of them, further on as its reader reads, and nowhere once all are read",
   'adds a thread, or a reply by itself, by hand: each is an item of its own, and adding follows nothing',
   'hides a snoozed item until something arrives in it, or its reader ends the snooze',
   "lists an inbox by its threads' labels, a page at a time, the item that changed last first",
@@ -188,7 +189,7 @@ describe('the conformance kit', () => {
     expect((await client.grants()).map((grant) => grant.id)).toEqual(['g1', 'g2', 'g3'])
     expect([...new Set(report.checks.map((check) => check.group))]).toEqual(['core', 'paging', 'search', 'schedules', 'tasks', 'inbox', 'grants', 'schemas', 'attachments', 'watchers', 'sync'])
     expect(report.checks.filter((check) => check.group === 'tasks').map((check) => check.status)).toEqual(Array.from({ length: 24 }, () => 'passed'))
-    expect(report.checks.filter((check) => check.group === 'inbox').map((check) => check.status)).toEqual(Array.from({ length: 10 }, () => 'passed'))
+    expect(report.checks.filter((check) => check.group === 'inbox').map((check) => check.status)).toEqual(Array.from({ length: 11 }, () => 'passed'))
     // Its reader's inbox is as it found it: nothing in it, and nothing followed.
     const reader = client.as('conformance')
     expect((await reader.inbox.items({ snoozed: true })).items).toEqual([])

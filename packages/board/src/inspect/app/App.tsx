@@ -5,7 +5,7 @@ import * as board from './board.ts'
 import { setEditing } from './chrome.ts'
 import { Composer } from './composer.tsx'
 import { Feed, Toasts } from './feed.tsx'
-import { Messages, Pendings, type RowOptions } from './message.tsx'
+import { Divider, Messages, Pendings, type RowOptions } from './message.tsx'
 import { here, Link, navigate, route, useLocation, useNow, useTypeToFocus, type Where } from './nav.tsx'
 import { notifyMentions } from './notify.ts'
 import { Settings } from './settings.tsx'
@@ -14,7 +14,7 @@ import { actorFor, TaskCard, taskIds } from './task.tsx'
 import { Tasks } from './tasks.tsx'
 import { FilterButton, FilterChips } from './filters.tsx'
 import { FollowToggle, Inbox } from './inbox.tsx'
-import { byWritten, channelRows, channelThreads, filtering, isTask, knownLabels, listingOf, matches, namesOf, profilesOf, recent, thread as threadOf, threadItem, threadSchedules, type Filter, type State, type Viewer } from './store.ts'
+import { arriving, byWritten, channelRows, channelThreads, filtering, isTask, knownLabels, listingOf, lookedAt, matches, namesOf, profilesOf, recent, thread as threadOf, threadItem, threadSchedules, type Filter, type State, type Viewer } from './store.ts'
 import { Ask, Header, nativeMenu, ResizeHandle, type KnownLabels } from './ui.tsx'
 import { boardWords, cadence, firstLine, until } from './words.ts'
 
@@ -229,7 +229,16 @@ export function App() {
             lead={expand}
             where={where}
             thread={(item, why) => (
-              <ThreadPane key={item.thread} id={item.thread} target={item.message === null ? null : { id: item.message, time: 0 }} state={state} viewer={viewer} now={now} known={known} one={why} />
+              <ThreadPane
+                key={item.thread}
+                id={item.thread}
+                target={item.message === null ? null : { id: item.message, time: 0 }}
+                state={state}
+                viewer={viewer}
+                now={now}
+                known={known}
+                one={{ why, newFrom: item.unreadFrom }}
+              />
             )}
           />
         )}
@@ -390,9 +399,10 @@ function Channel(props: { channel: string; state: State; options: RowOptions; kn
 
 /**
  * A thread: beside a view, where opening it reads it, or with `one`, the item the inbox is at,
- * which is read when its reader says. `one` is why the item is there, and how much is new.
+ * which is read when its reader says. `one` is why the item is there and how much is new, and
+ * where that starts: the item's `unreadFrom`.
  */
-function ThreadPane(props: { id: string; target: Where['target']; state: State; viewer: Viewer; now: number; known: KnownLabels; one?: string }) {
+function ThreadPane(props: { id: string; target: Where['target']; state: State; viewer: Viewer; now: number; known: KnownLabels; one?: { why: string; newFrom: string | null } }) {
   const { id, state, viewer } = props
   const [missing, setMissing] = useState(false)
   useEffect(() => {
@@ -401,7 +411,21 @@ function ThreadPane(props: { id: string; target: Where['target']; state: State; 
   const t = useMemo(() => threadOf(state, id), [state.messages, state.ops, state.pending, state.actors, id])
   // Opening a thread reads its item, and so does what arrives while it's open and looked at: in a tab
   // nobody is looking at, once they come back to it. Your own item: as a profile, it's read when you say.
-  const unread = threadItem(state, id)?.unread ?? 0
+  const item = threadItem(state, id)
+  const unread = item?.unread ?? 0
+  // Opening reads it, so the pane keeps where what was new started: the item's `unreadFrom` as its
+  // reader came to it. The line stays there while they read on. A page still loading waits for the
+  // item, or for the unread list to say there's none.
+  const unreadFrom = item?.unreadFrom ?? null
+  const held = item !== undefined || state.inbox.older.unread !== undefined
+  const [place, setPlace] = useState(arriving)
+  useEffect(() => {
+    if (!held || props.one !== undefined) return
+    const look = () => setPlace((was) => lookedAt(was, unreadFrom, document.visibilityState === 'visible'))
+    look()
+    document.addEventListener('visibilitychange', look)
+    return () => document.removeEventListener('visibilitychange', look)
+  }, [id, unreadFrom, held, props.one !== undefined])
   useEffect(() => {
     if (unread === 0 || props.one !== undefined) return
     const read = () => {
@@ -411,6 +435,8 @@ function ThreadPane(props: { id: string; target: Where['target']; state: State; 
     document.addEventListener('visibilitychange', read)
     return () => document.removeEventListener('visibilitychange', read)
   }, [id, unread, props.one !== undefined])
+  // The inbox's item is unread until its reader says, so its line is where the board says now.
+  const newFrom = props.one ? props.one.newFrom : place.newFrom
   // Where the thread's copies are, on the platforms it syncs with.
   const [synced, setSynced] = useState<SyncedView['targets']>([])
   useEffect(() => {
@@ -422,7 +448,7 @@ function ThreadPane(props: { id: string; target: Where['target']; state: State; 
   const options: RowOptions = { me: state.me!.actor, now: props.now, known: props.known, platforms, schemas: state.schemas, names }
   return (
     <>
-      <Header title={isTask(t?.root) ? 'task' : 'thread'} meta={t ? `in #${t.root.channel}${props.one ? ` · ${props.one}` : ''}` : undefined}>
+      <Header title={isTask(t?.root) ? 'task' : 'thread'} meta={t ? `in #${t.root.channel}${props.one ? ` · ${props.one.why}` : ''}` : undefined}>
         {t && !isTask(t.root) && !t.root.deleted && viewer.may('label', t.root.channel) && (
           <Ask
             label={<ListTodo size={15} strokeWidth={1.75} />}
@@ -488,9 +514,10 @@ function ThreadPane(props: { id: string; target: Where['target']; state: State; 
           <p className="empty">{missing ? 'no such thread' : 'loading…'}</p>
         ) : (
           <>
-            <Messages messages={[t.root]} now={props.now} options={options} />
-            <div className="divider">{t.replies.length === 1 ? '1 reply' : `${t.replies.length} replies`}</div>
-            <Messages messages={t.replies} now={props.now} options={options} after={t.root} />
+            <Messages messages={[t.root]} now={props.now} options={options} newFrom={newFrom} />
+            {/* The first reply's line is this one. */}
+            <Divider fresh={newFrom !== null && newFrom === t.replies[0]?.id}>{t.replies.length === 1 ? '1 reply' : `${t.replies.length} replies`}</Divider>
+            <Messages messages={t.replies} now={props.now} options={options} after={t.root} newFrom={newFrom === t.replies[0]?.id ? null : newFrom} />
             <Pendings posts={t.pending} me={state.me!} after={t.replies.at(-1)} />
           </>
         )}

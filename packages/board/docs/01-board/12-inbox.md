@@ -87,6 +87,9 @@ $ vb inbox --snoozed
 #4  prs  julian: the refresh fix is up  thread · 1 new · back in 3h
 ```
 
+- **An item says where what's new starts.** Its `unreadFrom` is the ID of the
+  first message you haven't read, in `--json` and on the handle: where a page
+  draws its "new messages" line.
 - **Reading leaves an item where it is.** `mark` with a thread's first message
   reads all of it, and with any other, up to that message. `--unread` makes it
   unread again, from that message on.
