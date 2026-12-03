@@ -1,49 +1,47 @@
-import type { BoardEventView, ChannelView, MessageView, ThreadSummaryView } from '../api/routes.ts'
-import { BoardError, type BoardClient } from '../client/client.ts'
-import { VERSION } from '../version.ts'
 import {
-  AHP_PROTOCOL_VERSIONS,
-  AHP_ROOT_URI,
   AhpErrorCodes,
-  AhpProtocolError,
   JsonRpcErrorCodes,
-  SessionStatus,
-  chatUri,
+  SUPPORTED_PROTOCOL_VERSIONS,
   negotiateProtocolVersion,
-  parseAhpUri,
-  sessionUri,
   type ActionEnvelope,
-  type AhpAction,
-  type AhpTransport,
-  type AhpUri,
-  type ChatAction,
+  type ActionType,
   type ChatState,
   type ChatSummary,
+  type ChatTurnStartedAction,
   type CreateChatParams,
-  type CreateChatResult,
   type CreateSessionParams,
-  type CreateSessionResult,
   type DispatchActionParams,
   type FetchTurnsParams,
   type FetchTurnsResult,
   type InitializeParams,
   type InitializeResult,
-  type JsonRpcMessage,
   type JsonRpcNotification,
   type JsonRpcRequest,
   type ListSessionsParams,
   type ListSessionsResult,
+  type MessageKind,
   type ReconnectParams,
   type ReconnectResult,
+  type ReconnectResultType,
   type RootState,
+  type SessionLifecycle,
   type SessionState,
+  type SessionStatus,
   type SessionSummary,
   type Snapshot,
+  type StateAction,
   type SubscribeParams,
   type SubscribeResult,
   type Turn,
+  type TurnState,
+  type URI,
   type UnsubscribeParams,
-} from './protocol.ts'
+} from '@microsoft/agent-host-protocol'
+import type { AhpTransport, JsonRpcMessage, TransportFrame } from '@microsoft/agent-host-protocol/client'
+import type { BoardEventView, ChannelView, MessageView, ThreadSummaryView } from '../api/routes.ts'
+import { BoardError, type BoardClient } from '../client/client.ts'
+import { VERSION } from '../version.ts'
+import { AHP_ROOT_URI, chatUri, parseAhpUri, sessionUri } from './uris.ts'
 
 export type AhpHostOptions = {
   /** Any `board()` or `BoardClient` handle to expose over AHP. */
@@ -59,40 +57,50 @@ export type AhpHostOptions = {
 }
 
 export type AhpConnection = {
-  close(): void
+  close(): Promise<void>
 }
 
 export type AhpHost = {
-  /** Attaches a client transport to this AHP host. */
+  /** Attaches any `@microsoft/agent-host-protocol` `AhpTransport` to this host. */
   connect(transport: AhpTransport): AhpConnection
   /** Current authoritative server sequence number. */
   readonly serverSeq: number
-  /** Stops the board event stream and closes all connected clients. */
-  close(): void
+  /** Stops the board event stream and closes all connected transports. */
+  close(): Promise<void>
 }
 
 type ClientConn = {
   transport: AhpTransport
   clientId: string | null
   initialized: boolean
-  subscriptions: Set<AhpUri>
+  subscriptions: Set<URI>
+  closed: boolean
 }
 
-const ISO_EPOCH = new Date(0).toISOString()
+class HostRpcError extends Error {
+  readonly code: number
+  readonly data: unknown
+  constructor(code: number, message: string, data?: unknown) {
+    super(message)
+    this.name = 'HostRpcError'
+    this.code = code
+    this.data = data
+  }
+}
 
-function messageToTurn(msg: MessageView): Turn {
-  const isProfile = msg.by.profile !== null
-  return {
-    id: msg.id,
-    startedAt: msg.createdAt,
-    message: {
-      text: msg.text,
-      origin: { kind: isProfile ? 'agent' : 'user' },
-      _meta: { boardMessageId: msg.id, by: msg.by.actor, channel: msg.channel },
-    },
-    responseParts: [],
-    state: 'complete',
-    usage: undefined,
+const SESSION_STATUS_IDLE = 1 as SessionStatus.Idle
+const SESSION_LIFECYCLE_READY = 'ready' as SessionLifecycle.Ready
+const TURN_STATE_COMPLETE = 'complete' as TurnState.Complete
+const MSG_USER = 'user' as MessageKind.User
+const MSG_AGENT = 'agent' as MessageKind.Agent
+
+function decodeFrame(frame: TransportFrame): JsonRpcMessage | null {
+  if (frame.kind === 'parsed') return frame.message as unknown as JsonRpcMessage
+  const text = frame.kind === 'text' ? frame.text : new TextDecoder().decode(frame.data)
+  try {
+    return JSON.parse(text) as JsonRpcMessage
+  } catch {
+    return null
   }
 }
 
@@ -102,30 +110,46 @@ function titleFromText(text: string, fallback: string): string {
   return firstLine.length > 80 ? `${firstLine.slice(0, 77)}...` : firstLine
 }
 
+function messageToTurn(msg: MessageView): Turn {
+  const isProfile = msg.by.profile !== null
+  return {
+    id: msg.id,
+    startedAt: msg.createdAt,
+    message: {
+      text: msg.text,
+      origin: { kind: isProfile ? MSG_AGENT : MSG_USER },
+      _meta: { boardMessageId: msg.id, by: msg.by.actor, channel: msg.channel },
+    },
+    responseParts: [],
+    state: TURN_STATE_COMPLETE,
+    usage: undefined,
+  }
+}
+
 function threadToChatSummary(summary: ThreadSummaryView): ChatSummary {
   const modifiedAt = summary.last?.createdAt ?? summary.message.createdAt
   return {
     resource: chatUri(summary.message.id),
     title: titleFromText(summary.message.text, summary.message.id),
-    status: SessionStatus.Idle,
+    status: SESSION_STATUS_IDLE,
     modifiedAt,
   }
 }
 
 function channelToSessionSummary(channel: ChannelView, provider: string, nowIso: string): SessionSummary {
-  const ts = nowIso
   return {
     resource: sessionUri(channel.path),
     provider,
     title: channel.path,
-    status: SessionStatus.Idle,
-    createdAt: ts,
-    modifiedAt: ts,
+    status: SESSION_STATUS_IDLE,
+    createdAt: nowIso,
+    modifiedAt: nowIso,
   }
 }
 
 /**
- * Exposes a `board()` handle as an AHP 1.1.0 server:
+ * Exposes a `board()` handle as an AHP 1.1.0 server speaking the canonical
+ * `@microsoft/agent-host-protocol` wire contract:
  * - `ahp-root://` → board agent metadata & session count
  * - `ahp-session:/<channel>` → board channel and its threads (`chats`)
  * - `ahp-chat:/<threadId>` → board thread and its messages (`turns`)
@@ -185,14 +209,25 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
     return false
   }
 
-  const nextSeq = () => ++seq
+  const safeSend = (conn: ClientConn, message: JsonRpcMessage) => {
+    if (conn.closed) return
+    try {
+      void Promise.resolve(conn.transport.send(message)).catch(() => {})
+    } catch {
+      // Transport closed mid-send.
+    }
+  }
 
-  const emitAction = (channel: AhpUri, action: AhpAction, origin?: { clientId: string; clientSeq?: number }): ActionEnvelope => {
+  const emitAction = (
+    channel: URI,
+    action: StateAction,
+    origin?: { clientId: string; clientSeq: number },
+  ): ActionEnvelope => {
     const envelope: ActionEnvelope = {
       channel,
       action,
-      serverSeq: nextSeq(),
-      ...(origin ? { origin } : {}),
+      serverSeq: ++seq,
+      origin,
     }
     if (maxReplaySize > 0) {
       replayBuffer.push(envelope)
@@ -200,20 +235,20 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
         replayBuffer.splice(0, replayBuffer.length - maxReplaySize)
       }
     }
-    const notification: JsonRpcNotification<'action', ActionEnvelope> = {
+    const notification: JsonRpcNotification = {
       jsonrpc: '2.0',
       method: 'action',
-      params: envelope,
+      params: envelope as unknown as Record<string, unknown>,
     }
     for (const client of clients) {
       if (client.initialized && client.subscriptions.has(channel)) {
-        client.transport.send(notification)
+        safeSend(client, notification)
       }
     }
     return envelope
   }
 
-  const emitNotification = (channel: AhpUri, method: string, params: Record<string, unknown>) => {
+  const emitNotification = (channel: URI, method: string, params: Record<string, unknown>) => {
     const notification: JsonRpcNotification = {
       jsonrpc: '2.0',
       method,
@@ -221,12 +256,12 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
     }
     for (const client of clients) {
       if (client.initialized && client.subscriptions.has(channel)) {
-        client.transport.send(notification)
+        safeSend(client, notification)
       }
     }
   }
 
-  async function buildSnapshot(uri: AhpUri): Promise<Snapshot> {
+  async function buildSnapshot(uri: URI): Promise<Snapshot> {
     const parsed = parseAhpUri(uri)
     if (parsed.kind === 'root') {
       const page = await board.channels({ limit: 500 })
@@ -249,19 +284,15 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
       const page = await board.channels({ prefix: channelPath, limit: 500 })
       const found = page.channels.find((c) => c.path === channelPath)
       if (!found) {
-        throw new AhpProtocolError(AhpErrorCodes.SessionNotFound, `Session not found: ${uri}`)
+        throw new HostRpcError(AhpErrorCodes.SessionNotFound, `Session not found: ${uri}`)
       }
       const threads = await board.threads({ channel: channelPath, limit: 100 })
       const chats = threads.threads.map(threadToChatSummary)
-      const nowIso = chats[0]?.modifiedAt ?? ISO_EPOCH
       const state: SessionState = {
-        resource: sessionUri(channelPath),
         provider,
         title: channelPath,
-        status: SessionStatus.Idle,
-        createdAt: nowIso,
-        modifiedAt: nowIso,
-        lifecycle: 'ready',
+        status: SESSION_STATUS_IDLE,
+        lifecycle: SESSION_LIFECYCLE_READY,
         activeClients: [],
         chats,
         ...(chats[0] ? { defaultChat: chats[0].resource } : {}),
@@ -278,20 +309,20 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
         const state: ChatState = {
           resource: chatUri(view.message.id),
           title: titleFromText(view.message.text, view.message.id),
-          status: SessionStatus.Idle,
+          status: SESSION_STATUS_IDLE,
           modifiedAt,
           turns,
         }
         return { resource: chatUri(view.message.id), state, fromSeq: seq }
       } catch (err) {
         if (err instanceof BoardError && err.status === 404) {
-          throw new AhpProtocolError(AhpErrorCodes.NotFound, `Chat not found: ${uri}`)
+          throw new HostRpcError(AhpErrorCodes.NotFound, `Chat not found: ${uri}`)
         }
         throw err
       }
     }
 
-    throw new AhpProtocolError(AhpErrorCodes.NotFound, `Unsupported channel URI: ${uri}`)
+    throw new HostRpcError(AhpErrorCodes.NotFound, `Unsupported channel URI: ${uri}`)
   }
 
   function handleBoardEvent(event: BoardEventView) {
@@ -311,34 +342,33 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
       if (consumeIfOwnWrite(scope, msg.text, msg.id)) return
       const sUri = sessionUri(msg.channel)
       if (msg.re === null) {
-        const chat: ChatSummary = {
+        const summary: ChatSummary = {
           resource: chatUri(msg.id),
           title: titleFromText(msg.text, msg.id),
-          status: SessionStatus.Idle,
+          status: SESSION_STATUS_IDLE,
           modifiedAt: msg.createdAt,
         }
-        emitAction(sUri, { type: 'session/chatAdded', chat })
+        emitAction(sUri, { type: 'session/chatAdded' as ActionType.SessionChatAdded, summary })
         emitNotification(AHP_ROOT_URI, 'root/sessionSummaryChanged', {
           session: sUri,
           changes: { modifiedAt: msg.createdAt },
         })
       } else {
-        const rootId = msg.re
-        const cUri = chatUri(rootId)
+        const cUri = chatUri(msg.re)
         const turn = messageToTurn(msg)
         emitAction(cUri, {
-          type: 'chat/turnStarted',
+          type: 'chat/turnStarted' as ActionType.ChatTurnStarted,
           turnId: turn.id,
           startedAt: msg.createdAt,
           message: turn.message,
         })
         emitAction(cUri, {
-          type: 'chat/turnComplete',
+          type: 'chat/turnComplete' as ActionType.ChatTurnComplete,
           turnId: turn.id,
-          state: 'complete',
+          duration: 0,
         })
         emitAction(sUri, {
-          type: 'session/chatUpdated',
+          type: 'session/chatUpdated' as ActionType.SessionChatUpdated,
           chat: cUri,
           changes: { modifiedAt: msg.createdAt },
         })
@@ -373,12 +403,17 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
     if (method === 'initialize') {
       const p = params as InitializeParams | undefined
       if (!p || !Array.isArray(p.protocolVersions) || typeof p.clientId !== 'string') {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'initialize requires protocolVersions[] and clientId')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'initialize requires protocolVersions[] and clientId')
       }
-      const negotiated = negotiateProtocolVersion(p.protocolVersions, ['1.0.0'])
+      let negotiated: string | undefined
+      try {
+        negotiated = negotiateProtocolVersion(p.protocolVersions)
+      } catch (err) {
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, err instanceof Error ? err.message : String(err))
+      }
       if (!negotiated) {
-        throw new AhpProtocolError(AhpErrorCodes.UnsupportedProtocolVersion, 'Unsupported protocol version', {
-          supportedVersions: [...AHP_PROTOCOL_VERSIONS],
+        throw new HostRpcError(AhpErrorCodes.UnsupportedProtocolVersion, 'Unsupported protocol version', {
+          supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS],
         })
       }
       conn.clientId = p.clientId
@@ -404,15 +439,15 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
     if (method === 'reconnect') {
       const p = params as ReconnectParams | undefined
       if (!p || typeof p.lastSeenServerSeq !== 'number' || !Array.isArray(p.subscriptions)) {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'reconnect requires lastSeenServerSeq and subscriptions[]')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'reconnect requires lastSeenServerSeq and subscriptions[]')
       }
       conn.clientId = p.clientId ?? conn.clientId
       conn.initialized = true
       ensureEventLoop()
       conn.subscriptions.clear()
 
-      const valid: AhpUri[] = []
-      const missing: AhpUri[] = []
+      const valid: URI[] = []
+      const missing: URI[] = []
       const snapshots: Snapshot[] = []
 
       for (const uri of p.subscriptions) {
@@ -422,7 +457,7 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
           conn.subscriptions.add(uri)
           snapshots.push(snap)
         } catch (err) {
-          if (err instanceof AhpProtocolError && (err.code === AhpErrorCodes.SessionNotFound || err.code === AhpErrorCodes.NotFound)) {
+          if (err instanceof HostRpcError && (err.code === AhpErrorCodes.SessionNotFound || err.code === AhpErrorCodes.NotFound)) {
             missing.push(uri)
           } else {
             throw err
@@ -441,29 +476,28 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
           (env) => env.serverSeq > p.lastSeenServerSeq && validSet.has(env.channel),
         )
         const result: ReconnectResult = {
-          type: 'replay',
+          type: 'replay' as ReconnectResultType.Replay,
           actions,
-          ...(missing.length > 0 ? { missing } : {}),
+          missing,
         }
         return result
       }
 
       const result: ReconnectResult = {
-        type: 'snapshot',
+        type: 'snapshot' as ReconnectResultType.Snapshot,
         snapshots,
-        ...(missing.length > 0 ? { missing } : {}),
       }
       return result
     }
 
     if (!conn.initialized) {
-      throw new AhpProtocolError(JsonRpcErrorCodes.InvalidRequest, 'Client must initialize before calling other methods')
+      throw new HostRpcError(JsonRpcErrorCodes.InvalidRequest, 'Client must initialize before calling other methods')
     }
 
     if (method === 'subscribe') {
       const p = params as SubscribeParams | undefined
       if (!p || typeof p.channel !== 'string') {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'subscribe requires channel')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'subscribe requires channel')
       }
       const snapshot = await buildSnapshot(p.channel)
       conn.subscriptions.add(p.channel)
@@ -488,39 +522,36 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
     if (method === 'createSession') {
       const p = params as CreateSessionParams | undefined
       if (!p || typeof p.channel !== 'string') {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'createSession requires channel')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createSession requires channel')
       }
       const parsed = parseAhpUri(p.channel)
-      const channelPath =
-        parsed.kind === 'session'
-          ? parsed.id
-          : (p.title?.trim().toLowerCase().replace(/[^a-z0-9/_-]+/g, '-') || `session-${Date.now()}`)
-
-      const res = await board.createChannel(channelPath)
-      if (!res.created && parsed.kind === 'session') {
-        throw new AhpProtocolError(AhpErrorCodes.SessionAlreadyExists, `Session already exists: ${p.channel}`)
+      if (parsed.kind !== 'session') {
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createSession channel must be an ahp-session:/ URI')
+      }
+      const res = await board.createChannel(parsed.id)
+      if (!res.created) {
+        throw new HostRpcError(AhpErrorCodes.SessionAlreadyExists, `Session already exists: ${p.channel}`)
       }
       const summary = channelToSessionSummary(res.channel, p.provider ?? provider, new Date().toISOString())
       emitNotification(AHP_ROOT_URI, 'root/sessionAdded', { summary })
       const all = await board.channels({ limit: 500 })
-      emitAction(AHP_ROOT_URI, { type: 'root/activeSessionsChanged', activeSessions: all.channels.length })
-      const result: CreateSessionResult = {
-        resource: summary.resource,
-        summary,
-      }
-      return result
+      emitAction(AHP_ROOT_URI, {
+        type: 'root/activeSessionsChanged' as ActionType.RootActiveSessionsChanged,
+        activeSessions: all.channels.length,
+      })
+      return null
     }
 
     if (method === 'createChat') {
       const p = params as CreateChatParams | undefined
       if (!p || typeof p.channel !== 'string') {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'createChat requires channel')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createChat requires channel')
       }
       const parsed = parseAhpUri(p.channel)
       if (parsed.kind !== 'session') {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'createChat channel must be an ahp-session:/ URI')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'createChat channel must be an ahp-session:/ URI')
       }
-      const text = p.message?.text ?? p.title ?? 'New chat'
+      const text = p.initialMessage?.text ?? 'New chat'
       const key = markWritePending(`channel:${parsed.id}`, text)
       let msg: MessageView
       try {
@@ -532,37 +563,29 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
       }
       const summary: ChatSummary = {
         resource: chatUri(msg.id),
-        title: p.title ?? titleFromText(msg.text, msg.id),
-        status: SessionStatus.Idle,
+        title: titleFromText(msg.text, msg.id),
+        status: SESSION_STATUS_IDLE,
         modifiedAt: msg.createdAt,
       }
-      emitAction(sessionUri(parsed.id), { type: 'session/chatAdded', chat: summary })
-      const result: CreateChatResult = {
-        resource: summary.resource,
-        summary,
-      }
-      return result
+      emitAction(sessionUri(parsed.id), { type: 'session/chatAdded' as ActionType.SessionChatAdded, summary })
+      return null
     }
 
     if (method === 'fetchTurns') {
       const p = params as FetchTurnsParams | undefined
       if (!p || typeof p.channel !== 'string') {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'fetchTurns requires channel')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'fetchTurns requires channel')
       }
       const parsed = parseAhpUri(p.channel)
       if (parsed.kind !== 'chat') {
-        throw new AhpProtocolError(JsonRpcErrorCodes.InvalidParams, 'fetchTurns channel must be an ahp-chat:/ URI')
+        throw new HostRpcError(JsonRpcErrorCodes.InvalidParams, 'fetchTurns channel must be an ahp-chat:/ URI')
       }
-      const view = await board.thread(parsed.id, {
-        ...(p.limit !== undefined ? { limit: p.limit } : {}),
-      })
-      const result: FetchTurnsResult = {
-        turns: [view.message, ...view.replies].map(messageToTurn),
-      }
+      await board.thread(parsed.id)
+      const result: FetchTurnsResult = {}
       return result
     }
 
-    throw new AhpProtocolError(JsonRpcErrorCodes.MethodNotFound, `Unknown method: ${method}`)
+    throw new HostRpcError(JsonRpcErrorCodes.MethodNotFound, `Unknown method: ${method}`)
   }
 
   async function handleNotification(conn: ClientConn, notif: JsonRpcNotification): Promise<void> {
@@ -580,12 +603,13 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
       const p = notif.params as DispatchActionParams | undefined
       if (!p || typeof p.channel !== 'string' || !p.action) return
       const parsed = parseAhpUri(p.channel)
-      const origin = conn.clientId
-        ? { clientId: conn.clientId, ...(p.clientSeq !== undefined ? { clientSeq: p.clientSeq } : {}) }
-        : undefined
+      const origin =
+        conn.clientId && p.clientSeq !== undefined
+          ? { clientId: conn.clientId, clientSeq: p.clientSeq }
+          : undefined
 
       if (parsed.kind === 'chat' && p.action.type === 'chat/turnStarted') {
-        const action = p.action as Extract<ChatAction, { type: 'chat/turnStarted' }>
+        const action = p.action as ChatTurnStartedAction
         const key = markWritePending(`thread:${parsed.id}`, action.message.text)
         let msg: MessageView
         try {
@@ -599,7 +623,7 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
         emitAction(
           p.channel,
           {
-            type: 'chat/turnStarted',
+            type: 'chat/turnStarted' as ActionType.ChatTurnStarted,
             turnId,
             startedAt: msg.createdAt,
             message: {
@@ -609,17 +633,67 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
           },
           origin,
         )
-        emitAction(p.channel, { type: 'chat/turnComplete', turnId, state: 'complete' })
+        emitAction(p.channel, { type: 'chat/turnComplete' as ActionType.ChatTurnComplete, turnId, duration: 0 })
         emitAction(sessionUri(msg.channel), {
-          type: 'session/chatUpdated',
+          type: 'session/chatUpdated' as ActionType.SessionChatUpdated,
           chat: p.channel,
           changes: { modifiedAt: msg.createdAt },
         })
         return
       }
 
-      // Echo other recognized state actions for multi-client convergence.
       emitAction(p.channel, p.action, origin)
+    }
+  }
+
+  async function driveConnection(conn: ClientConn) {
+    try {
+      while (!conn.closed && !closed) {
+        const frame = await conn.transport.recv()
+        if (frame === null) break
+        const msg = decodeFrame(frame)
+        if (!msg) continue
+
+        if ('method' in msg && 'id' in msg) {
+          const req = msg as JsonRpcRequest
+          void handleRequest(conn, req).then(
+            (result) => {
+              safeSend(conn, { jsonrpc: '2.0', id: req.id, result })
+            },
+            (err: unknown) => {
+              const rpcErr =
+                err instanceof HostRpcError
+                  ? err
+                  : new HostRpcError(
+                      JsonRpcErrorCodes.InternalError,
+                      err instanceof Error ? err.message : String(err),
+                    )
+              safeSend(conn, {
+                jsonrpc: '2.0',
+                id: req.id,
+                error: {
+                  code: rpcErr.code,
+                  message: rpcErr.message,
+                  ...(rpcErr.data !== undefined ? { data: rpcErr.data } : {}),
+                },
+              })
+              if (rpcErr.code === AhpErrorCodes.UnsupportedProtocolVersion) {
+                queueMicrotask(() => {
+                  conn.closed = true
+                  void Promise.resolve(conn.transport.close()).catch(() => {})
+                })
+              }
+            },
+          )
+        } else if ('method' in msg) {
+          void handleNotification(conn, msg as JsonRpcNotification).catch(() => {})
+        }
+      }
+    } catch {
+      // Transport errored or closed.
+    } finally {
+      conn.closed = true
+      clients.delete(conn)
     }
   }
 
@@ -634,67 +708,31 @@ export function createAhpHost(options: AhpHostOptions): AhpHost {
         clientId: null,
         initialized: false,
         subscriptions: new Set(),
+        closed: false,
       }
       clients.add(conn)
-
-      const offMsg = transport.onMessage((msg: JsonRpcMessage) => {
-        if ('method' in msg && 'id' in msg) {
-          const req = msg as JsonRpcRequest
-          void handleRequest(conn, req).then(
-            (result) => {
-              transport.send({ jsonrpc: '2.0', id: req.id, result })
-            },
-            (err: unknown) => {
-              const protoErr =
-                err instanceof AhpProtocolError
-                  ? err
-                  : new AhpProtocolError(
-                      JsonRpcErrorCodes.InternalError,
-                      err instanceof Error ? err.message : String(err),
-                    )
-              transport.send({
-                jsonrpc: '2.0',
-                id: req.id,
-                error: {
-                  code: protoErr.code,
-                  message: protoErr.message,
-                  ...(protoErr.data !== undefined ? { data: protoErr.data } : {}),
-                },
-              })
-              if (protoErr.code === AhpErrorCodes.UnsupportedProtocolVersion) {
-                queueMicrotask(() => transport.close())
-              }
-            },
-          )
-        } else if ('method' in msg) {
-          void handleNotification(conn, msg as JsonRpcNotification).catch(() => {
-            // Fire-and-forget notifications never emit responses.
-          })
-        }
-      })
-
-      const offClose = transport.onClose(() => {
-        clients.delete(conn)
-      })
+      void driveConnection(conn)
 
       return {
-        close() {
-          offMsg()
-          offClose()
+        async close() {
+          if (conn.closed) return
+          conn.closed = true
           clients.delete(conn)
-          transport.close()
+          await conn.transport.close()
         },
       }
     },
 
-    close() {
+    async close() {
       if (closed) return
       closed = true
       eventLoopAbort?.abort()
-      for (const client of [...clients]) {
-        client.transport.close()
-      }
+      const closing = [...clients].map(async (client) => {
+        client.closed = true
+        await Promise.resolve(client.transport.close()).catch(() => {})
+      })
       clients.clear()
+      await Promise.all(closing)
     },
   }
 }

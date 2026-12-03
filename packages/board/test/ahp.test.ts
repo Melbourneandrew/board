@@ -1,33 +1,42 @@
-import { describe, expect, it } from 'vitest'
 import {
-  AHP_PROTOCOL_VERSIONS,
-  AHP_ROOT_URI,
   AhpErrorCodes,
-  AhpProtocolError,
   JsonRpcErrorCodes,
-  SessionStatus,
-  bridgeAhpToBoard,
-  chatUri,
-  createAhpClient,
-  createAhpHost,
-  createMemoryTransportPair,
-  fromWebSocket,
-  negotiateProtocolVersion,
-  parseAhpUri,
-  reduceChatState,
-  sessionUri,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  chatReducer,
   type ActionEnvelope,
-  type AhpTransport,
+  type ActionType,
+  type ChatAction,
   type ChatState,
-  type JsonRpcMessage,
   type JsonRpcNotification,
   type JsonRpcRequest,
+  type MessageKind,
   type RootState,
+  type SessionLifecycle,
   type SessionState,
+  type SessionStatus,
   type SessionSummary,
-  type WebSocketLike,
+  type StateAction,
+} from '@microsoft/agent-host-protocol'
+import {
+  AhpClient,
+  InMemoryTransport,
+  type AhpTransport,
+  type JsonRpcMessage,
+  type TransportFrame,
+} from '@microsoft/agent-host-protocol/client'
+import { describe, expect, it } from 'vitest'
+import {
+  AHP_ROOT_URI,
+  bridgeAhpToBoard,
+  chatUri,
+  createAhpHost,
+  parseAhpUri,
+  sessionUri,
 } from '../src/ahp/index.ts'
 import { testBoard } from './harness.ts'
+
+const STATUS_IDLE = 1 as SessionStatus.Idle
+const LIFECYCLE_READY = 'ready' as SessionLifecycle.Ready
 
 async function waitFor<T>(check: () => T | Promise<T>, predicate: (v: T) => boolean, timeoutMs = 4000): Promise<T> {
   const deadline = Date.now() + timeoutMs
@@ -42,14 +51,13 @@ async function waitFor<T>(check: () => T | Promise<T>, predicate: (v: T) => bool
   }
 }
 
-describe('AHP protocol utilities', () => {
-  it('negotiates highest caret-compatible SemVer and rejects malformed or unsupported versions', () => {
-    expect(negotiateProtocolVersion(['1.0.0', '1.2.0', '1.1.0'], ['1.0.0'])).toBe('1.2.0')
-    expect(negotiateProtocolVersion(['2.0.0', '0.9.0'], ['1.0.0'])).toBeNull()
-    expect(() => negotiateProtocolVersion(['1.0.0-alpha'], ['1.0.0'])).toThrow(AhpProtocolError)
-    expect(() => negotiateProtocolVersion(['01.0.0'], ['1.0.0'])).toThrow(AhpProtocolError)
-  })
+function decodeFrame(frame: TransportFrame): JsonRpcMessage {
+  if (frame.kind === 'parsed') return frame.message as unknown as JsonRpcMessage
+  const text = frame.kind === 'text' ? frame.text : new TextDecoder().decode(frame.data)
+  return JSON.parse(text) as JsonRpcMessage
+}
 
+describe('AHP URI helpers', () => {
   it('round-trips channel names with slashes through AHP URIs', () => {
     const s = sessionUri('team/triage')
     expect(s).toBe('ahp-session:/team%2Ftriage')
@@ -59,99 +67,32 @@ describe('AHP protocol utilities', () => {
     expect(c).toBe('ahp-chat:/msg_123')
     expect(parseAhpUri(c)).toEqual({ kind: 'chat', id: 'msg_123' })
   })
-
-  it('ignores unknown action types and deduplicates already-present turns in reducers', () => {
-    const initial: ChatState = {
-      resource: chatUri('1'),
-      title: 'Test',
-      status: SessionStatus.Idle,
-      modifiedAt: '2026-01-01T00:00:00.000Z',
-      turns: [
-        {
-          id: 'turn-1',
-          startedAt: '2026-01-01T00:00:00.000Z',
-          message: { text: 'Already in snapshot', origin: { kind: 'user' } },
-          responseParts: [],
-          state: 'complete',
-          usage: undefined,
-        },
-      ],
-    }
-    const afterUnknown = reduceChatState(initial, { type: 'chat/futureUnknownAction', payload: 123 })
-    expect(afterUnknown).toBe(initial)
-
-    const afterDupStart = reduceChatState(initial, {
-      type: 'chat/turnStarted',
-      turnId: 'turn-1',
-      startedAt: '2026-01-01T00:00:00.000Z',
-      message: { text: 'Already in snapshot', origin: { kind: 'user' } },
-    })
-    expect(afterDupStart).toBe(initial)
-    const afterDupComplete = reduceChatState(afterDupStart, {
-      type: 'chat/turnComplete',
-      turnId: 'turn-1',
-      state: 'complete',
-    })
-    expect(afterDupComplete.turns).toHaveLength(1)
-  })
-
-  it('adapts a WebSocket-like object into an AhpTransport', () => {
-    const sent: string[] = []
-    const listeners = new Map<string, Set<(e: unknown) => void>>()
-    const ws: WebSocketLike = {
-      send: (data) => sent.push(data),
-      close: () => {
-        for (const fn of listeners.get('close') ?? []) fn(undefined)
-      },
-      addEventListener: (type, fn) => {
-        if (!listeners.has(type)) listeners.set(type, new Set())
-        listeners.get(type)!.add(fn as (e: unknown) => void)
-      },
-      removeEventListener: (type, fn) => {
-        listeners.get(type)?.delete(fn as (e: unknown) => void)
-      },
-    }
-
-    const transport = fromWebSocket(ws)
-    const received: JsonRpcMessage[] = []
-    let closed = false
-    transport.onMessage((m) => received.push(m))
-    transport.onClose(() => {
-      closed = true
-    })
-
-    transport.send({ jsonrpc: '2.0', id: 1, method: 'ping', params: { channel: AHP_ROOT_URI } })
-    expect(JSON.parse(sent[0]!)).toEqual({ jsonrpc: '2.0', id: 1, method: 'ping', params: { channel: AHP_ROOT_URI } })
-
-    for (const fn of listeners.get('message') ?? []) {
-      fn({ data: JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} }) })
-    }
-    expect(received).toEqual([{ jsonrpc: '2.0', id: 1, result: {} }])
-
-    transport.close()
-    expect(closed).toBe(false) // removeEventListener runs before ws.close()
-  })
 })
 
-describe('createAhpHost + createAhpClient on board()', () => {
+describe('createAhpHost with official @microsoft/agent-host-protocol AhpClient', () => {
   it('supports ping before initialize and rejects unsupported protocol versions with -32005', async () => {
     const team = testBoard()
     const host = createAhpHost({ board: team })
-    const [clientTransport, hostTransport] = createMemoryTransportPair()
+    const [clientTransport, hostTransport] = InMemoryTransport.pair()
     host.connect(hostTransport)
 
-    const client = createAhpClient({ transport: clientTransport, protocolVersions: ['2.0.0'] })
+    const client = new AhpClient(clientTransport)
+    client.connect()
+
     await expect(client.ping()).resolves.toBeUndefined()
 
-    await expect(client.initialize()).rejects.toMatchObject({
+    await expect(
+      client.initialize({ clientId: 'bad-ver', protocolVersions: ['2.0.0'] }),
+    ).rejects.toMatchObject({
       code: AhpErrorCodes.UnsupportedProtocolVersion,
-      data: { supportedVersions: [...AHP_PROTOCOL_VERSIONS] },
+      data: { supportedVersions: [...SUPPORTED_PROTOCOL_VERSIONS] },
     })
 
-    host.close()
+    await client.shutdown()
+    await host.close()
   })
 
-  it('lists board channels with pagination, creates sessions/chats, and syncs across multiple clients', async () => {
+  it('lists board channels with pagination, creates sessions/chats, and syncs across two official AhpClients', async () => {
     const team = testBoard()
     await team.createChannel('alpha')
     const rootMsg = await team.post('alpha', 'First thread in alpha')
@@ -159,40 +100,64 @@ describe('createAhpHost + createAhpClient on board()', () => {
     await team.createChannel('beta')
 
     const host = createAhpHost({ board: team })
-    const [c1Transport, h1Transport] = createMemoryTransportPair()
-    const [c2Transport, h2Transport] = createMemoryTransportPair()
+    const [c1Transport, h1Transport] = InMemoryTransport.pair()
+    const [c2Transport, h2Transport] = InMemoryTransport.pair()
     host.connect(h1Transport)
     host.connect(h2Transport)
 
-    const client1 = createAhpClient({ transport: c1Transport, clientId: 'c1' })
-    const client2 = createAhpClient({ transport: c2Transport, clientId: 'c2' })
+    const client1 = new AhpClient(c1Transport)
+    const client2 = new AhpClient(c2Transport)
+    client1.connect()
+    client2.connect()
 
-    const init1 = await client1.initialize({ initialSubscriptions: [AHP_ROOT_URI] })
-    expect(init1.protocolVersion).toBe('1.1.0')
+    const init1 = await client1.initialize({
+      clientId: 'c1',
+      protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+      initialSubscriptions: [AHP_ROOT_URI],
+    })
+    expect(init1.protocolVersion).toBe('1.0.0')
     expect(init1.serverInfo?.name).toBe('@vercel/board')
-    expect((client1.getState<RootState>(AHP_ROOT_URI))?.activeSessions).toBe(2)
+    expect((init1.snapshots[0]?.state as RootState).activeSessions).toBe(2)
 
-    await client2.initialize({ initialSubscriptions: [AHP_ROOT_URI] })
+    await client2.initialize({
+      clientId: 'c2',
+      protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+      initialSubscriptions: [AHP_ROOT_URI],
+    })
 
     // Pagination on listSessions
-    const page1 = await client1.listSessions({ limit: 1 })
+    const page1 = await client1.request('listSessions', { channel: AHP_ROOT_URI, limit: 1 })
     expect(page1.items).toHaveLength(1)
     expect(page1.nextCursor).toBeTruthy()
-    const page2 = await client1.listSessions({ limit: 1, cursor: page1.nextCursor })
+    const page2 = await client1.request('listSessions', {
+      channel: AHP_ROOT_URI,
+      limit: 1,
+      cursor: page1.nextCursor,
+    })
     expect(page2.items).toHaveLength(1)
     expect(page2.items[0]!.resource).not.toBe(page1.items[0]!.resource)
 
     // Subscribe to existing session & chat
     const alphaUri = sessionUri('alpha')
-    const { snapshot: sessionSnap } = await client1.subscribe<SessionState>(alphaUri)
-    expect(sessionSnap.state.chats).toHaveLength(1)
-    expect(sessionSnap.state.chats[0]!.resource).toBe(chatUri(rootMsg.id))
+    const { result: sessionSub } = await client1.subscribe(alphaUri)
+    const sessionState = sessionSub.snapshot!.state as SessionState
+    expect(sessionState.chats).toHaveLength(1)
+    expect(sessionState.chats[0]!.resource).toBe(chatUri(rootMsg.id))
 
     const threadUri = chatUri(rootMsg.id)
-    const { snapshot: chatSnap } = await client1.subscribe<ChatState>(threadUri)
-    expect(chatSnap.state.turns.map((t) => t.message.text)).toEqual(['First thread in alpha', 'Existing reply'])
+    const { result: chatSub1, subscription: chatSub1Stream } = await client1.subscribe(threadUri)
+    let chat1State = chatSub1.snapshot!.state as ChatState
+    expect(chat1State.turns.map((t) => t.message.text)).toEqual(['First thread in alpha', 'Existing reply'])
 
-    // Missing session/chat returns AHP error codes
+    void (async () => {
+      for await (const ev of chatSub1Stream) {
+        if (ev.type === 'action') {
+          chat1State = chatReducer(chat1State, ev.params.action as ChatAction)
+        }
+      }
+    })()
+
+    // Missing session/chat returns canonical AHP error codes
     await expect(client1.subscribe(sessionUri('does-not-exist'))).rejects.toMatchObject({
       code: AhpErrorCodes.SessionNotFound,
     })
@@ -202,126 +167,149 @@ describe('createAhpHost + createAhpClient on board()', () => {
 
     // client2 watches root/sessionAdded when client1 creates a session
     const addedSessions: SessionSummary[] = []
-    client2.onNotification((method, params) => {
-      if (method === 'root/sessionAdded') addedSessions.push(params.summary as SessionSummary)
-    })
+    const rootSub2 = client2.attachSubscription(AHP_ROOT_URI)
+    void (async () => {
+      for await (const ev of rootSub2) {
+        if (ev.type === 'sessionAdded') addedSessions.push(ev.params.summary)
+      }
+    })()
 
-    const created = await client1.createSession({ channel: sessionUri('gamma') })
-    expect(created.resource).toBe(sessionUri('gamma'))
+    await client1.request('createSession', { channel: sessionUri('gamma') })
     await waitFor(
       () => addedSessions,
       (list) => list.some((s) => s.resource === sessionUri('gamma')),
     )
-    await expect(client1.createSession({ channel: sessionUri('gamma') })).rejects.toMatchObject({
+    await expect(client1.request('createSession', { channel: sessionUri('gamma') })).rejects.toMatchObject({
       code: AhpErrorCodes.SessionAlreadyExists,
     })
 
-    // Both clients subscribe to the thread; client1 dispatches chat/turnStarted → writes to board & updates client2 once
-    await client2.subscribe<ChatState>(threadUri)
-    client1.dispatchAction(threadUri, {
-      type: 'chat/turnStarted',
+    // client2 subscribes to thread; client1 dispatches chat/turnStarted → writes to board & updates client2 once
+    const { result: chatSub2, subscription: chatSub2Stream } = await client2.subscribe(threadUri)
+    let chat2State = chatSub2.snapshot!.state as ChatState
+    void (async () => {
+      for await (const ev of chatSub2Stream) {
+        if (ev.type === 'action') {
+          chat2State = chatReducer(chat2State, ev.params.action as ChatAction)
+        }
+      }
+    })()
+
+    client1.dispatch(threadUri, {
+      type: 'chat/turnStarted' as ActionType.ChatTurnStarted,
       turnId: 'turn-from-c1',
       startedAt: new Date().toISOString(),
-      message: { text: 'Hello from client1', origin: { kind: 'user' } },
+      message: { text: 'Hello from client1', origin: { kind: 'user' as MessageKind.User } },
     })
 
     await waitFor(
-      () => client2.getState<ChatState>(threadUri)?.turns.map((t) => t.message.text) ?? [],
+      () => chat2State.turns.map((t) => t.message.text),
       (texts) => texts.includes('Hello from client1'),
     )
-    // Verify it actually wrote to the underlying board thread and did not double-emit
     const boardThread = await team.thread(rootMsg.id)
     expect(boardThread.replies.map((r) => r.text)).toEqual(['Existing reply', 'Hello from client1'])
-    expect(client2.getState<ChatState>(threadUri)?.turns.filter((t) => t.message.text === 'Hello from client1')).toHaveLength(1)
+    expect(chat2State.turns.filter((t) => t.message.text === 'Hello from client1')).toHaveLength(1)
 
     // External board write streams live to subscribed AHP clients
     await team.reply(rootMsg.id, 'External board reply')
     await waitFor(
-      () => client1.getState<ChatState>(threadUri)?.turns.map((t) => t.message.text) ?? [],
+      () => chat1State.turns.map((t) => t.message.text),
       (texts) => texts.includes('External board reply'),
     )
 
-    client1.close()
-    client2.close()
-    host.close()
+    await client1.shutdown()
+    await client2.shutdown()
+    await host.close()
   })
 
-  it('supports reconnect replay within buffer and falls back to snapshot when buffer overflows', async () => {
+  it('supports reconnect on a fresh connection (replay within buffer, snapshot fallback on overflow)', async () => {
     const team = testBoard()
     const rootMsg = await team.post('ops', 'Incident thread')
-
-    const host = createAhpHost({ board: team, maxReplaySize: 2 })
-    const [c1T, h1T] = createMemoryTransportPair()
-    host.connect(h1T)
-
-    const client = createAhpClient({ transport: c1T, clientId: 'reconnector' })
-    await client.initialize({ initialSubscriptions: [AHP_ROOT_URI] })
     const cUri = chatUri(rootMsg.id)
-    await client.subscribe<ChatState>(cUri)
-    const seqBefore = client.lastSeenServerSeq
 
-    // Unsubscribe temporarily so we miss the next action, then reconnect with lastSeenServerSeq
-    client.unsubscribe(cUri)
+    // Overflow case: maxReplaySize = 2 -> snapshot fallback
+    const hostSmall = createAhpHost({ board: team, maxReplaySize: 2 })
+    const [c1T, h1T] = InMemoryTransport.pair()
+    hostSmall.connect(h1T)
+
+    const client1 = new AhpClient(c1T)
+    client1.connect()
+    const init1 = await client1.initialize({
+      clientId: 'reconnector-1',
+      protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+      initialSubscriptions: [AHP_ROOT_URI],
+    })
+    const seqBefore = init1.serverSeq
+    await client1.shutdown()
+
     await team.reply(rootMsg.id, 'Missed while offline')
-    await waitFor(() => host.serverSeq, (s) => s > seqBefore)
+    await waitFor(() => hostSmall.serverSeq, (s) => s > seqBefore)
 
-    // Replay case (2 envelopes for one reply: turnStarted + turnComplete, fits in maxReplaySize: 2? session/chatUpdated is a 3rd)
-    // With maxReplaySize: 2, 3 actions overflow the buffer -> snapshot fallback!
-    const reconnected = await client.reconnect([cUri, chatUri('nonexistent')])
+    // Fresh transport reconnects directly without initialize
+    const [c1FreshT, h1FreshT] = InMemoryTransport.pair()
+    hostSmall.connect(h1FreshT)
+    const client1Fresh = new AhpClient(c1FreshT)
+    client1Fresh.connect()
+
+    const reconnected = await client1Fresh.reconnect({
+      clientId: 'reconnector-1',
+      lastSeenServerSeq: seqBefore,
+      subscriptions: [cUri, chatUri('nonexistent')],
+    })
     expect(reconnected.type).toBe('snapshot')
-    expect(reconnected.missing).toEqual([chatUri('nonexistent')])
-    expect(client.getState<ChatState>(cUri)?.turns.map((t) => t.message.text)).toContain('Missed while offline')
-
-    client.close()
-    host.close()
-
-    // Now test exact replay with a larger replay buffer by dropping incoming frames during an outage
-    const host2 = createAhpHost({ board: team, maxReplaySize: 50 })
-    const [rawC2T, h2T] = createMemoryTransportPair()
-    let dropIncoming = false
-    const flakyC2T: AhpTransport = {
-      send: (m) => rawC2T.send(m),
-      onMessage: (fn) => rawC2T.onMessage((m) => { if (!dropIncoming) fn(m) }),
-      onClose: (fn) => rawC2T.onClose(fn),
-      close: () => rawC2T.close(),
+    if (reconnected.type === 'snapshot') {
+      const snap = reconnected.snapshots.find((s) => s.resource === cUri)?.state as ChatState
+      expect(snap.turns.map((t) => t.message.text)).toContain('Missed while offline')
     }
-    host2.connect(h2T)
+    await client1Fresh.shutdown()
+    await hostSmall.close()
 
-    const client2 = createAhpClient({ transport: flakyC2T, clientId: 'reconnector-2' })
-    await client2.initialize({ initialSubscriptions: [AHP_ROOT_URI] })
-    await client2.subscribe<ChatState>(cUri)
-    const seq2 = client2.lastSeenServerSeq
+    // Replay case: maxReplaySize = 50 -> exact action replay + missing channel reporting on fresh connection
+    const hostLarge = createAhpHost({ board: team, maxReplaySize: 50 })
+    const [c2T, h2T] = InMemoryTransport.pair()
+    hostLarge.connect(h2T)
 
-    dropIncoming = true
+    const client2 = new AhpClient(c2T)
+    client2.connect()
+    const init2 = await client2.initialize({
+      clientId: 'reconnector-2',
+      protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+      initialSubscriptions: [AHP_ROOT_URI],
+    })
+    const { result: sub2 } = await client2.subscribe(cUri)
+    let chat2State = sub2.snapshot!.state as ChatState
+    const seq2 = Math.max(init2.serverSeq, sub2.snapshot!.fromSeq)
+    await client2.shutdown()
+
     await team.reply(rootMsg.id, 'Replayed reply')
-    await waitFor(() => host2.serverSeq, (s) => s > seq2)
-    dropIncoming = false
+    await waitFor(() => hostLarge.serverSeq, (s) => s > seq2)
 
-    const replayed = await client2.reconnect([cUri])
+    const [c2FreshT, h2FreshT] = InMemoryTransport.pair()
+    hostLarge.connect(h2FreshT)
+    const client2Fresh = new AhpClient(c2FreshT)
+    client2Fresh.connect()
+
+    const replayed = await client2Fresh.reconnect({
+      clientId: 'reconnector-2',
+      lastSeenServerSeq: seq2,
+      subscriptions: [cUri, chatUri('nonexistent')],
+    })
     expect(replayed.type).toBe('replay')
     if (replayed.type === 'replay') {
-      expect(replayed.actions.some((a) => a.action.type === 'chat/turnStarted')).toBe(true)
+      expect(replayed.missing).toEqual([chatUri('nonexistent')])
+      for (const env of replayed.actions) {
+        if (env.channel === cUri) {
+          chat2State = chatReducer(chat2State, env.action as ChatAction)
+        }
+      }
     }
-    expect(client2.getState<ChatState>(cUri)?.turns.map((t) => t.message.text)).toContain('Replayed reply')
+    expect(chat2State.turns.map((t) => t.message.text)).toContain('Replayed reply')
 
-    // Also verify reconnect works directly on a brand-new transport without calling initialize first
-    const [freshClientT, freshHostT] = createMemoryTransportPair()
-    host2.connect(freshHostT)
-    const freshClient = createAhpClient({ transport: freshClientT, clientId: 'reconnector-2' })
-    const freshReconnect = await freshClient.reconnect([cUri])
-    expect(freshReconnect.type).toBe('replay')
-    if (freshReconnect.type === 'replay') {
-      expect(freshReconnect.actions.length).toBeGreaterThan(0)
-    }
-
-    freshClient.close()
-    client2.close()
-    host2.close()
+    await client2Fresh.shutdown()
+    await hostLarge.close()
   })
 })
 
 describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
-  /** Minimal external AHP agent host harness for testing the client bridge end-to-end. */
   function createMockExternalAhpHost() {
     const sUri = sessionUri('agent-session-1')
     const cUri = chatUri('agent-chat-1')
@@ -332,16 +320,25 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
 
     const sendAction = (channel: string, action: Record<string, unknown>) => {
       if (!transport || !subs.has(channel)) return
-      const env: ActionEnvelope = { channel, action: action as ActionEnvelope['action'], serverSeq: ++seq }
-      const notif: JsonRpcNotification<'action', ActionEnvelope> = { jsonrpc: '2.0', method: 'action', params: env }
-      transport.send(notif)
+      const env: ActionEnvelope = {
+        channel,
+        action: action as unknown as StateAction,
+        serverSeq: ++seq,
+        origin: undefined,
+      }
+      const notif: JsonRpcNotification = {
+        jsonrpc: '2.0',
+        method: 'action',
+        params: env as unknown as Record<string, unknown>,
+      }
+      void transport.send(notif)
     }
 
     const sessionSummary: SessionSummary = {
       resource: sUri,
       provider: 'copilot',
       title: 'Pre-merge check',
-      status: SessionStatus.Idle,
+      status: STATUS_IDLE,
       createdAt: '2026-01-01T00:00:00.000Z',
       modifiedAt: '2026-01-01T00:00:00.000Z',
     }
@@ -353,92 +350,89 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
       sendAction,
       attach(t: AhpTransport) {
         transport = t
-        t.onMessage((msg: JsonRpcMessage) => {
-          if ('id' in msg && 'method' in msg) {
-            const req = msg as JsonRpcRequest
-            const params = req.params as Record<string, unknown>
-            if (req.method === 'initialize') {
-              const initSubs = (params.initialSubscriptions as string[] | undefined) ?? []
-              for (const u of initSubs) subs.add(u)
-              t.send({
-                jsonrpc: '2.0',
-                id: req.id,
-                result: {
-                  protocolVersion: '1.1.0',
-                  serverSeq: seq,
-                  snapshots: initSubs.includes(AHP_ROOT_URI)
-                    ? [{ resource: AHP_ROOT_URI, state: { agents: [] }, fromSeq: seq }]
-                    : [],
-                },
-              })
-            } else if (req.method === 'listSessions') {
-              t.send({ jsonrpc: '2.0', id: req.id, result: { items: [sessionSummary] } })
-            } else if (req.method === 'subscribe') {
-              const ch = params.channel as string
-              subs.add(ch)
-              if (ch === sUri) {
-                t.send({
+        void (async () => {
+          for (;;) {
+            const frame = await t.recv()
+            if (frame === null) break
+            const msg = decodeFrame(frame)
+            if ('id' in msg && 'method' in msg) {
+              const req = msg as JsonRpcRequest
+              const params = req.params as Record<string, unknown>
+              if (req.method === 'initialize') {
+                const initSubs = (params.initialSubscriptions as string[] | undefined) ?? []
+                for (const u of initSubs) subs.add(u)
+                void t.send({
                   jsonrpc: '2.0',
                   id: req.id,
                   result: {
-                    snapshot: {
-                      resource: sUri,
-                      fromSeq: seq,
-                      state: {
-                        ...sessionSummary,
-                        lifecycle: 'ready',
-                        activeClients: [],
-                        chats: [
-                          {
-                            resource: cUri,
-                            title: 'Pre-merge check',
-                            status: SessionStatus.Idle,
-                            modifiedAt: '2026-01-01T00:00:00.000Z',
-                          },
-                        ],
-                      } satisfies SessionState,
-                    },
+                    protocolVersion: '1.0.0',
+                    serverSeq: seq,
+                    snapshots: initSubs.includes(AHP_ROOT_URI)
+                      ? [{ resource: AHP_ROOT_URI, state: { agents: [] }, fromSeq: seq }]
+                      : [],
                   },
                 })
-              } else if (ch === cUri) {
-                t.send({
-                  jsonrpc: '2.0',
-                  id: req.id,
-                  result: {
-                    snapshot: {
-                      resource: cUri,
-                      fromSeq: seq,
-                      state: {
+              } else if (req.method === 'listSessions') {
+                void t.send({ jsonrpc: '2.0', id: req.id, result: { items: [sessionSummary] } })
+              } else if (req.method === 'subscribe') {
+                const ch = params.channel as string
+                subs.add(ch)
+                if (ch === sUri) {
+                  const state: SessionState = {
+                    provider: 'copilot',
+                    title: 'Pre-merge check',
+                    status: STATUS_IDLE,
+                    lifecycle: LIFECYCLE_READY,
+                    activeClients: [],
+                    chats: [
+                      {
                         resource: cUri,
                         title: 'Pre-merge check',
-                        status: SessionStatus.Idle,
+                        status: STATUS_IDLE,
                         modifiedAt: '2026-01-01T00:00:00.000Z',
-                        turns: [],
-                      } satisfies ChatState,
-                    },
-                  },
+                      },
+                    ],
+                  }
+                  void t.send({
+                    jsonrpc: '2.0',
+                    id: req.id,
+                    result: { snapshot: { resource: sUri, fromSeq: seq, state } },
+                  })
+                } else if (ch === cUri) {
+                  const state: ChatState = {
+                    resource: cUri,
+                    title: 'Pre-merge check',
+                    status: STATUS_IDLE,
+                    modifiedAt: '2026-01-01T00:00:00.000Z',
+                    turns: [],
+                  }
+                  void t.send({
+                    jsonrpc: '2.0',
+                    id: req.id,
+                    result: { snapshot: { resource: cUri, fromSeq: seq, state } },
+                  })
+                }
+              } else {
+                void t.send({
+                  jsonrpc: '2.0',
+                  id: req.id,
+                  error: { code: JsonRpcErrorCodes.MethodNotFound, message: `Unknown method: ${req.method}` },
                 })
               }
-            } else {
-              t.send({
-                jsonrpc: '2.0',
-                id: req.id,
-                error: { code: JsonRpcErrorCodes.MethodNotFound, message: `Unknown method: ${req.method}` },
-              })
+            } else if ('method' in msg && msg.method === 'dispatchAction') {
+              const p = msg.params as { channel: string; action: Record<string, unknown> }
+              dispatched.push(p)
             }
-          } else if ('method' in msg && msg.method === 'dispatchAction') {
-            const p = msg.params as { channel: string; action: Record<string, unknown> }
-            dispatched.push(p)
           }
-        })
+        })()
       },
     }
   }
 
-  it('mirrors AHP turns and tool approvals to board and dispatches board replies back to AHP', async () => {
+  it('mirrors AHP turns and tool approvals to board without reposting prompts and dispatches board replies back', async () => {
     const team = testBoard()
     const extHost = createMockExternalAhpHost()
-    const [clientT, hostT] = createMemoryTransportPair()
+    const [clientT, hostT] = InMemoryTransport.pair()
     extHost.attach(hostT)
 
     const bridge = await bridgeAhpToBoard({
@@ -448,7 +442,7 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
       profile: 'copilot',
     })
 
-    // 1. External AHP host streams a turn that pauses for tool confirmation
+    // 1. External AHP host starts a turn and pauses for tool confirmation
     extHost.sendAction(extHost.cUri, {
       type: 'chat/turnStarted',
       turnId: 't1',
@@ -459,19 +453,17 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
       type: 'chat/responsePart',
       turnId: 't1',
       part: {
-        type: 'toolCall',
-        id: 'part-tc-1',
+        kind: 'toolCall',
         toolCall: {
           status: 'pending-confirmation',
           toolCallId: 'tc-1',
           toolName: 'run_tests',
           displayName: 'Run tests',
-          intention: 'Run npm test -- chat',
+          invocationMessage: 'Run npm test -- chat',
         },
       },
     })
 
-    // Bridge creates a board thread and posts the approval prompt
     const threadId = (await waitFor(
       () => bridge.threadForChat(extHost.cUri),
       (id) => typeof id === 'string',
@@ -481,18 +473,25 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
       (replies) => replies.some((r) => r.includes('Approval requested: Run tests')),
     )
 
-    // 2. A human replies "approve" on the board thread → bridge dispatches chat/toolCallConfirmed
+    // 2. Human replies "approve" on the board → bridge dispatches canonical chat/toolCallConfirmed
     await team.reply(threadId, 'approve')
     await waitFor(
       () => extHost.dispatched,
-      (list) => list.some((d) => d.action.type === 'chat/toolCallConfirmed' && d.action.approved === true && d.action.toolCallId === 'tc-1'),
+      (list) =>
+        list.some(
+          (d) =>
+            d.action.type === 'chat/toolCallConfirmed' &&
+            d.action.approved === true &&
+            d.action.confirmed === 'user-action' &&
+            d.action.toolCallId === 'tc-1',
+        ),
     )
 
-    // 3. External AHP host streams markdown response and completes the turn → bridge posts it on the board
+    // 3. External AHP host streams markdown response and completes the turn
     extHost.sendAction(extHost.cUri, {
       type: 'chat/responsePart',
       turnId: 't1',
-      part: { type: 'markdown', id: 'md-1', content: 'All 42 ' },
+      part: { kind: 'markdown', id: 'md-1', content: 'All 42 ' },
     })
     extHost.sendAction(extHost.cUri, {
       type: 'chat/delta',
@@ -503,7 +502,7 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
     extHost.sendAction(extHost.cUri, {
       type: 'chat/turnComplete',
       turnId: 't1',
-      state: 'complete',
+      duration: 1200,
     })
 
     await waitFor(
@@ -511,11 +510,11 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
       (replies) => replies.includes('All 42 chat reducer tests passed.'),
     )
 
-    // The turn's original prompt was already posted as the thread root during approval — must not be reposted as a reply
+    // Original prompt was posted as the thread root during approval — must not be reposted as a reply
     const repliesAfterApproval = (await team.thread(threadId)).replies.map((r) => r.text)
     expect(repliesAfterApproval).not.toContain('Run the reducer tests before I merge.')
 
-    // 4. A human sends a follow-up reply on the board → bridge dispatches chat/turnStarted to the AHP host
+    // 4. Human sends a follow-up reply on the board → bridge dispatches chat/turnStarted to the AHP host
     await team.reply(threadId, 'Great, now tag the release.')
     await waitFor(
       () => extHost.dispatched,
@@ -527,13 +526,13 @@ describe('bridgeAhpToBoard (external AHP agent host <-> board)', () => {
         ),
     )
 
-    // Ensure the bridge's own board messages never echoed back to the AHP host as user turns
+    // Bridge's own replies must never echo back as user turns
     expect(
       extHost.dispatched.filter(
         (d) => d.action.type === 'chat/turnStarted' && (d.action.message as { text: string }).text.includes('42'),
       ),
     ).toHaveLength(0)
 
-    bridge.close()
+    await bridge.close()
   })
 })

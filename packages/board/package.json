@@ -114,6 +114,7 @@
     "@chat-adapter/github": "^4.41.1",
     "@chat-adapter/linear": "^4.41.1",
     "@chat-adapter/slack": "^4.41.1",
+    "@microsoft/agent-host-protocol": "^1.1.0",
     "@vercel/blob": "^2.8.0",
     "@vercel/connect": "^2.3.4",
     "@vercel/queue": "*",
@@ -128,6 +129,7 @@
     "@chat-adapter/telegram": "4.41.1",
     "@chat-adapter/tests": "^4.41.1",
     "@electric-sql/pglite": "0.3.15",
+    "@microsoft/agent-host-protocol": "^1.1.0",
     "@types/node": "^26.6.3",
     "@types/pg": "8.15.5",
     "@types/react": "^19.3.0",
@@ -164,6 +166,9 @@
       "optional": true
     },
     "@chat-adapter/slack": {
+      "optional": true
+    },
+    "@microsoft/agent-host-protocol": {
       "optional": true
     },
     "@vercel/blob": {

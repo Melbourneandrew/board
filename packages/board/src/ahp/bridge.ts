@@ -1,19 +1,23 @@
-import type { BoardEventView } from '../api/routes.ts'
-import type { BoardClient, ProfileOption } from '../client/client.ts'
-import { createAhpClient, type AhpClient } from './client.ts'
 import {
-  AHP_ROOT_URI,
-  type ActionEnvelope,
-  type AhpTransport,
-  type AhpUri,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  chatReducer,
+  type ActionType,
   type ChatAction,
+  type ChatResponsePartAction,
   type ChatState,
+  type MessageKind,
   type ResponsePart,
-  type RootSessionAddedParams,
-  type SessionAction,
+  type SessionChatAddedAction,
   type SessionState,
   type SessionSummary,
-} from './protocol.ts'
+  type ToolCallCancellationReason,
+  type ToolCallConfirmationReason,
+  type URI,
+} from '@microsoft/agent-host-protocol'
+import { AhpClient, type AhpTransport, type ClientEvent } from '@microsoft/agent-host-protocol/client'
+import type { BoardEventView } from '../api/routes.ts'
+import type { BoardClient, ProfileOption } from '../client/client.ts'
+import { AHP_ROOT_URI } from './uris.ts'
 
 export type AhpBridgeBoard = Pick<BoardClient, 'post' | 'reply' | 'events'> & {
   as?: (profile: ProfileOption) => Pick<BoardClient, 'post' | 'reply'>
@@ -22,7 +26,7 @@ export type AhpBridgeBoard = Pick<BoardClient, 'post' | 'reply' | 'events'> & {
 export type AhpBridgeOptions = {
   /** Board handle to mirror AHP sessions/chats into and read user replies from. */
   board: AhpBridgeBoard
-  /** Transport connected to the external AHP agent host. */
+  /** Any `@microsoft/agent-host-protocol` `AhpTransport` connected to the external AHP agent host. */
   transport: AhpTransport
   /** Target board channel name, or a mapper from each AHP session to a board channel. */
   channel: string | ((session: SessionSummary) => string)
@@ -35,11 +39,11 @@ export type AhpBridgeOptions = {
 export type AhpBoardBridge = {
   readonly client: AhpClient
   /** Returns the board thread ID mapped to an AHP chat URI, if any. */
-  threadForChat(chatUri: AhpUri): string | undefined
+  threadForChat(chatUri: URI): string | undefined
   /** Returns the AHP chat URI mapped to a board thread ID, if any. */
-  chatForThread(threadId: string): AhpUri | undefined
-  /** Stops the board event stream and closes the AHP client. */
-  close(): void
+  chatForThread(threadId: string): URI | undefined
+  /** Stops the board event stream and shuts down the AHP client. */
+  close(): Promise<void>
 }
 
 type PendingConfirmation = {
@@ -50,9 +54,9 @@ type PendingConfirmation = {
 function extractResponseText(parts: readonly ResponsePart[]): string {
   const chunks: string[] = []
   for (const part of parts) {
-    if (part.type === 'markdown' && part.content) {
+    if (part.kind === 'markdown' && part.content) {
       chunks.push(part.content)
-    } else if (part.type === 'error') {
+    } else if (part.kind === 'error') {
       chunks.push(`error: ${part.error.message}`)
     }
   }
@@ -75,34 +79,34 @@ function parseApprovalReply(text: string): { approved: boolean; reason?: string 
 }
 
 /**
- * Connects an external AHP agent host to a `board()` handle:
+ * Connects an external AHP agent host to a `board()` handle using the official
+ * `@microsoft/agent-host-protocol` client and reducers:
  * - AHP completed turns and tool confirmation prompts are mirrored into board threads.
  * - Replies on those board threads dispatch `chat/turnStarted` or `chat/toolCallConfirmed` back to the AHP host.
  */
 export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBoardBridge> {
   const writer = options.profile !== undefined && options.board.as ? options.board.as(options.profile) : options.board
-  const client = createAhpClient({
-    transport: options.transport,
-    ...(options.clientId ? { clientId: options.clientId } : {}),
-  })
+  const client = new AhpClient(options.transport)
+  client.connect()
 
   const resolveChannel = (session: SessionSummary): string =>
     typeof options.channel === 'function' ? options.channel(session) : options.channel
 
-  const sessionSummaries = new Map<AhpUri, SessionSummary>()
-  const chatToSession = new Map<AhpUri, AhpUri>()
-  const chatToThread = new Map<AhpUri, string>()
-  const threadToChat = new Map<string, AhpUri>()
+  const sessionSummaries = new Map<URI, SessionSummary>()
+  const chatStates = new Map<URI, ChatState>()
+  const chatToSession = new Map<URI, URI>()
+  const chatToThread = new Map<URI, string>()
+  const threadToChat = new Map<string, URI>()
   const pendingConfirmations = new Map<string, PendingConfirmation>()
   const postedTurnPrompts = new Set<string>()
   const bridgeMessageIds = new Set<string>()
   const pendingBridgeReplies = new Map<string, number>()
-  const subscribedSessions = new Set<AhpUri>()
-  const subscribedChats = new Set<AhpUri>()
+  const subscribedSessions = new Set<URI>()
+  const subscribedChats = new Set<URI>()
 
   // Serialize per-chat board writes so thread creation never races with replies.
-  const chatQueues = new Map<AhpUri, Promise<void>>()
-  const enqueueChat = (chat: AhpUri, task: () => Promise<void>) => {
+  const chatQueues = new Map<URI, Promise<void>>()
+  const enqueueChat = (chat: URI, task: () => Promise<void>) => {
     const prev = chatQueues.get(chat) ?? Promise.resolve()
     const next = prev.then(task, task)
     chatQueues.set(chat, next)
@@ -144,7 +148,7 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     return false
   }
 
-  async function ensureThreadForChat(chat: AhpUri, initialText: string, turnId?: string): Promise<string> {
+  async function ensureThreadForChat(chat: URI, initialText: string, turnId?: string): Promise<string> {
     const existing = chatToThread.get(chat)
     if (existing) return existing
     const sUri = chatToSession.get(chat)
@@ -168,12 +172,15 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     return posted.id
   }
 
-  async function subscribeChat(sUri: AhpUri, cUri: AhpUri) {
+  async function subscribeChat(sUri: URI, cUri: URI) {
     chatToSession.set(cUri, sUri)
     if (subscribedChats.has(cUri)) return
     subscribedChats.add(cUri)
     try {
-      await client.subscribe<ChatState>(cUri)
+      const { result } = await client.subscribe(cUri)
+      if (result.snapshot) {
+        chatStates.set(cUri, result.snapshot.state as ChatState)
+      }
     } catch {
       subscribedChats.delete(cUri)
     }
@@ -184,43 +191,56 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     if (subscribedSessions.has(summary.resource)) return
     subscribedSessions.add(summary.resource)
     try {
-      const { snapshot } = await client.subscribe<SessionState>(summary.resource)
-      for (const chat of snapshot.state.chats) {
-        await subscribeChat(summary.resource, chat.resource)
+      const { result } = await client.subscribe(summary.resource)
+      if (result.snapshot) {
+        const sessionState = result.snapshot.state as SessionState
+        for (const chat of sessionState.chats) {
+          await subscribeChat(summary.resource, chat.resource)
+        }
       }
     } catch {
       subscribedSessions.delete(summary.resource)
     }
   }
 
-  const offNotif = client.onNotification((method, params) => {
-    if (method === 'root/sessionAdded') {
-      const p = params as unknown as RootSessionAddedParams
-      if (p.summary) void subscribeSession(p.summary)
-    }
-  })
+  const abort = new AbortController()
+  const eventsStream = client.events()
 
-  const offAction = client.onAction((envelope: ActionEnvelope) => {
-    const { channel, action } = envelope
+  const handleClientEvent = (ev: ClientEvent) => {
+    if (ev.event.type === 'sessionAdded') {
+      void subscribeSession(ev.event.params.summary)
+      return
+    }
+    if (ev.event.type !== 'action') return
+
+    const { channel, action } = ev.event.params
 
     if (action.type === 'session/chatAdded') {
-      const a = action as Extract<SessionAction, { type: 'session/chatAdded' }>
-      void subscribeChat(channel, a.chat.resource)
+      const a = action as SessionChatAddedAction
+      void subscribeChat(channel, a.summary.resource)
       return
     }
 
+    const prevChat = chatStates.get(channel)
+    if (prevChat) {
+      const nextChat = chatReducer(prevChat, action as ChatAction)
+      chatStates.set(channel, nextChat)
+    }
+
     if (action.type === 'chat/responsePart') {
-      const a = action as Extract<ChatAction, { type: 'chat/responsePart' }>
-      if (a.part.type === 'toolCall' && a.part.toolCall.status === 'pending-confirmation') {
+      const a = action as ChatResponsePartAction
+      if (a.part.kind === 'toolCall' && a.part.toolCall.status === 'pending-confirmation') {
         const tc = a.part.toolCall
         void enqueueChat(channel, async () => {
-          const state = client.getState<ChatState>(channel)
+          const state = chatStates.get(channel)
           const title = state?.activeTurn?.message.text || state?.title || `AHP chat ${channel}`
           const threadId = await ensureThreadForChat(channel, title, a.turnId)
           pendingConfirmations.set(threadId, { turnId: a.turnId, toolCallId: tc.toolCallId })
           const lines = [
             `Approval requested: ${tc.displayName} (${tc.toolName})`,
-            ...(tc.intention ? [tc.intention] : []),
+            ...(tc.invocationMessage
+              ? [typeof tc.invocationMessage === 'string' ? tc.invocationMessage : tc.invocationMessage.markdown]
+              : []),
             'Reply "approve" or "deny".',
           ]
           await replyAsBridge(threadId, lines.join('\n'))
@@ -231,16 +251,18 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
 
     if (action.type === 'chat/turnComplete' || action.type === 'chat/error') {
       const turnId = (action as { turnId: string }).turnId
-      const state = client.getState<ChatState>(channel)
+      const state = chatStates.get(channel)
       const turn = state?.turns.find((t) => t.id === turnId)
       if (!turn) return
       const responseText = extractResponseText(turn.responseParts)
       void enqueueChat(channel, async () => {
         const hadThread = chatToThread.has(channel)
         const turnKey = `${channel}\0${turnId}`
-        const threadId = await ensureThreadForChat(channel, turn.message.text || state?.title || `AHP chat ${channel}`, turnId)
-        // If the thread already existed and this turn's prompt wasn't already posted (e.g. as the thread root
-        // during an earlier approval prompt) and didn't originate from the board, mirror the prompt once.
+        const threadId = await ensureThreadForChat(
+          channel,
+          turn.message.text || state?.title || `AHP chat ${channel}`,
+          turnId,
+        )
         if (hadThread && !postedTurnPrompts.has(turnKey) && !turn.message._meta?.boardMessageId && turn.message.text) {
           postedTurnPrompts.add(turnKey)
           await replyAsBridge(threadId, turn.message.text)
@@ -250,15 +272,30 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
         }
       })
     }
+  }
+
+  void (async () => {
+    try {
+      for await (const ev of eventsStream) {
+        if (abort.signal.aborted) break
+        handleClientEvent(ev)
+      }
+    } catch {
+      // Client shut down.
+    }
+  })()
+
+  await client.initialize({
+    clientId: options.clientId ?? `board-ahp-${Math.random().toString(36).slice(2, 10)}`,
+    protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+    initialSubscriptions: [AHP_ROOT_URI],
   })
 
-  await client.initialize({ initialSubscriptions: [AHP_ROOT_URI] })
-  const sessions = await client.listSessions()
+  const sessions = await client.request('listSessions', { channel: AHP_ROOT_URI })
   for (const summary of sessions.items) {
     await subscribeSession(summary)
   }
 
-  const abort = new AbortController()
   const handleBoardEvent = (event: BoardEventView) => {
     if (event.type !== 'message.posted') return
     const msg = event.message
@@ -273,24 +310,35 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
       const decision = parseApprovalReply(msg.text)
       if (decision) {
         pendingConfirmations.delete(rootId)
-        client.dispatchAction(chat, {
-          type: 'chat/toolCallConfirmed',
-          turnId: pending.turnId,
-          toolCallId: pending.toolCallId,
-          approved: decision.approved,
-          ...(decision.reason ? { reason: decision.reason } : {}),
-        })
+        if (decision.approved) {
+          client.dispatch(chat, {
+            type: 'chat/toolCallConfirmed' as ActionType.ChatToolCallConfirmed,
+            turnId: pending.turnId,
+            toolCallId: pending.toolCallId,
+            approved: true,
+            confirmed: 'user-action' as ToolCallConfirmationReason.UserAction,
+          })
+        } else {
+          client.dispatch(chat, {
+            type: 'chat/toolCallConfirmed' as ActionType.ChatToolCallConfirmed,
+            turnId: pending.turnId,
+            toolCallId: pending.toolCallId,
+            approved: false,
+            reason: 'denied' as ToolCallCancellationReason.Denied,
+            ...(decision.reason ? { reasonMessage: decision.reason } : {}),
+          })
+        }
         return
       }
     }
 
-    client.dispatchAction(chat, {
-      type: 'chat/turnStarted',
+    client.dispatch(chat, {
+      type: 'chat/turnStarted' as ActionType.ChatTurnStarted,
       turnId: msg.id,
       startedAt: msg.createdAt,
       message: {
         text: msg.text,
-        origin: { kind: 'user' },
+        origin: { kind: 'user' as MessageKind.User },
         _meta: { boardMessageId: msg.id, by: msg.by.actor, channel: msg.channel },
       },
     })
@@ -311,11 +359,9 @@ export async function bridgeAhpToBoard(options: AhpBridgeOptions): Promise<AhpBo
     client,
     threadForChat: (chat) => chatToThread.get(chat),
     chatForThread: (threadId) => threadToChat.get(threadId),
-    close() {
+    async close() {
       abort.abort()
-      offNotif()
-      offAction()
-      client.close()
+      await client.shutdown()
     },
   }
 }

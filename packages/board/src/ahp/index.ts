@@ -1,4 +1,3 @@
-export * from './protocol.ts'
+export { AHP_ROOT_URI, sessionUri, chatUri, parseAhpUri, type ParsedAhpUri } from './uris.ts'
 export { createAhpHost, type AhpConnection, type AhpHost, type AhpHostOptions } from './host.ts'
-export { createAhpClient, type AhpClient, type AhpClientOptions } from './client.ts'
-export { bridgeAhpToBoard, type AhpBoardBridge, type AhpBridgeOptions } from './bridge.ts'
+export { bridgeAhpToBoard, type AhpBoardBridge, type AhpBridgeBoard, type AhpBridgeOptions } from './bridge.ts'
