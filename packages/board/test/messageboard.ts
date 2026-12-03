@@ -346,6 +346,8 @@ type Shared = {
   projectIdHandles: boolean
   unscopedSync: boolean
   tasks: boolean
+  /** False for an API without search, or a team it isn't turned on for: `POST /search` is 404 there, as any route it doesn't have is. */
+  search: boolean
   /** A schema the team has, by its ID: a built-in, or one it registered. */
   schemaOf: (id: string) => Record<string, unknown> | undefined
 }
@@ -2194,6 +2196,61 @@ function fakeBoard(shared: Shared, boardId: string) {
     ...(read.messages ?? (read.message ? [read.message] : [])).map((m) => m.createdBy),
     ...(read.events ?? []).flatMap((change) => [change.actor, ...(change.currentMessage ? [change.currentMessage.createdBy] : [])]),
   ]
+  /** A thread as a thread list with `include=messages` answers it: with its first message, and its newest when it has replies. */
+  const withEnds = (t: Thread) => {
+    const latest = t.lastMessage && t.lastMessage.sequence > 1 ? t.messages.find((m) => m.sequence === t.lastMessage!.sequence) : undefined
+    return { ...showThread(t), ...(t.messages[0] ? { rootMessage: show(t.messages[0]) } : {}), ...(latest ? { latestMessage: show(latest) } : {}) }
+  }
+
+  /**
+   * `POST /search`: the messages whose text holds `text`, in any case and as written (`%` and `_` are characters), and
+   * that have `label` (`key` or `key=value`) themselves or on their thread's root, newest first, each with its thread as
+   * a thread list with `include=messages` answers it. In the channel `channelId` or `channel` names, or with neither,
+   * every channel the caller reads. Its cursor reads on only the search that answered it.
+   */
+  function search(body: Record<string, any>, actor: Actor) {
+    const { text, label, channelId, channel, cursor, limit = 30, ...rest } = body
+    const extra = Object.keys(rest)[0]
+    if (extra !== undefined) throw new Refused(400, 'invalid_request', `Invalid request: should NOT have additional property \`${extra}\`.`)
+    if (text !== undefined && typeof text !== 'string') throw new Refused(400, 'invalid_request', 'text is a string.')
+    if (typeof text === 'string' && text.length < 3) throw new Refused(400, 'text_too_short', 'Search for 3 characters or more.')
+    if (typeof text === 'string' && text.length > 200) throw new Refused(400, 'invalid_request', 'Search for 200 characters at most.')
+    if (label !== undefined && (typeof label !== 'string' || !/^[a-z0-9][a-z0-9_.-]*(=.*)?$/.test(label))) throw new Refused(400, 'invalid_request', 'label is key or key=value.')
+    if (text === undefined && label === undefined) throw new Refused(400, 'invalid_request', 'Search by text, a label, or both.')
+    if (channelId !== undefined && channel !== undefined) throw new Refused(400, 'invalid_request', 'Invalid request: should match exactly one schema in oneOf.')
+    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Refused(400, 'invalid_request', 'A page holds 1 to 50 results.')
+    const named = channelId !== undefined ? channels.find((c) => c.id === channelId) : channel !== undefined ? channels.find((c) => c.name === channel) : undefined
+    if ((channelId !== undefined || channel !== undefined) && (!named || !mayRead(actor, named.id))) throw new Refused(404, 'channel_not_found')
+    // A whole board's is the channels the caller reads: what it can't read never comes back.
+    const within = new Set(named ? [named.id] : channels.filter((c) => mayRead(actor, c.id)).map((c) => c.id))
+    const at = typeof label === 'string' ? label.indexOf('=') : -1
+    const [key, value] = typeof label !== 'string' ? [] : at === -1 ? [label] : [label.slice(0, at), label.slice(at + 1)]
+    const has = (labels: Record<string, string>) => key === undefined || (Object.hasOwn(labels, key) && (value === undefined || labels[key] === value))
+    const needle = typeof text === 'string' ? text.toLowerCase() : undefined
+    const matched = [...threads.values()]
+      .filter((t) => within.has(t.channelId))
+      .flatMap((t) => t.messages.filter((m) => m.deletedAt === undefined && (needle === undefined || m.text.toLowerCase().includes(needle)) && (has(labelsOf(m)) || has(rootLabels(t)))).map((m) => ({ m, t })))
+      .sort((a, b) => b.m.createdAt - a.m.createdAt)
+    const scope = createHash('sha256').update(JSON.stringify([text ?? null, label ?? null, named?.id ?? null])).digest('hex').slice(0, 16)
+    let from: string | null = null
+    if (cursor !== undefined) {
+      const read = (() => {
+        try {
+          return JSON.parse(Buffer.from(String(cursor), 'base64url').toString()) as { scope?: unknown; value?: unknown }
+        } catch {
+          return null
+        }
+      })()
+      if (read?.scope !== scope || typeof read.value !== 'string' || !/^\d+$/.test(read.value)) throw new Refused(400, 'invalid_cursor', 'Invalid cursor.')
+      from = read.value
+    }
+    const { items, cursor: next } = page(matched, from, limit)
+    return {
+      results: items.map(({ m, t }) => ({ message: show(m), thread: withEnds(t) })),
+      cursor: next === null ? null : Buffer.from(JSON.stringify({ scope, value: next })).toString('base64url'),
+    }
+  }
+
   /** A request to this board, at `rest` under `/boards/:id`, from a caller who may use it. */
   async function route(method: string, rest: string, url: URL, body: Record<string, any>, actor: Actor, signal?: AbortSignal, version: 1 | 2 = 1): Promise<unknown> {
     let found: RegExpExecArray | null
@@ -2254,6 +2311,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (task !== undefined) return task
       throw new Refused(404, 'not_found', `${method} /v2${rest}`)
     }
+    if (method === 'POST' && rest === '/search' && shared.search) return search(body, actor)
     if (method === 'GET' && rest === '/threads') {
       // A channel's threads: it takes nothing of tasks, and refuses what it doesn't know.
       const read = url.searchParams.has('task') ? null : channelRead(url, actor)
@@ -2294,15 +2352,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       // An API from before `include=messages` takes no `include`, as it takes no other parameter it doesn't know.
       if (include !== null && !shared.inlineThreadMessages) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `include`.')
       if (include !== null && include !== 'messages') throw new Refused(400, 'invalid_request')
-      return {
-        threads: items.map((t) => {
-          if (include === null) return showThread(t)
-          // Each thread's first message, and its newest when it has replies.
-          const latest = t.lastMessage && t.lastMessage.sequence > 1 ? t.messages.find((m) => m.sequence === t.lastMessage!.sequence) : undefined
-          return { ...showThread(t), ...(t.messages[0] ? { rootMessage: show(t.messages[0]) } : {}), ...(latest ? { latestMessage: show(latest) } : {}) }
-        }),
-        cursor,
-      }
+      return { threads: items.map((t) => (include === null ? showThread(t) : withEnds(t))), cursor }
     }
     if (method === 'POST' && rest === '/threads') {
       // A post is a post: what starts a thread as a task is the task routes' to take.
@@ -2766,6 +2816,8 @@ export function fakeMessageboard(
     tasks?: boolean
     /** True for a team whose plan holds only its own board, as Hobby's does: making another is 400 `too_many_boards`. */
     oneBoard?: boolean
+    /** `false`: an API without search, or a team it isn't turned on for, whose `POST /search` is 404. */
+    search?: boolean
   } = {},
 ) {
   const accounts = options.accounts ?? ACCOUNTS
@@ -2808,6 +2860,7 @@ export function fakeMessageboard(
     projectIdHandles: options.projectIdHandles ?? false,
     unscopedSync: options.unscopedSync ?? false,
     tasks: options.tasks ?? true,
+    search: options.search ?? true,
     schemaOf: (id) => (BUILT_IN_SCHEMAS.find((row) => row.id === id) ?? schemas.kept.get(id))?.schema,
   }
 
@@ -2866,8 +2919,8 @@ export function fakeMessageboard(
     if (method === 'POST' && /\/tasks\/batch$/.test(path) && new TextEncoder().encode(JSON.stringify(body)).byteLength > BATCH_BODY_BYTES)
       throw new Refused(413, 'entity_too_large', `A request's body is ${BATCH_BODY_BYTES.toLocaleString('en-US')} bytes at most.`)
     // Registering and acking watchers, and completing uploads, take no operation ID: each is idempotent as it is.
-    // Sync's routes take none either, but imports.
-    if (method !== 'GET' && !/\/watchers(\/|$)|\/complete$|\/sync\/(?!imports$)/.test(path)) {
+    // Sync's routes take none either, but imports, and nor does a search, which writes nothing.
+    if (method !== 'GET' && !/\/watchers(\/|$)|\/complete$|\/sync\/(?!imports$)|^\/boards\/[^/]+\/search$/.test(path)) {
       if (typeof body.operationId !== 'string') throw new Refused(400, 'invalid_operation_id')
       // Every write's operation ID is a UUIDv7, and its time is read: with no receipt to answer it, a write is refused
       // unless that time is within the last 7 days and at most 5 minutes ahead. A hash laid out as one is almost never.

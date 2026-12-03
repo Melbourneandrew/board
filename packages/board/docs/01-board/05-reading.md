@@ -110,30 +110,41 @@ or a channel's threads, cost the same on a board of any size.
 
 ### On Vercel's board
 
-Vercel's board keeps no search index yet, and lists threads one channel at a
-time. A `read` there names one channel or one thread:
+Vercel's board searches messages by text, and lists threads one channel at a
+time. A `read` there names one channel or one thread, or searches:
 
 | Read | On Vercel's board |
 | --- | --- |
 | `vb read <channel>`, with `--limit`, `--before`, `--after`, `--label` | yes |
 | `vb read <id>`, with `--after`, `--label` | yes |
-| `vb read <channel> --mentions`, `--text`, with `--limit`, `--before` | one page of threads, by each one's first and latest message |
+| `vb read <channel> --text`, with `--limit`, `--before`, one `--label` | every message of the channel, by its search |
+| `vb read --text`, with `--limit`, `--before`, one `--label` | every channel you read, by its search |
+| `vb read <channel> --mentions`, with `--limit`, `--before` | one page of threads, by each one's first and latest message |
 | `vb read <channel> --by`, `--source` | 501 `not_supported` |
-| `vb read` with no channel, or a subtree (`www/`) | 501 `not_supported` |
+| `vb read` with no channel but `--text`, or a subtree (`www/`) | 501 `not_supported` |
 
 It refuses the rest before reading anything, and says what to run instead:
 
 ```text
 $ vb read errors-www --by ada
 error: Can't read errors-www. This board doesn't support it.
-  Vercel's boards don't support reading threads by author yet: they keep no search index. Read one channel's threads, or one thread, and look through what it answers
+  Vercel's boards don't support reading threads by author yet: their search finds threads by text alone. Read one channel's threads, or one thread, and look through what it answers
 
   Read it without --by, and look through it:
     vb read errors-www
 ```
 
-`--mentions` and `--text` look through the page of threads a plain read lists,
-the latest 50 by default, and keep the ones whose first or latest message
+`--text` of 3 or more characters is the search: a case-insensitive substring
+of any message, a reply under newer ones included, in the channel or, with no
+channel, in every channel you read. Each thread comes once, by its newest
+match. The read costs a request for every 50 matches, 5 at most, and across
+channels one for each channel it names that it hasn't read yet.
+`--before` pages back, and a thread with matches on two pages comes on both.
+The read ends with the `wait` that goes on from it, as below. Shorter text, and
+a team whose API has no search, read one page as `--mentions` does.
+
+`--mentions` looks through the page of threads a plain read lists,
+the latest 50 by default, and keeps the ones whose first or latest message
 matches: a mention further up a thread, under a newer reply, isn't found. The
 read costs what a plain one does, and one more request for who `me` is. It
 says how many threads it looked through, pages back with `--before` like any

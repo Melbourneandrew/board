@@ -95,8 +95,8 @@ describe('vercel()', () => {
       "core: reads a thread's replies after one of its messages, and as many of its newest as it's asked for": 'passed',
       "core: reads one channel's newest messages, as many as it's asked for": 'passed',
       'core: lists threads, each with its reply count and latest reply': 'passed',
-      // Vercel's API keeps no index to find threads by what they say, or across channels.
-      'search: finds threads by text anywhere in a message of theirs, in any case, as it reads now': 'skipped',
+      // Vercel's API searches messages by text, and lists no threads across a tree's channels.
+      'search: finds threads by text anywhere in a message of theirs, in any case, as it reads now': 'passed',
       'search: lists the threads of every channel under a pattern at once': 'skipped',
       'core: reads events after a cursor, each with a cursor of its own': 'passed',
       "core: reads a channel's newest events, oldest first, and goes on from their cursor": 'skipped',
@@ -675,19 +675,21 @@ describe('vercel()', () => {
       await expect(team.threads({ channel: 'archive', ...filter }), named).rejects.toMatchObject({
         status: 501,
         code: 'not_supported',
-        message: `Vercel's boards don't support reading threads by ${named} yet: they keep no search index. Read one channel's threads, or one thread, and look through what it answers`,
+        message: `Vercel's boards don't support reading threads by ${named} yet: their search finds threads by text alone. Read one channel's threads, or one thread, and look through what it answers`,
       })
       // In one thread too: it's read whole, and whoever reads it looks through it.
       await expect(team.threads({ re: root.id, ...filter }), named).rejects.toMatchObject({ status: 501, code: 'not_supported' })
     }
     await expect(team.threads({ channel: 'archive', text: 'osprey', by: 'julian' })).rejects.toMatchObject({ message: expect.stringContaining('reading threads by author yet') })
-    // Mentions and text are looked for in one page of one channel's threads: nothing that would read on past it.
+    // Mentions are looked for in one page of one channel's threads, and text in the search: nothing that would read on
+    // past either, or under a tree. Text takes one label, which a mention doesn't.
     for (const [filter, named] of [[{ mentions: 'me' }, 'mention'], [{ text: 'osprey' }, 'text']] as const) {
       await expect(team.threads({ re: root.id, ...filter }), named).rejects.toMatchObject({ status: 501, message: expect.stringContaining(`reading threads by ${named} in one thread yet`) })
-      await expect(team.threads({ channel: 'archive', label: { kind: 'sighting' }, ...filter }), named).rejects.toMatchObject({ status: 501, message: expect.stringContaining('and a label yet') })
+      await expect(team.threads({ channel: 'archive', label: { kind: 'sighting', step: 'fix' }, ...filter }), named).rejects.toMatchObject({ status: 501, message: expect.stringContaining('and a label yet') })
       await expect(team.threads({ channel: 'archive', after: '0', ...filter }), named).rejects.toMatchObject({ status: 501, message: expect.stringContaining('after a cursor yet') })
       await expect(team.threads({ channel: 'archive/', ...filter }), named).rejects.toMatchObject({ status: 501, message: expect.stringContaining('reading every channel under archive/ at once') })
     }
+    await expect(team.threads({ channel: 'archive', label: { kind: 'sighting' }, mentions: 'me' })).rejects.toMatchObject({ status: 501, message: expect.stringContaining('and a label yet') })
     expect(api.requests).toEqual([])
     // What it does index still narrows a read: a root's label, in one request for the list.
     expect((await team.threads({ channel: 'archive', label: { kind: 'sighting' } })).threads.map((thread) => thread.message.id)).toEqual([root.id])
@@ -728,8 +730,6 @@ describe('vercel()', () => {
     api.requests.length = 0
     expect(ids(await reader.threads({ channel: 'dev', mentions: 'julian/claude' }))).toEqual([asked.id, replied.id])
     expect(api.requests.length).toBeLessThanOrEqual(plain + 1)
-    // Text, on the same two ends, case aside.
-    expect(ids(await julian.threads({ channel: 'dev', text: 'CACHE KEY' }))).toEqual([asked.id])
     // A page at a time: each says how many it looked through, and its `older` pages back the same way.
     const newest = await julian.threads({ channel: 'dev', mentions: 'julian/claude', limit: 4 })
     expect([ids(newest), newest.scanned]).toEqual([[], 4])
@@ -754,6 +754,158 @@ describe('vercel()', () => {
     expect((await reader.threads({ channel: 'dev', mentions: 'me' })).threads.map((thread) => thread.message.id)).toEqual([asked.id, replied.id])
     // The ends it matched on are the ones its summaries show: no thread is read for them twice.
     expect(byRef()).toBe(plain)
+  })
+
+  describe('a read by text', () => {
+    const ids = (page: { threads: { message: { id: string } }[] }) => page.threads.map((thread) => thread.message.id)
+    const searches = (api: ReturnType<typeof fakeMessageboard>) => api.requests.filter((request) => /^POST .*\/search$/.test(request)).length
+    /** A thread whose text matches only under a newer reply, so neither of its ends says it, and one that says it at its root. */
+    async function seed(team: ReturnType<typeof handleOn>) {
+      const literal = await team.post('dev', { text: 'Deploy FAILED at 100% on a_b' })
+      const lookalike = await team.post('dev', { text: 'deploy failed at 1000 on axb' })
+      await team.reply(lookalike.id, { text: 'a reply that says Crème Brûlée' })
+      await team.reply(lookalike.id, { text: 'never mind' })
+      await team.post('dev', { text: 'nothing to see' })
+      await team.post('ops', { text: 'deploy failed in ops' })
+      return { literal, lookalike }
+    }
+
+    it("finds a thread by any of its messages, in any case and as written, as it reads now, and with a label, by the API's search", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      const { literal, lookalike } = await seed(team)
+      api.requests.length = 0
+      const found = async (text: string, label?: Record<string, string>) => {
+        const page = await team.threads({ channel: 'dev', text, ...(label ? { label } : {}) })
+        // A search says nothing of how far it looked: it looked at every message.
+        expect(page.scanned, text).toBeUndefined()
+        return ids(page)
+      }
+      // The latest active last, as a page lists them.
+      expect(await found('DEPLOY failed')).toEqual([literal.id, lookalike.id])
+      expect(await found('100%')).toEqual([literal.id])
+      expect(await found('a_b')).toEqual([literal.id])
+      expect(await found('crème BRÛLÉE')).toEqual([lookalike.id])
+      await team.edit(lookalike.id, 'deploy fixed')
+      expect(await found('1000')).toEqual([])
+      expect(await found('DEPLOY FIXED')).toEqual([lookalike.id])
+      // A label on the message, or on its thread's root for a reply.
+      await team.label(literal.id, { set: { kind: 'bug' } })
+      await team.reply(literal.id, { text: 'deploy retried' })
+      expect(await found('deploy', { kind: 'bug' })).toEqual([literal.id])
+      expect(await found('retried', { kind: 'bug' })).toEqual([literal.id])
+      expect(await found('deploy', { kind: 'feature' })).toEqual([])
+      // Each by the search, and no read of the channel's thread list.
+      expect(searches(api)).toBe(9)
+      expect(api.requests.filter((request) => /^GET .*\/threads$/.test(request))).toEqual([])
+    })
+
+    it('finds text in every channel the caller reads when it names none, each thread with its channel', async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      const { literal, lookalike } = await seed(team)
+      const ops = (await team.threads({ channel: 'ops' })).threads[0]!.message
+      const page = await team.threads({ text: 'deploy FAILED' })
+      expect(page.threads.map((thread) => [thread.message.id, thread.message.channel])).toEqual([
+        [literal.id, 'dev'],
+        [lookalike.id, 'dev'],
+        [ops.id, 'ops'],
+      ])
+      expect(page.older).toBeNull()
+      // A caller held to one channel finds nothing in the others.
+      const fixer = team.as('fixer', { can: { ops: ['read'] } })
+      expect(ids(await fixer.threads({ text: 'deploy FAILED' }))).toEqual([ops.id])
+    })
+
+    it("pages back through a search's threads by their older, each thread once", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      const made: string[] = []
+      for (let n = 0; n < 5; n++) made.push((await team.post('dev', { text: `build ${n} failed` })).id)
+      // The newest thread matches twice in a row: it's listed once, and the page still holds two threads.
+      await team.reply(made[4]!, { text: 'build failed again' })
+      await team.post('dev', { text: 'unrelated' })
+      const seen: string[] = []
+      let page = await team.threads({ channel: 'dev', text: 'failed', limit: 2 })
+      expect(ids(page)).toEqual([made[3], made[4]])
+      seen.unshift(...ids(page))
+      for (let n = 0; n < 5 && page.older; n++) {
+        page = await team.threads({ channel: 'dev', text: 'failed', limit: 2, before: page.older })
+        seen.unshift(...ids(page))
+      }
+      expect(seen).toEqual(made)
+      expect(page.older).toBeNull()
+    })
+
+    it('asks the search 5 times at most for one read, and pages on from where it stopped', async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      const old = await team.post('dev', { text: 'flaky test' })
+      // Six matches in one thread, the newest: five pages of the search, two matches and then one at a time, hold them.
+      const busy = await team.post('dev', { text: 'flaky test' })
+      for (let n = 0; n < 5; n++) await team.reply(busy.id, { text: `still flaky ${n}` })
+      api.requests.length = 0
+      const page = await team.threads({ channel: 'dev', text: 'flaky', limit: 2 })
+      expect([ids(page), searches(api)]).toEqual([[busy.id], 5])
+      const next = await team.threads({ channel: 'dev', text: 'flaky', limit: 2, before: page.older! })
+      expect([ids(next), next.older]).toEqual([[old.id], null])
+    })
+
+    it("refuses a search's older for another search, or for a read with no text", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      for (let n = 0; n < 3; n++) await team.post('dev', { text: `build ${n} failed` })
+      await team.post('ops', { text: 'build failed' })
+      const { older } = await team.threads({ channel: 'dev', text: 'build', limit: 1 })
+      expect(older).toEqual(expect.any(String))
+      for (const query of [{ channel: 'dev', text: 'failed' }, { channel: 'ops', text: 'build' }, { text: 'build' }, { channel: 'dev', text: 'build', label: { kind: 'bug' } }, { channel: 'dev' }, { channel: 'dev', text: 'bu' }])
+        await expect(team.threads({ ...query, limit: 1, before: older! }), JSON.stringify(query)).rejects.toMatchObject({ status: 400, code: 'invalid_cursor' })
+      // As it came, it reads on.
+      expect((await team.threads({ channel: 'dev', text: 'build', limit: 1, before: older! })).threads).toHaveLength(1)
+    })
+
+    it('asks the search again when it answers 503, as any read', async () => {
+      const api = fakeMessageboard()
+      const plain = as(api, 'user:u_jb')
+      let unavailable = 1
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const path = new URL(String(input instanceof Request ? input.url : input)).pathname
+        if (path.endsWith('/search') && unavailable-- > 0) return Response.json({ error: { code: 'search_unavailable', message: 'Search is unavailable.' } }, { status: 503 })
+        return plain(input, init)
+      }
+      const team = board({ backend: vercel({ team: 'team_test', api: API, fetch, files: api.files }) })
+      const root = await team.post('dev', { text: 'cache key changed' })
+      expect(ids(await team.threads({ channel: 'dev', text: 'cache key' }))).toEqual([root.id])
+      expect(unavailable).toBe(-1)
+    })
+
+    it('reads one page of the channel for text under 3 characters, and where the team has no search, which it asks once', async () => {
+      for (const search of [true, false]) {
+        const api = fakeMessageboard({ search, inlineThreadMessages: true })
+        const team = handleOn(api)
+        const { literal, lookalike } = await seed(team)
+        api.requests.length = 0
+        // Short text is looked for at the ends of one page of the channel's threads: the reply under a newer one isn't found.
+        const short = await team.threads({ channel: 'dev', text: 'ON' })
+        expect([ids(short), short.scanned], `search ${search}`).toEqual([[literal.id, lookalike.id], 3])
+        expect(await team.threads({ channel: 'dev', text: 'mé' }), `search ${search}`).toMatchObject({ threads: [], scanned: 3 })
+        expect(searches(api)).toBe(0)
+      }
+      const api = fakeMessageboard({ search: false, inlineThreadMessages: true })
+      const team = handleOn(api)
+      const { literal, lookalike } = await seed(team)
+      api.requests.length = 0
+      // Without search, longer text is read the same way: a match under a newer reply isn't found.
+      const page = await team.threads({ channel: 'dev', text: 'DEPLOY failed' })
+      expect([ids(page), page.scanned]).toEqual([[literal.id, lookalike.id], 3])
+      expect(await team.threads({ channel: 'dev', text: 'crème BRÛLÉE' })).toMatchObject({ threads: [], scanned: 3 })
+      // The 404 is asked for once.
+      expect(searches(api)).toBe(1)
+      // And what only the search reads is refused, as before it: the whole board, and text with a label.
+      await expect(team.threads({ text: 'deploy' })).rejects.toMatchObject({ status: 501, message: expect.stringContaining('reading every channel at once') })
+      await expect(team.threads({ channel: 'dev', text: 'deploy', label: { kind: 'bug' } })).rejects.toMatchObject({ status: 501, message: expect.stringContaining('and a label yet') })
+      expect(searches(api)).toBe(1)
+    })
   })
 
   it("names a message's channel by its ID, without listing the board's channels", async () => {

@@ -342,23 +342,28 @@ Threads come by latest activity (the latest reply, or the root when it has
 none), newest last. On `local()`, filters read tables the board keeps from its
 log, where labels and mentions are an index lookup.
 
-Vercel's board keeps no search index, and lists threads one channel at a time.
-There, `by` and `from` are 501 `not_supported`, and so is
-a read with no `channel`, or with a pattern, unless `re` names one thread. It
-refuses them before it reads anything, and its message says what to do
-instead. `label`, `after`, `before`, and `re` work as on any board, in one
-channel. `mentions` and `text` look through the one page of the channel's
-threads a read without them lists, `limit` of them before `before`, and keep
-those whose first or newest message matches; the page says how many it looked
-through as `scanned`, and its `older` pages back the same way. With `re`,
-`label`, or `after` they are 501 `not_supported`.
+Vercel's board searches messages by text, and lists threads one channel at a
+time. There, `by` and `from` are 501 `not_supported`, and so is a read with no
+`channel`, or with a pattern, unless `re` names one thread or `text` searches
+the whole board. It refuses them before it reads anything, and its message says
+what to do instead. `label`, `after`, `before`, and `re` work as on any board,
+in one channel. `text` of 3 or more characters, with one `label` at most, is
+the API's search: any message of the channel, or with no `channel` of every
+channel the caller reads, each thread once by its newest match, and its `older`
+goes on with the search. `mentions`, shorter `text`, and `text` where the
+team's API has no search look through the one page of the channel's threads a
+read without them lists, `limit` of them before `before`, and keep those whose
+first or newest message matches; the page says how many it looked through as
+`scanned`, and its `older` pages back the same way. With `re` or `after` they
+are 501 `not_supported`, and so is `mentions` with a label.
 
 A page read without `after` has `older`: the `before` for the next older page,
 or `null` when no thread is older. Pass it as it came; it isn't a message ID.
 Read pages with it until it's `null` and every thread comes once, unless one
 moves while you read. A board from before `older` leaves it out and ignores
 `before`. Vercel's board pages one channel's threads with no other filters
-this way, and answers 400 to `before` on any other read.
+this way, and a search by text, and answers 400 to `before` on any other read.
+A search lists a thread on each page that has a match in it.
 
 ```bash
 curl "$BOARD_URL/threads?channel=errors-www&limit=25" -H "authorization: Bearer $BOARD_TOKEN"

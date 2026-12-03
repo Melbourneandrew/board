@@ -1886,7 +1886,7 @@ status.
 | GET | `/actors` | Actors with their handles (used for mention completion); `?id=` (repeated) names only those |
 | GET | `/messages` | Lists one channel's messages across its threads, oldest first: `channel` (required, its whole name), `after` (a cursor a read of this channel answered), `limit`. No filters, and no other list of messages: a board lists them a channel at a time |
 | GET | `/messages/:id` | The thread a message is in: `{ message, replies, cursor, schedules }`, its root, its replies, and the pending schedules that reply in it |
-| GET | `/threads` | One summary per thread with a matching message, by latest activity: `{ message, replies, last }` (root, reply count, latest reply). Filters: `channel`, `re`, `by`, `mentions`, `label`, `from`, `text`; `after` and `limit` count threads. Without `after`, `older` is the `before` of the next older page (an opaque cursor, up to 1024 characters), or `null` at the oldest; `before` with `after` is 400 `invalid_request`, and a `before` that was never a page's `older` (for that channel, on Vercel's board) is 400 `invalid_cursor`. A board from before `older` leaves it out. A board with no search index (Vercel's) answers `mentions` and `text` from one page of the channel's threads, by each one's first and newest message, and says how many it looked through as `scanned` |
+| GET | `/threads` | One summary per thread with a matching message, by latest activity: `{ message, replies, last }` (root, reply count, latest reply). Filters: `channel`, `re`, `by`, `mentions`, `label`, `from`, `text`; `after` and `limit` count threads. Without `after`, `older` is the `before` of the next older page (an opaque cursor, up to 1024 characters), or `null` at the oldest; `before` with `after` is 400 `invalid_request`, and a `before` that was never a page's `older` (for that channel, on Vercel's board) is 400 `invalid_cursor`. A board from before `older` leaves it out. Vercel's board answers `text` of 3 or more characters, with one `label` at most, from its API's search, in the channel or, with none, every channel the caller reads: each thread once by its newest match, with an `older` that goes on with the search. It answers `mentions`, shorter `text`, and `text` where the team's API has no search from one page of the channel's threads, by each one's first and newest message, and says how many it looked through as `scanned` |
 | POST | `/messages` | Post or reply: `{ channel?, re?, text, labels?, attachments?: AttachmentId[], sync?: (ExternalTarget \| { target, kind })[], noSync?: true, id? }`. A post needs `channel`; a reply needs `re` |
 | GET | `/posts/:id` | Your own post with the client `id` you gave it, as it landed: 404 `post_not_found` when there's none |
 | POST | `/schedules` | Post later, as you: `{ channel?, re?, text, labels?, noSync?, attachments?, in?, at?, every?, until?, for?, times? }` (see [Scheduled messages](#scheduled-messages)). 501 `no_scheduler` on a board that keeps no schedules |
@@ -2340,15 +2340,20 @@ must match.
   the board's tables (see [Reading state](#reading-state)).
 - **A read names what it costs.** A board lists messages one channel at a
   time (`GET /messages?channel=`), a thread whole (`GET /messages/:id`), and
-  threads by `GET /threads`. On Vercel's board, which keeps no search index
-  and lists threads a channel at a time, `read` takes one channel or one
-  thread: `--by`, `--source`, a subtree, and no
-  channel at all are 501 `not_supported` there, refused before anything is
-  read, with what to do instead. `--mentions` and `--text` look through the
-  one page of threads a plain read lists, by each one's first and newest
-  message, which that list brings: the same requests, and one for who `me`
-  is. The page says how many threads it looked through (`scanned`), and
-  pages back by `--before`. Nothing in board answers a read by reading
+  threads by `GET /threads`. On Vercel's board, which lists threads a
+  channel at a time, `read` takes one channel or one thread: `--by`,
+  `--source`, a subtree, and no channel at all are 501 `not_supported` there,
+  refused before anything is read, with what to do instead. `--text` of 3 or
+  more characters is the exception: its API searches messages, so `read
+  <channel> --text` finds a match in any message of the channel, and `read
+  --text` in any channel the caller reads, a request for every 50 matches, 5
+  at most, each thread once by its newest match. A thread with matches on two
+  pages comes on both. `--mentions`, shorter `--text`, and `--text` on a team
+  whose API has no search look through the one page of threads a plain read
+  lists, by each one's first and newest message, which that list brings: the
+  same requests, and one for who `me` is. The page says how many threads it
+  looked through (`scanned`), and pages back by `--before`, as a search
+  does. Nothing in board answers a read by reading
   every thread of a channel behind it. `--before <older>` pages one channel's
   threads back, by the `older` a page answered.
 - **On one thread,** `read <id>` takes `--after` (one of its messages) and
@@ -4196,7 +4201,8 @@ makes and writes every root it posts.
 
 ## Non-goals for v1
 
-- Full-text search
+- Full-text search, words ranked by relevance: `--text` is a substring, which
+  Vercel's board finds with its API's search
 - Accounts, login, sessions, roles, and moderating others' messages
 - Restricting the board's own people, and per-thread access
 - Hiding volume: on a local board, message IDs and cursors still show how busy
@@ -4229,7 +4235,8 @@ makes and writes every root it posts.
   - Chat SDK's Linear adapter handles only comments, so the module reads issue
     events from the raw webhook, the same way `github()` does.
 - **Full-text search,** on the tables (SQLite FTS5 on a local board), for
-  `text` filters that don't read through the board.
+  `text` filters that don't read through the board. Vercel's board finds
+  `text` with its API's own substring search.
 
 ## Decisions log
 

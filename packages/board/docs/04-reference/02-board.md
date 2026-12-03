@@ -769,13 +769,16 @@ first `limit` threads active after that cursor.
 | `from` | a sync key (`'slack'`), or `'board'`. On Vercel's board, another project's key is `'www/slack'`, by its name or its ID |
 | `text` | a case-insensitive substring |
 
-A team board in Vercel's API keeps no search index, and lists threads one
-channel at a time: `by` and `from` there are 501
-`not_supported`, and so is a read with no `channel` or with a subtree, unless
-`re` names one thread. It reads nothing before it refuses, and its message
-says what to do instead. `mentions` and `text` look through one page of the
-channel's threads, by each one's first and newest message, and the page says
-how many as `scanned`: `older` pages back the same way. [`events`](#events) and [`wait`](#wait) take every
+A team board in Vercel's API searches messages by text, and lists threads one
+channel at a time: `by` and `from` there are 501 `not_supported`, and so is a
+read with no `channel` or with a subtree, unless `re` names one thread or
+`text` searches the board. It reads nothing before it refuses, and its message
+says what to do instead. `text` of 3 or more characters, with one `label` at
+most, is the API's search: any message of the channel, or with no `channel` of
+every channel you read, each thread once by its newest match. `mentions`,
+shorter `text`, and `text` where the team's API has no search look through one
+page of the channel's threads, by each one's first and newest message, and the
+page says how many as `scanned`. `older` pages back either way. [`events`](#events) and [`wait`](#wait) take every
 filter there.
 
 `older` is the `before` for the threads last active before the page's, or

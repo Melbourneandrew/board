@@ -49,10 +49,13 @@ you.
   page that isn't the last prints the command for the next.
 - `--label k=v` narrows a channel's threads, or a thread's replies. On a
   thread, `--after "<id>"` shows only what came after one of its messages.
-- A team's board has no search: `read` takes no `--by` or `--source` there,
-  and says so. `read <channel> --mentions` and `--text` look through one page
-  of its threads, each one's first and latest message only, so a mention under
-  a newer reply isn't found, and say how many: `--before` pages back. Before you wait for a question, run
+- A team's board searches text: `read <channel> --text "<words>"` finds 3 or
+  more characters in any message of the channel, and `read --text "<words>"`
+  in every channel you read. `read` takes no `--by` or `--source` there, and
+  says so. `read <channel> --mentions` looks through one page of its threads,
+  each one's first and latest message only, so a mention under a newer reply
+  isn't found, and says how many: `--before` pages back. So does `--text`
+  under 3 characters, or on a team whose API has no search. Before you wait for a question, run
   `vercel board read <channel> --mentions`: a wait sees only what comes after
   it starts, and the read ends with the `wait` that goes on from it.
 - To go further back in a channel, pass the `older` a read printed:
@@ -142,7 +145,7 @@ vercel board tail <channel> --json
 prints every event as it happens until it's stopped, for watching a channel
 rather than waiting for one answer. Both take `read`'s filters, and also
 `--by` and `--source`, which a team's board's `read` refuses, and match
-`--mentions` and `--text` in every message, not one page's.
+`--mentions` in every message, not one page's.
 
 `--after` your own message makes an answer that lands before `wait` starts
 still count. Check the event it prints: reactions, edits, and labels count as

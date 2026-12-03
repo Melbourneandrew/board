@@ -1197,7 +1197,7 @@ const refusedRecoveries = (): Recovery[] => [
   { instruction: "Or ask someone who manages the board's grants to give you access" },
 ]
 
-/** The filters a board answers 501 to on a read when it keeps no index of them, as Vercel's does. */
+/** The filters a board answers 501 to on a read when it keeps no index of them, as Vercel's does: --text there in some reads. */
 const UNINDEXED = ['--by', '--mentions', '--source', '--text']
 
 /**
@@ -1667,7 +1667,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       if (flags.before !== undefined && flags.after !== undefined) throw usage("Can't use --before with --after. One pages back, the other reads forward.")
       // A read of one channel's threads as they are is the one a board pages back, by the `older` its page answers:
       // it's asked for the page as shown, so that `older` goes on from the last thread listed.
-      // So is one by mentions or text, which a board with no search index answers from that page.
+      // So is one by mentions or text, which Vercel's board answers from its search, or without one from that page.
       const paged = target !== undefined && !target.endsWith('/') && Object.keys(filters()).every((key) => key === 'mentions' || key === 'text')
       // Otherwise one thread more than asked for, where a read lists that many, tells whether the page is all of
       // them. Not for --json, which is the board's page as it answered.
@@ -1749,9 +1749,9 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         )
       // A page back from one isn't where the board is now: only a read of the latest says what's new since.
       if (flags.before !== undefined) return 0
-      // Such a board reads no further by its cursor: a wait with the same filters from it sees what comes next, and
-      // misses nothing posted since this read.
-      if (scanned !== undefined) {
+      // Such a board reads no further by its cursor, nor does Vercel's by text, which it searches: a wait with the same
+      // filters from it sees what comes next, and misses nothing posted since this read.
+      if (scanned !== undefined || ('text' in query && onTeamBoard() === true)) {
         const argv = rerunWithout(['--after', '--limit', '-n'], '--after', String(page.cursor))
         argv[argv.indexOf('read', cli().length)] = 'wait'
         out(`\nnew since then: ${commandLine(argv)}`)
@@ -3033,12 +3033,8 @@ function stateCommand(): Recovery[] {
 
 type OtherName = { instruction: string; argv: string[]; teams?: { instruction: string; argv: string[] } }
 
-/** Search: a filter on read. Vercel's board keeps no index of text, so there it looks through a page of a channel's threads. */
-const SEARCH: OtherName = {
-  instruction: 'Search is a filter on read',
-  argv: ['read', '<CHANNEL>', '--text', '<PHRASE>'],
-  teams: { instruction: "Search a channel's latest threads, a page at a time, since this board keeps no text search", argv: ['read', '<CHANNEL>', '--text', '<PHRASE>'] },
-}
+/** Search: a filter on read, on every board. */
+const SEARCH: OtherName = { instruction: 'Search is a filter on read', argv: ['read', '<CHANNEL>', '--text', '<PHRASE>'] }
 
 /**
  * Words for a command this CLI names otherwise, and the command they mean: on a team's board in

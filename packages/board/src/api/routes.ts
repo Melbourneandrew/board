@@ -1211,7 +1211,8 @@ export type ThreadsPage = {
    */
   older?: string | null
   /**
-   * Set by a board that keeps no search index (Vercel's) on a read by `mentions` or `text`: how many threads of the
+   * Set by a board that looks through a page where it can't search (Vercel's, for `mentions`, and for `text` its API's
+   * search doesn't take) on a read by either: how many threads of the
    * channel's page it looked through, matching each one's first and newest message. Its `older` pages back the same way.
    */
   scanned?: number

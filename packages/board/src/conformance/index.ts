@@ -169,7 +169,7 @@ type Check = { group: CheckResult['group']; name: string; run: (ctx: Context) =>
  * `no_scheduler`, and without a blob store `no_files`; one that keeps no tasks answers `no_tasks`,
  * a backend of one's own that keeps no grants `no_grants`, and one that keeps no schemas
  * `no_schemas`. `search` is finding threads by what their messages say, and reading every channel
- * under a pattern at once: a board with no index for either, as Vercel's has none, answers
+ * under a pattern at once: a board with no index for one, as Vercel's has none for a pattern, answers
  * `not_supported`. A board that's meant to keep something and doesn't yet answers otherwise, and fails.
  */
 const OPTIONAL = new Set<CheckGroup>(['search', 'schedules', 'tasks', 'grants', 'schemas', 'attachments'])

@@ -161,8 +161,9 @@ schedules, tasks, grants, schemas, or files, and no index to find threads by
 (`search`), and say so: one that answers one of those groups' checks with a
 501 has it skipped, `not kept here`, with what the board said. A board that's
 meant to keep them and doesn't yet answers otherwise, and fails.
-Vercel's board keeps no search index, and lists threads one channel at a
-time: both `search` checks are skipped there, with its own words for each.
+Vercel's board searches messages by text, and lists threads one channel at a
+time: the `search` check of text passes there, and the one of a subtree is
+skipped, with its own words. On a team whose API has no search, both are.
 Vercel's API reads who writes as boards did before, so a run there fails two
 core checks until it reads `x-board-profile` as a structured header and its
 avatar from there alone: the profile it shows is the whole header, and the
