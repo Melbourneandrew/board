@@ -14,7 +14,7 @@ import { actorFor, TaskCard, taskIds } from './task.tsx'
 import { Tasks } from './tasks.tsx'
 import { FilterButton, FilterChips } from './filters.tsx'
 import { FollowToggle, Inbox } from './inbox.tsx'
-import { arriving, byWritten, channelRows, channelThreads, filtering, isTask, knownLabels, listingOf, lookedAt, matches, namesOf, profilesOf, recent, thread as threadOf, threadItem, threadSchedules, type Filter, type State, type Viewer } from './store.ts'
+import { arriving, byWritten, channelRows, channelThreads, filtering, isTask, knownLabels, listingOf, lookedAt, matches, namesOf, newFromFor, profilesOf, recent, thread as threadOf, threadItem, threadSchedules, type Filter, type State, type Viewer } from './store.ts'
 import { Ask, Header, nativeMenu, ResizeHandle, type KnownLabels } from './ui.tsx'
 import { boardWords, cadence, firstLine, until } from './words.ts'
 
@@ -415,17 +415,18 @@ function ThreadPane(props: { id: string; target: Where['target']; state: State; 
   const unread = item?.unread ?? 0
   // Opening reads it, so the pane keeps where what was new started: the item's `unreadFrom` as its
   // reader came to it. The line stays there while they read on. A page still loading waits for the
-  // item, or for the unread list to say there's none.
+  // item, or for the unread list to say there's none. Read as someone else, it starts over as theirs.
+  const reader = state.inbox.reader
   const unreadFrom = item?.unreadFrom ?? null
   const held = item !== undefined || state.inbox.older.unread !== undefined
   const [place, setPlace] = useState(arriving)
   useEffect(() => {
     if (!held || props.one !== undefined) return
-    const look = () => setPlace((was) => lookedAt(was, unreadFrom, document.visibilityState === 'visible'))
+    const look = () => setPlace((was) => lookedAt(was, reader, unreadFrom, document.visibilityState === 'visible'))
     look()
     document.addEventListener('visibilitychange', look)
     return () => document.removeEventListener('visibilitychange', look)
-  }, [id, unreadFrom, held, props.one !== undefined])
+  }, [id, reader, unreadFrom, held, props.one !== undefined])
   useEffect(() => {
     if (unread === 0 || props.one !== undefined) return
     const read = () => {
@@ -436,7 +437,7 @@ function ThreadPane(props: { id: string; target: Where['target']; state: State; 
     return () => document.removeEventListener('visibilitychange', read)
   }, [id, unread, props.one !== undefined])
   // The inbox's item is unread until its reader says, so its line is where the board says now.
-  const newFrom = props.one ? props.one.newFrom : place.newFrom
+  const newFrom = props.one ? props.one.newFrom : newFromFor(place, reader)
   // Where the thread's copies are, on the platforms it syncs with.
   const [synced, setSynced] = useState<SyncedView['targets']>([])
   useEffect(() => {

@@ -780,21 +780,35 @@ describe("the inspector's inbox", () => {
   })
 
   it("draws a thread's new line where what was unread started when its reader came to it, and leaves it there while they read on", () => {
+    /** The line the reader sees, after looking at the thread or away from it with their item's unread starting at `unreadFrom`. */
+    const look = (place: store.Place, unreadFrom: string | null, visible: boolean) => store.lookedAt(place, ME, unreadFrom, visible)
+    const line = (place: store.Place) => store.newFromFor(place, ME)
     // Opened with the third message unread: the line goes above it, and reading it, which the board answers with nothing unread, moves nothing.
-    const opened = store.lookedAt(store.arriving, '3', true)
-    expect(opened.newFrom).toBe('3')
-    expect(store.lookedAt(opened, null, true).newFrom).toBe('3')
+    const opened = look(store.arriving, '3', true)
+    expect(line(opened)).toBe('3')
+    expect(line(look(opened, null, true))).toBe('3')
     // What arrives while they're looking is read as it comes: no line for it, where there was none, and the one there stays.
-    const caughtUp = store.lookedAt(store.arriving, null, true)
-    expect(store.lookedAt(caughtUp, '4', true).newFrom).toBeNull()
-    expect(store.lookedAt(opened, '4', true).newFrom).toBe('3')
+    const caughtUp = look(store.arriving, null, true)
+    expect(line(look(caughtUp, '4', true))).toBeNull()
+    expect(line(look(opened, '4', true))).toBe('3')
     // Away, nothing moves. Back, the line is at what arrived meanwhile, or where it was when nothing did.
-    const away = store.lookedAt(opened, null, false)
-    expect(store.lookedAt(away, '5', false).newFrom).toBe('3')
-    expect(store.lookedAt(store.lookedAt(away, '5', false), '5', true).newFrom).toBe('5')
-    expect(store.lookedAt(away, null, true).newFrom).toBe('3')
+    const away = look(opened, null, false)
+    expect(line(look(away, '5', false))).toBe('3')
+    expect(line(look(look(away, '5', false), '5', true))).toBe('5')
+    expect(line(look(away, null, true))).toBe('3')
     // And once back they're looking again: what comes next draws nothing.
-    expect(store.lookedAt(store.lookedAt(away, '5', true), '6', true).newFrom).toBe('5')
+    expect(line(look(look(away, '5', true), '6', true))).toBe('5')
+  })
+
+  it("keeps a thread's new line for the reader it was drawn for: read as a profile, the thread shows that profile's, or none", () => {
+    const mine = store.lookedAt(store.arriving, ME, '3', true)
+    // The page reads as claude now, whose inbox isn't in yet: the line that was Julian's is gone.
+    expect(store.newFromFor(mine, CLAUDE)).toBeNull()
+    // Claude never had the thread unread, so there's no line. Had it been unread from the seventh message, the line is there.
+    expect(store.newFromFor(store.lookedAt(mine, CLAUDE, null, true), CLAUDE)).toBeNull()
+    expect(store.newFromFor(store.lookedAt(mine, CLAUDE, '7', true), CLAUDE)).toBe('7')
+    // Back as Julian, the thread is read by now: nothing is new.
+    expect(store.newFromFor(store.lookedAt(store.lookedAt(mine, CLAUDE, '7', true), ME, null, true), ME)).toBeNull()
   })
 
   it('knows what its reader follows: what the board listed, what a write answered, a thread they post in, and one that mentions them', () => {

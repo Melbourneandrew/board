@@ -1009,24 +1009,29 @@ export function unreadIn(state: State, now: number): { total: number; channels: 
 export const threadItem = (state: State, thread: string): InboxItemView | undefined =>
   state.inbox.reader === null ? undefined : state.inbox.items[itemKey({ reader: state.inbox.reader, thread, message: null })]
 
-/** Where the reader of a thread open beside a view is in it: the message its "new" line is above, and whether they're at it, looking. */
-export type Place = { newFrom: string | null; looking: boolean }
+/** Where one reader of a thread open beside a view is in it: whose place it is, the message its "new" line is above, and whether they're at it, looking. */
+export type Place = { reader: string | null; newFrom: string | null; looking: boolean }
 
 /** A thread just opened: no line yet, and nobody has looked. */
-export const arriving: Place = { newFrom: null, looking: false }
+export const arriving: Place = { reader: null, newFrom: null, looking: false }
 
 /**
  * The "new" line of a thread that opening reads, as its reader looks at it and away: `unreadFrom`
- * is its item's, as the board has it now, and `visible` whether the page is in front of them. The
+ * is their item's, as the board has it now, and `visible` whether the page is in front of them. The
  * line goes above the first unread message they came to, by opening the thread or by coming back to
  * its tab, and stays there while they read on: reading it moves nothing. What arrives while they're
- * looking is read as it comes, and draws no line.
+ * looking is read as it comes, and draws no line. The place is one reader's: whoever the page reads
+ * as next, a profile say, arrives as anyone does.
  */
-export function lookedAt(place: Place, unreadFrom: string | null, visible: boolean): Place {
-  if (!visible) return place.looking ? { ...place, looking: false } : place
-  if (place.looking) return place
-  return { newFrom: unreadFrom ?? place.newFrom, looking: true }
+export function lookedAt(place: Place, reader: string | null, unreadFrom: string | null, visible: boolean): Place {
+  const was = place.reader === reader ? place : { ...arriving, reader }
+  if (!visible) return was.looking ? { ...was, looking: false } : was
+  if (was.looking) return was
+  return { reader, newFrom: unreadFrom ?? was.newFrom, looking: true }
 }
+
+/** The message a thread's "new" line is above for `reader`: none while the place kept is another reader's. */
+export const newFromFor = (place: Place, reader: string | null) => (place.reader === reader ? place.newFrom : null)
 
 /** What a follow is known by: a channel's name behind `#` (`#www/` for a subtree), or a thread's root. */
 export const followKey = (follow: { channel: string } | { thread: string } | FollowView) => ('channel' in follow && follow.channel !== undefined ? `#${follow.channel}` : (follow as { thread: string }).thread)
