@@ -773,25 +773,51 @@ const CHECKS: Check[] = [
     name: 'finds threads by text with who wrote it, where it came from, and several labels, on the message that holds it',
     run: async (ctx) => {
       // A word of this run's alone, so no other run's messages match it.
-      const word = `pq${ctx.labels.conformance}`
+      const word = `pqa${ctx.labels.conformance}`
       const root = await ctx.board.post(ctx.channel, { text: 'conformance: parity root', labels: { ...ctx.labels, kind: 'parity' }, noSync: true })
       ctx.posted.push(root.id)
-      await reply(ctx, root.id, `conformance: ${word} in a reply`)
-      const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads({ channel: ctx.channel, text: word, ...filters })).threads.map((t) => t.message.id)
-      alike(await found({ by: 'me' }), [root.id], `the threads ${word} by me finds`)
+      // The text is in a reply by another actor than the root's: an agent of the caller's.
+      const held = await ctx.board.as('conformance').reply(root.id, { text: `conformance: ${word} in a reply`, noSync: true })
+      ctx.posted.push(held.id)
+      const found = async (filters: Parameters<Board['threads']>[0], text = word) => (await ctx.board.threads({ channel: ctx.channel, text, ...filters })).threads.map((t) => t.message.id)
+      alike(await found({ by: held.by.actor }), [root.id], `the threads ${word} by the reply's author finds`)
+      alike(await found({ by: 'me' }), [], `the threads ${word} by the root's author finds, who didn't write it`)
       alike(await found({ from: 'board' }), [root.id], `the threads ${word} from board finds`)
       // Labels on the root count for its reply, every one of them, one of a label's values.
       alike(await found({ label: { ...ctx.labels, kind: 'nope|parity' } }), [root.id], `the threads ${word} with kind=nope|parity finds, by the labels on its root`)
       alike(await found({ by: `nobody-${ctx.labels.conformance}` }), [], `the threads ${word} by someone no one goes by finds`)
       alike(await found({ from: 'slack' }), [], `the threads ${word} from slack finds`)
       alike(await found({ label: { ...ctx.labels, kind: 'nope' } }), [], `the threads ${word} with kind=nope finds`)
+      // Where it came from, on an imported reply in the native thread, where this token can sync.
+      const registered = await registerSync(ctx)
+      if ('skip' in registered) return
+      const key = SYNC_KEY
+      const imported = `pqi${ctx.labels.conformance}`
+      const author = { id: `${key}:user:${ctx.labels.conformance}`, handle: 'conformance', name: 'Conformance', avatar: null, isBot: false }
+      const origin = { thread: `${key}:${ctx.labels.conformance}:parity`, message: '2' }
+      try {
+        // The native thread is synced to a platform thread first, as a sync that delivered it says, so a reply there comes into it.
+        await ctx.board.syncReceipt({ kind: 'thread', message: root.id, target: origin.thread, targetKind: 'thread', cause: 'request' })
+        await ctx.board.syncImport({ op: 'post', author, from: key, re: root.id, text: `conformance: ${imported} from a platform`, noSync: true, origin: { channel: `${key}:${ctx.labels.conformance}`, ...origin, subthread: null, context: null } })
+      } catch (error) {
+        await ctx.board.register({ ...registered.where, watch: {} }).catch(() => {})
+        if (error instanceof BoardError && error.status === 403) return
+        throw error
+      }
+      try {
+        alike(await found({ from: key }, imported), [root.id], `the threads ${imported} from ${key} finds, by the imported reply`)
+        alike(await found({ from: 'board' }, imported), [], `the threads ${imported} from board finds, whose root alone was written on the board`)
+      } finally {
+        await ctx.board.syncImport({ op: 'delete', author, from: key, origin }).catch(() => {})
+        await ctx.board.register({ ...registered.where, watch: {} }).catch(() => {})
+      }
     },
   },
   {
     group: 'search',
     name: 'finds threads by text in one thread, and under a pattern',
     run: async (ctx) => {
-      const word = `pq${ctx.labels.conformance}`
+      const word = `pqt${ctx.labels.conformance}`
       const a = await post(ctx, `conformance: ${word} in A`)
       const b = await post(ctx, `conformance: ${word} in B`)
       // The tasks checks' channel, so a run leaves no channel behind.
@@ -802,24 +828,31 @@ const CHECKS: Check[] = [
       })
       if (!child) return `this token can't post in ${under}`
       ctx.posted.push(child.id)
-      alike((await ctx.board.threads({ re: a.id, text: word })).threads.map((t) => t.message.id), [a.id], `the threads ${word} finds in ${a.id}'s thread`)
-      const tree = (await ctx.board.threads({ channel: `${ctx.channel}/`, text: word })).threads.map((t) => t.message.id)
-      for (const id of [a.id, b.id, child.id]) check(tree.includes(id), `the threads ${word} finds under ${ctx.channel}/ should include ${id}, got ${show(tree)}`)
+      const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads({ text: word, ...filters })).threads.map((t) => t.message.id).sort()
+      alike(await found({ re: a.id }), [a.id], `the threads ${word} finds in ${a.id}'s thread`)
+      alike(await found({ channel: `${ctx.channel}/` }), [a.id, b.id, child.id].sort(), `the threads ${word} finds under ${ctx.channel}/`)
+      // A and B are in ${ctx.channel}, outside the pattern of the channel under it.
+      alike(await found({ channel: `${under}/` }), [child.id], `the threads ${word} finds under ${under}/`)
     },
   },
   {
     group: 'search',
     name: 'lists each thread once across the pages of a read by text, by its newest match',
     run: async (ctx) => {
-      const word = `pq${ctx.labels.conformance}`
-      const made: string[] = []
-      for (const name of ['A', 'B', 'C']) made.push((await post(ctx, `conformance: ${word} in ${name}`)).id)
-      await reply(ctx, made[0]!, `conformance: ${word} again`)
+      const word = `pqp${ctx.labels.conformance}`
+      // A's match is in a reply under a newer one that doesn't match, so its thread's first and newest messages don't say it.
+      const a = await post(ctx, 'conformance: paging A')
+      await reply(ctx, a.id, `conformance: ${word} in A`)
+      await reply(ctx, a.id, 'conformance: never mind')
+      const made = [a.id]
+      for (const name of ['B', 'C']) made.push((await post(ctx, `conformance: ${word} in ${name}`)).id)
+      await reply(ctx, made[1]!, `conformance: ${word} again`)
       const seen: string[] = []
-      // 10 pages at most, and 5 more past ones that held nothing: a page can be short with an older all the same.
+      // A thread to a page: 10 pages at most, and 5 more past ones that held nothing, which a page can be with an older all the same.
       let before: string | undefined
       for (let pages = 0, empty = 0; ; ) {
         const page = await ctx.board.threads({ channel: ctx.channel, text: word, limit: 1, ...(before ? { before } : {}) })
+        check(page.threads.length <= 1, `a page of a read by ${word} with limit 1 should hold 1 thread at most, got ${page.threads.length}`)
         seen.push(...page.threads.map((t) => t.message.id))
         if (page.threads.length > 0) pages++
         else empty++
@@ -827,8 +860,9 @@ const CHECKS: Check[] = [
         check(pages < 10 && empty <= 5, `a read of ${word} a thread to a page should end within 10 pages, and it went on past ${pages} pages and ${empty} empty ones`)
         before = page.older
       }
+      // Order isn't checked: a board lists threads by latest activity, Vercel's by newest match.
       check(new Set(seen).size === seen.length, `each thread should come once across the pages, got ${show(seen)}`)
-      for (const id of made) check(seen.includes(id), `the pages should hold ${id}, got ${show(seen)}`)
+      alike([...seen].sort(), [...made].sort(), `the threads ${word} finds across its pages, by their older`)
     },
   },
   {

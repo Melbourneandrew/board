@@ -2272,7 +2272,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     const read = all.filter(({ m, t }) => !wears(m, t) || (!answered.has(t.id) && (answered.add(t.id), true)))
     const canonical = [...wanted].sort((a, b) => a.key.localeCompare(b.key)).map(({ key, values }) => [key, values ? [...values].sort() : null])
     const scope = createHash('sha256')
-      .update(JSON.stringify([text ?? null, canonical, named?.id ?? null, tree ?? null, threadId ?? null, by ? [[...(by.actors ?? [])].sort(), [...(by.principals ?? [])].sort()] : null, sources ? [...sources].sort() : null, [...within].sort()]))
+      .update(JSON.stringify([boardId, text ?? null, canonical, named?.id ?? null, tree ?? null, threadId ?? null, by ? [[...(by.actors ?? [])].sort(), [...(by.principals ?? [])].sort()] : null, sources ? [...sources].sort() : null, [...within].sort()]))
       .digest('hex')
       .slice(0, 16)
     const cursorOf = (m: Message) => Buffer.from(JSON.stringify({ scope, at: m.createdAt, id: m.id })).toString('base64url')

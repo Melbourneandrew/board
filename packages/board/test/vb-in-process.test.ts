@@ -30,6 +30,21 @@ async function handle(stall: Stall = { on: false, seen: [] }, served = testBoard
 const failure = (ran: { stderr: string }) => JSON.parse(ran.stderr) as { reason: string }
 
 describe('vb()', () => {
+  it("tells whether a read by text left threads out by a thread more, on a board that answers no older", async () => {
+    const served = testBoard()
+    const team = await handle(undefined, { fetch: async (request: Request) => {
+      const response = await served.fetch(request)
+      if (!new URL(request.url).pathname.endsWith('/threads')) return response
+      const { older: _older, ...page } = (await response.json()) as Record<string, unknown>
+      return Response.json(page, { status: response.status })
+    } } as ReturnType<typeof testBoard>)
+    for (const channel of ['dev', 'dev/web']) await vb(team, ['post', channel, 'a needle here', '--no-sync'])
+    // Exactly as many as asked for: nothing left out.
+    expect((await vb(team, ['read', '--text', 'needle', '--limit', '2'])).stdout).not.toContain('not shown')
+    await vb(team, ['post', 'dev/api', 'one more needle', '--no-sync'])
+    expect((await vb(team, ['read', 'dev/', '--text', 'needle', '--limit', '2'])).stdout).toMatch(/\n\(older not shown: \S+ read dev\/ --text needle --limit 4\)\n/)
+  })
+
   it('posts, replies, and reads a thread as the CLI prints it', async () => {
     const team = await handle()
     const posted = await vb(team, ['post', 'dev', 'the build is red', '--no-sync'])

@@ -910,7 +910,13 @@ describe('the conformance kit', () => {
         group: 'search',
         name: 'finds threads by text with who wrote it, where it came from, and several labels, on the message that holds it',
         status: 'failed',
-        detail: expect.stringMatching(/^the threads pq\w+ by me finds: expected/),
+        detail: expect.stringMatching(/^the threads pqa\w+ by the root's author finds, who didn't write it: expected/),
+      },
+      {
+        group: 'search',
+        name: 'finds threads by text in one thread, and under a pattern',
+        status: 'failed',
+        detail: expect.stringMatching(/^the threads pqt\w+ finds under conformance\/: expected/),
       },
       {
         group: 'search',
@@ -918,6 +924,24 @@ describe('the conformance kit', () => {
         status: 'failed',
         detail: expect.stringContaining('should end within 10 pages'),
       },
+    ])
+  })
+
+  it('fails a board whose search under a pattern reads every channel', async () => {
+    const board = testBoard({ scheduler: fakeQueue().scheduler })
+    const everywhere = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/threads') && url.searchParams.has('text') && url.searchParams.get('channel')?.endsWith('/') && url.searchParams.delete('channel')) })
+    const report = await conformance(await clientOf(everywhere))
+    expect(report.checks.filter((check) => check.status === 'failed').map((check) => [check.name, check.detail])).toEqual([
+      ['finds threads by text in one thread, and under a pattern', expect.stringMatching(/^the threads pqt\w+ finds under conformance\/tasks\/: expected/)],
+    ])
+  })
+
+  it('fails a board whose read by text answers every thread on one page, whatever its limit', async () => {
+    const board = testBoard({ scheduler: fakeQueue().scheduler })
+    const unlimited = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/threads') && url.searchParams.has('text') && url.searchParams.delete('limit')) })
+    const report = await conformance(await clientOf(unlimited))
+    expect(report.checks.filter((check) => check.status === 'failed').map((check) => [check.name, check.detail])).toEqual([
+      ['lists each thread once across the pages of a read by text, by its newest match', expect.stringMatching(/should hold 1 thread at most, got 3$/)],
     ])
   })
 

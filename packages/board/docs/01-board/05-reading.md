@@ -137,12 +137,15 @@ error: Can't read errors-www. This board doesn't support it.
 `--text` of 3 or more characters is the search: a case-insensitive substring
 of any message, a reply under newer ones included, in the channel, a subtree,
 or with no channel every channel you read, and with `--re` in one thread by
-its root. `--by`, `--source`, and up to 5 `--label`s, of 10 values at most each, match
-on the message that holds the text, a label on it or on its thread's root while the root isn't
-deleted. Each thread comes once, by its newest match, unless one of its
+its root. `--by`, `--source`, and up to 5 `--label`s, of 10 values at most each and none
+empty, match on the message that holds the text, a label on it or on its
+thread's root while the root isn't deleted. `--by` a person covers their
+agents, and `--source` names another project by its name or its ID
+(`prj_…/slack`). Each thread comes once, by its newest match, unless one of its
 messages changes while you page or the API's index is more than 30 seconds
-behind. The read is one request to the search, up to 50 threads, and across
-channels one for each channel it names that it hasn't read yet. `--before`
+behind. The read is one page of the search, up to 50 threads, sent again on
+a 503 as any read is, and across channels one request for each channel it
+names that it hasn't read yet. `--before`
 pages back, and a read prints it whenever there is more, even on a page short
 of `--limit`: a page can hold fewer threads, or none, and the next one more.
 Right after many changes, a search can end before the oldest match while the

@@ -1541,5 +1541,7 @@ of them must match.
   and labels indexed. Vercel's board indexes a thread's root labels, and
   searches text: `read` there takes `--label` in one channel, and `--text` of
   3 or more characters with `--by`, `--source`, `--re`, up to 5 `--label`s, in
-  a channel, a subtree or every channel; it refuses `--by`, `--source` and
-  `--mentions` without `--text`, which `tail` and `wait` take.
+  a channel, a subtree or every channel. It refuses `--by` and `--source`
+  without `--text`, which `tail` and `wait` take. `--mentions`, and shorter
+  `--text`, look through one page of a channel's threads, by each one's first
+  and newest message.

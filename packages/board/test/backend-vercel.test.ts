@@ -1058,10 +1058,69 @@ describe('vercel()', () => {
       expect(await sent(team, { from: 'slack' })).toEqual([[], expect.objectContaining({ sources: ['/slack'] })])
       expect(await sent(team, { from: 'pong/slack' })).toEqual([[slack], expect.objectContaining({ sources: ['prj_pong/slack'] })])
       expect(await sent(team, { from: 'board' })).toEqual([[mine.id, claude.id, hers.id], expect.objectContaining({ sources: ['board'] })])
-      // Someone no one goes by is no one: nothing is searched.
-      bodies.length = 0
-      expect(ids(await team.threads({ channel: 'dev', text: 'deploy', by: 'nobody' }))).toEqual([])
-      expect(bodies).toEqual([])
+      // Someone no one goes by is the value as written, which no actor's ID is.
+      expect(await sent(team, { by: 'nobody' })).toEqual([[], expect.objectContaining({ by: { actors: ['nobody'], principals: ['nobody'] } })])
+    })
+
+    it("finds a person by their handle when only their agents have written, through their principal", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      const fixed = await handleOn(api, 'user:u_ada').as('fixer').post('dev', { text: 'deploy fixed by the fixer' })
+      await team.post('dev', { text: 'deploy failed' })
+      expect(ids(await team.threads({ channel: 'dev', text: 'deploy', by: 'ada' }))).toEqual([fixed.id])
+    })
+
+    it("sends a project's ID in --source as it is, and refuses a project name it can't find, offering the ID", async () => {
+      const api = fakeMessageboard({ namesNarrowed: false })
+      const slack = await imported(api, 'dev', 'deploy on slack')
+      const reads: string[] = []
+      const plain = as(api, 'user:u_jb')
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        reads.push(`${init?.method ?? 'GET'} ${new URL(String(input instanceof Request ? input.url : input)).pathname}`)
+        return plain(input, init)
+      }
+      const fresh = () => board({ backend: vercel({ team: 'team_test', api: API, fetch, files: api.files }) })
+      // An ID is no name: it costs the read what one without it does, and no read of the names more.
+      expect(ids(await fresh().threads({ channel: 'dev', text: 'deploy' }))).toEqual([slack])
+      const plainRead = reads.splice(0)
+      const team = fresh()
+      expect(ids(await team.threads({ channel: 'dev', text: 'deploy', from: 'prj_pong/slack' }))).toEqual([slack])
+      expect(reads).toEqual(plainRead)
+      // A caller the API names nobody to can't find a project by its name: it's told to pass the ID.
+      const narrowed = team.as('reader', { can: { dev: ['read'] } })
+      await expect(narrowed.threads({ channel: 'dev', text: 'deploy', from: 'pong/slack' })).rejects.toMatchObject({ status: 400, code: 'invalid_request', message: expect.stringContaining('prj_') })
+      await expect(team.threads({ channel: 'dev', text: 'deploy', from: 'nowhere/slack' })).rejects.toMatchObject({ status: 400, code: 'invalid_request', message: expect.stringContaining('prj_') })
+      expect(ids(await narrowed.threads({ channel: 'dev', text: 'deploy', from: 'prj_pong/slack' }))).toEqual([slack])
+    })
+
+    it("refuses text with a label of an empty value, which Vercel's API keeps none of, without a request", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      await team.post('dev', { text: 'build failed', labels: { comment: '' } })
+      api.requests.length = 0
+      await expect(team.threads({ channel: 'dev', text: 'build', label: { comment: '' } })).rejects.toMatchObject({ status: 501, code: 'not_supported', message: expect.stringContaining('an empty label value') })
+      expect(api.requests).toEqual([])
+    })
+
+    it("checks a search's older, and whether the team has search, before it answers for an author no one goes by", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      for (let n = 0; n < 3; n++) await team.post('dev', { text: `build ${n} failed` })
+      const { older } = await team.threads({ channel: 'dev', text: 'build', limit: 1 })
+      await expect(team.threads({ channel: 'dev', text: 'build', by: 'nobody', limit: 1, before: older! })).rejects.toMatchObject({ status: 400, code: 'invalid_cursor' })
+      // A team without search answers the same before the read learns it and after.
+      const without = handleOn(fakeMessageboard({ search: false }))
+      await without.post('dev', { text: 'build failed' })
+      for (const time of ['first', 'second']) await expect(without.threads({ channel: 'dev', text: 'build', by: 'nobody' }), time).rejects.toMatchObject({ status: 501, message: expect.stringContaining('reading threads by author') })
+    })
+
+    it("refuses one board's search older on another, whose channels have the same IDs", async () => {
+      const api = fakeMessageboard({ boards: [{ name: 'Security', id: 'brd_sec' }] })
+      const general = handleOn(api)
+      const security = board({ backend: vercel({ team: 'team_test', board: 'brd_sec', api: API, fetch: as(api, 'user:u_jb'), files: api.files }) })
+      for (const team of [general, security]) for (let n = 0; n < 3; n++) await team.post('general', { text: `build ${n} failed` })
+      const { older } = await general.threads({ channel: 'general', text: 'build', limit: 1 })
+      await expect(security.threads({ channel: 'general', text: 'build', limit: 1, before: older! })).rejects.toMatchObject({ status: 400, code: 'invalid_cursor' })
     })
 
     it('refuses text with more than 5 labels, or in one reply, without a request', async () => {

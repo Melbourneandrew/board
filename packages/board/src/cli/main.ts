@@ -1258,6 +1258,22 @@ function vercelBoard(url: string): { board: string; team?: string } | null {
 }
 
 /**
+ * Whether the board this run reads is a team's, on Vercel's API, where a handle it was handed says so by the URL its
+ * discovery answers. A board that doesn't answer is none.
+ */
+async function teamBoard(): Promise<boolean> {
+  const known = onTeamBoard()
+  if (known !== undefined) return known
+  const discovery = await client().discovery().catch(() => null)
+  if (!discovery) return false
+  try {
+    return /^\/v1\/messageboard\/boards\/[^/]+\/?$/.test(new URL(discovery.url).pathname)
+  } catch {
+    return false
+  }
+}
+
+/**
  * Whether this run's board is a team's board in Vercel's API, as its flags and environment say,
  * without a request: undefined when they don't say (an in-process handle, or no board to use).
  */
@@ -1667,13 +1683,13 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       if (flags.before !== undefined && flags.after !== undefined) throw usage("Can't use --before with --after. One pages back, the other reads forward.")
       // A read of one channel's threads as they are is the one a board pages back, by the `older` its page answers:
       // it's asked for the page as shown, so that `older` goes on from the last thread listed.
-      // So is one by mentions or text, which Vercel's board answers without its search from that page, and one by
-      // text with any filter but mentions and after, which it answers from its search: a page of that can be short of
-      // its limit, or empty, with more after it.
+      // So is one by mentions or text, which Vercel's board answers without its search from that page, and there one
+      // its search answers: text of 3 or more characters, with any filter but mentions and after. A page of that can be
+      // short of its limit, or empty, with more after it.
       const keys = Object.keys(filters())
-      const paged =
-        (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text')) ||
-        (keys.includes('text') && keys.every((key) => key !== 'mentions' && key !== 'after'))
+      const searched =
+        flags.text !== undefined && [...flags.text].length >= 3 && keys.every((key) => key !== 'mentions' && key !== 'after') && (await teamBoard())
+      const paged = searched || (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text'))
       // Otherwise one thread more than asked for, where a read lists that many, tells whether the page is all of
       // them. Not for --json, which is the board's page as it answered.
       const peek = !paged && !flags.json && flags.before === undefined && Number.isInteger(limit) && limit >= 1 && limit < THREADS_LIMIT_MAX
@@ -1755,9 +1771,8 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // A page back from one isn't where the board is now: only a read of the latest says what's new since.
       if (flags.before !== undefined) return 0
       // Such a board reads no further by its cursor, nor does Vercel's by text, which it searches: a wait with the same
-      // filters from it sees what comes next, and misses nothing posted since this read. Every board waits, so a
-      // handle this run can't tell is a team's board, as one it was handed, is told to wait too.
-      if (scanned !== undefined || ('text' in query && onTeamBoard() !== false)) {
+      // filters from it sees what comes next, and misses nothing posted since this read.
+      if (scanned !== undefined || searched) {
         const argv = rerunWithout(['--after', '--limit', '-n'], '--after', String(page.cursor))
         argv[argv.indexOf('read', cli().length)] = 'wait'
         out(`\nnew since then: ${commandLine(argv)}`)

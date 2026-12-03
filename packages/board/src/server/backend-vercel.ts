@@ -696,6 +696,12 @@ function shownHandle(id: string, view: ApiActorView, names: Map<string, string>)
 const goingBy = (views: Iterable<readonly [string, ApiActorView]>, names: Map<string, string>, handle: string) =>
   [...views].filter(([id, view]) => view.handle.toLowerCase() === handle || shownHandle(id, view, names).toLowerCase() === handle).map(([id]) => id)
 
+/** The person a handle is, by their agents in a read of the actors list (`ada/fixer` is Ada's), as principals: one who never wrote as themselves is in it only so. */
+const personBy = (views: Iterable<readonly [string, ApiActorView]>, handle: string) =>
+  handle.includes('/')
+    ? []
+    : [...new Set([...views].filter(([id, view]) => principalFrom(id)?.type === 'user' && actorParts(id).profile !== null && view.handle.toLowerCase().startsWith(`${handle}/`)).map(([id]) => actorParts(id).principal))]
+
 /**
  * A short name for anyone the API doesn't name: a person or an app by the start of their ID, a GitHub
  * Actions run by its repository (`owner/name`), and another issuer's caller by its subject, as the API cuts it.
@@ -1878,7 +1884,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const named = new Set([by])
     if (!by.startsWith('vercel:')) {
       const handle = by.toLowerCase()
-      const find = async (read: { views: Promise<Map<string, ApiActorView>> }) => goingBy(await read.views, await namesIn(read), handle)
+      const find = async (read: { views: Promise<Map<string, ApiActorView>> }) => {
+        const views = await read.views
+        return [...goingBy(views, await namesIn(read), handle), ...personBy(views, handle)]
+      }
       const { list, unhandled } = namesOf(who)
       const kept = list && Date.now() - list.at <= NAMES_FRESH_MS ? list : null
       let ids = await find(kept ?? readNames(who))
@@ -2160,22 +2169,29 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   let searches = true
   /** A label a read by text hands the API's search: any of `values`, or with none, any value. */
   type SearchLabel = { key: string; values?: readonly string[] }
-  /** The labels a read by text hands the API's search, each as it takes one: undefined for more, or more values, than it takes. */
-  function searchLabels(filters: Filters): SearchLabel[] | undefined {
+  const searchLabels = (filters: Filters): SearchLabel[] => (filters.label ?? []).map(([key, values]) => ({ key, ...(values === null ? {} : { values }) }))
+
+  /** What of a read by text the API's search can't take, refused before anything is read: null for a read it takes. */
+  function unsearchable(filters: Filters): HttpError | null {
     const labels = filters.label ?? []
-    if (labels.length > SEARCH_LABELS_MAX || labels.some(([, values]) => (values?.length ?? 0) > SEARCH_LABEL_VALUES_MAX)) return undefined
-    return labels.map(([key, values]) => ({ key, ...(values === null ? {} : { values }) }))
+    const fewer = 'read with fewer, and look through what it answers'
+    if (labels.length > SEARCH_LABELS_MAX) return notSupported('reading threads by text and more than 5 labels', `the team's search takes 5 labels at most: ${fewer}`)
+    if (labels.some(([, values]) => (values?.length ?? 0) > SEARCH_LABEL_VALUES_MAX)) return notSupported('reading threads by text and a label of more than 10 values', `the team's search takes 10 values of a label at most: ${fewer}`)
+    if (labels.some(([, values]) => values?.includes(''))) return notSupported('reading threads by text and an empty label value', "Vercel's API keeps no label with an empty value: pass the label's key alone for any value")
+    if (filters.re !== undefined && (locate(filters.re)?.sequence ?? 1) > 1) return notSupported('reading threads by text in one reply', "pass the thread's root as --re")
+    return null
   }
 
   /**
    * Who a read's `--by` names, as the API's search takes them: `me` as the caller's actor, and anyone else by the IDs
-   * `idsBy` finds, each as an actor and as a principal, so a person covers their agents. A profile name alone names
-   * no ID: null for a value that names none, which nothing matches.
+   * `idsBy` finds, each as an actor and as a principal, so a person covers their agents. A value that names nobody
+   * (a profile name alone, a typo) is sent as written, which no actor's ID is, so the search still checks its cursor.
    */
-  async function searchBy(who: Who, by: string): Promise<{ actors: string[]; principals?: string[] } | null> {
+  async function searchBy(who: Who, by: string): Promise<{ actors: string[]; principals: string[] } | { actors: string[] }> {
     if (by === 'me') return { actors: [await actorOf(who)] }
     const ids = [...(await idsBy(who, by))].filter((id) => id.includes(':')).slice(0, 50)
-    return ids.length > 0 ? { actors: ids, principals: ids } : null
+    const named = ids.length > 0 ? ids : [by]
+    return { actors: named, principals: named }
   }
 
   /**
@@ -2190,9 +2206,12 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       return [`/${from}`, ...(own ? [`${own}/${from}`] : [])]
     }
     const [project, key] = [from.slice(0, slash), from.slice(slash + 1)]
-    const names = await projectNames(who, { key: project, found: (names) => names.has(project) || [...names.values()].includes(project) })
-    const ids = [...names].filter(([id, name]) => id === project || name === project).map(([id]) => id)
-    return (ids.length > 0 ? ids : [project]).slice(0, 10).map((id) => `${id}/${key}`)
+    // A project's ID is sent as it is; a name is each project the actors list names so.
+    if (project.startsWith('prj_')) return [`${project}/${key}`]
+    const names = await projectNames(who, { key: project, found: (names) => [...names.values()].includes(project) })
+    const ids = [...names].filter(([, name]) => name === project).map(([id]) => id)
+    if (ids.length === 0) throw new HttpError(400, 'invalid_request', `from: no project you can see here goes by ${project}: name it by its ID, as prj_…/${key}`)
+    return ids.slice(0, 10).map((id) => `${id}/${key}`)
   }
 
   /** What a search's `older` that no search goes on from answers: one of another search, or of a channel that isn't there or the caller can't read. */
@@ -2210,7 +2229,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     // One channel by its name; a subtree, or every channel, as the board's matches, whose channels are named by ID.
     const name = tree === undefined ? query.channel : undefined
     const by = query.by === undefined ? undefined : await searchBy(who, query.by)
-    if (by === null) return { threads: [], cursor: cursorOf({ t: started, feeds: {}, floor: started }), older: null }
     const sources = query.from === undefined ? undefined : await searchSources(who, query.from)
     const path = await onBoard(who, '/search')
     // A 404 from the search itself, for no board or channel it names: the API has none.
@@ -3501,22 +3519,18 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       // Text the API's search finds, with up to 5 labels, by who wrote it, where it came from, in a channel, a subtree,
       // every channel, or one thread by its root. Where the team has no search, or for text too short for it, the read
       // goes on as it does without it.
-      const labels = searchLabels(query)
       const searchable = searches && query.text !== undefined && query.text.length >= SEARCH_TEXT_MIN && query.mentions === undefined && query.after === undefined
-      const bySearch = searchable && labels !== undefined && (query.re === undefined || locate(query.re)?.sequence === 1)
+      const refused = searchable ? unsearchable(query) : null
+      const bySearch = searchable && refused === null && (query.re === undefined || locate(query.re)?.sequence === 1)
       // A search's `older` goes on with that search, before anything else is chosen: no other read takes it.
       if (query.before?.startsWith(SEARCH_OLDER)) {
-        const found = bySearch ? await searched(who, query, labels!, signal) : null
+        const found = bySearch ? await searched(who, query, searchLabels(query), signal) : null
         if (!found) throw notThisSearch()
         return found
       }
-      if (searchable && labels === undefined)
-        throw (query.label?.length ?? 0) > SEARCH_LABELS_MAX
-          ? notSupported('reading threads by text and more than 5 labels', "the team's search takes 5 labels at most: read with fewer, and look through what it answers")
-          : notSupported('reading threads by text and a label of more than 10 values', "the team's search takes 10 values of a label at most: read with fewer, and look through what it answers")
-      if (searchable && query.re !== undefined && (locate(query.re)?.sequence ?? 1) > 1) throw notSupported('reading threads by text in one reply', "pass the thread's root as --re")
+      if (refused) throw refused
       if (bySearch && query.before === undefined) {
-        const found = await searched(who, query, labels!, signal)
+        const found = await searched(who, query, searchLabels(query), signal)
         if (found) return found
       }
       // What the API keeps no index for: answering either would read every thread of every channel it names, a request each.
