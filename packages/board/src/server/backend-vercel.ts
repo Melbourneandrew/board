@@ -244,7 +244,7 @@ export type VercelOptions = {
   team?: string
   /**
    * The board's ID, which wins over `board({ name })`. By default the board that name names, or
-   * the team's default board, which `GET /boards` names.
+   * the team's default board: each request names it in its path, so none asks for its ID first.
    */
   board?: string
   /** Vercel's API, `https://api.vercel.com` by default. */
@@ -775,12 +775,33 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   /** The last answer to a read of channels or actors with its `ETag`, by its URL and who asked: sent back, a 304 says it holds. The newest few. */
   const tagged = new Map<string, { etag: string; text: string }>()
 
+  type Init = { query?: Record<string, string | readonly string[] | undefined>; body?: unknown; signal?: AbortSignal; version?: 2 }
+
+  /**
+   * A request to the API, as `who`. A path that names the board by its name (`onBoard`) asked nothing
+   * first, so where the API knows no such board the caller can enter (404 `board_not_found`), the
+   * board is found or made as `boardId` does it, once, and the request goes again by its ID, as
+   * every one after it does.
+   */
+  async function api<T>(who: Who, method: string, path: string, init: Init = {}): Promise<T> {
+    const named = path.startsWith('/boards/') ? namedBoard() : null
+    if (named === null || !(path === named || path.startsWith(`${named}/`) || path.startsWith(`${named}?`))) return request<T>(who, method, path, init)
+    if (board === null) {
+      try {
+        return await request<T>(who, method, path, init)
+      } catch (error) {
+        if (!(error instanceof HttpError && error.status === 404 && error.code === 'board_not_found')) throw error
+      }
+    }
+    return request<T>(who, method, `/boards/${encodeURIComponent(await boardId(who))}${path.slice(named.length)}`, init)
+  }
+
   /**
    * One request to the API, as `who`. Its errors are the API's own, with its status and code. One the
    * API puts off (429, or a 503), or that its gateway lost (502, 504), waits and goes again as it was,
    * so a write keeps its operation ID and lands once.
    */
-  async function api<T>(who: Who, method: string, path: string, init: { query?: Record<string, string | readonly string[] | undefined>; body?: unknown; signal?: AbortSignal; version?: 2 } = {}): Promise<T> {
+  async function request<T>(who: Who, method: string, path: string, init: Init = {}): Promise<T> {
     // Everything is at version 1 of the API but its task routes, which are version 2.
     const url = new URL(`${origin}/v${init.version ?? 1}/messageboard${path}`)
     const id = await teamId()
@@ -900,6 +921,14 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     }
   }
 
+  /** A board's name as the API keeps one, which counts its characters once it's trimmed and NFC-normalized. */
+  const boardNameOf = (given: string): string => {
+    const name = given.trim().normalize('NFC')
+    if (!/^[^/]{1,64}$/.test(name))
+      throw new HttpError(400, 'invalid_board_name', `${JSON.stringify(given)} isn't a board's name: one is 1 to 64 characters with no /.`, { origin: 'handle' })
+    return name
+  }
+
   /**
    * The board named `name` in the team: the one the API lists for it. Where it lists none, the
    * caller makes it (a project's is granted to that project, in its environment), unless it says
@@ -907,13 +936,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * team's boards, the ones you can't see included.
    */
   async function boardNamed(who: Who, given: string): Promise<string> {
-    // The API counts a name's characters once it trims and NFC-normalizes it.
-    const name = given.trim().normalize('NFC')
-    if (!/^[^/]{1,64}$/.test(name))
-      throw new HttpError(400, 'invalid_board_name', `${JSON.stringify(given)} isn't a board's name: one is 1 to 64 characters with no /.`, { origin: 'handle' })
+    const name = boardNameOf(given)
     // One answer holds the board with the name, whatever its case. Names are unique from now on; of
     // the few older boards that share one, the API lists the oldest first, and that's the one.
-    const { boards } = await api<{ boards: { id: string; name: string }[] }>(who, 'GET', '/boards', { query: { name } })
+    const { boards } = await request<{ boards: { id: string; name: string }[] }>(who, 'GET', '/boards', { query: { name } })
     if (boards[0]) return boards[0].id
     const me = await self(who)
     const { principal } = me.actor
@@ -923,7 +949,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         origin: 'handle',
       })
     try {
-      const { board: made } = await api<{ board: { id: string }; created: boolean }>(who, 'POST', '/boards/ensure', { body: { name, operationId: operationId() } })
+      const { board: made } = await request<{ board: { id: string }; created: boolean }>(who, 'POST', '/boards/ensure', { body: { name, operationId: operationId() } })
       return made.id
     } catch (error) {
       if (error instanceof HttpError && error.code === 'board_not_granted') throw notLetIn(name, principal, me.teamId)
@@ -965,26 +991,44 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * The board's ID: the one given, the one `board({ name })` names, or the team's, which the API
    * names only to those it lets in. A team with none gets one the first time a person uses it, as
    * the API asks of its clients; a project can't make it, and needs a person to grant it the board
-   * anyway. Each is asked for once.
+   * anyway. Each is asked for once, and only where a path can't name the board by its name: the API
+   * knew none by it, or the ID itself is wanted, as a URL to the board is.
    */
   const boardId = (who: Who) =>
     (board ??= options.board
       ? Promise.resolve(options.board)
       : boardName()
         ? boardNamed(who, boardName()!)
-        : api<{ defaultBoardId: string | null }>(who, 'GET', '/boards').then(async ({ defaultBoardId }) => {
+        : request<{ defaultBoardId: string | null }>(who, 'GET', '/boards').then(async ({ defaultBoardId }) => {
             if (defaultBoardId) return defaultBoardId
             const me = await self(who)
             const { principal } = me.actor
             // A deployment or a workflow the API names no board to isn't let in, and makes none.
             if (principal.type === 'project' || principal.type === 'github' || principal.type === 'oidc') throw notLetIn(null, principal, me.teamId)
-            const { board: made } = await api<{ board: { id: string } }>(who, 'POST', '/boards/default', { body: { operationId: operationId() } })
+            const { board: made } = await request<{ board: { id: string } }>(who, 'POST', '/boards/default', { body: { operationId: operationId() } })
             return made.id
           })).catch((error: unknown) => {
       board = null
       throw error
     })
-  const onBoard = async (who: Who, path = '') => `/boards/${encodeURIComponent(await boardId(who))}${path}`
+  /** The team's default board's name in a path, whatever the board is named. */
+  const DEFAULT_BOARD = 'General'
+  /**
+   * `/boards/<name>`, as a path names a board that was given no ID: the API takes a board's name
+   * where it takes its ID, and the default board's for the team's. Null for a board named by its ID,
+   * and for a name a path would read as something else, which is asked for its ID as a name: `.` or
+   * `..`, a step in a URL's path, and one that starts as an ID does (`brd_`), which the API takes for
+   * an ID, another board's if it has one.
+   */
+  const namedBoard = (): string | null => {
+    if (options.board) return null
+    const name = boardNameOf(boardName() ?? DEFAULT_BOARD)
+    return name === '.' || name === '..' || name.startsWith('brd_') ? null : `/boards/${encodeURIComponent(name)}`
+  }
+  /** A path on the board: by its ID where that's known, and else by its name, so nothing is asked for it first. */
+  const onBoard = async (who: Who, path = '') => `${(board === null ? namedBoard() : null) ?? (await boardById(who))}${path}`
+  /** `/boards/<id>`, for what must hold when the board's name changes hands: a URL someone keeps. */
+  const boardById = async (who: Who) => `/boards/${encodeURIComponent(await boardId(who))}`
 
   // Channels are named on the board and addressed by ID in the API.
   let channels: Promise<ApiChannel[]> | null = null
@@ -1231,8 +1275,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   /** A message's labels: a deleted message keeps none, though the API still holds them. */
   const labelsOf = (message: ApiMessage): Labels => (message.deletedAt === undefined ? { ...message.labels } : {})
 
-  /** A page of a thread's messages, with its channel when the read asks for it. */
-  type ThreadPage = { messages: ApiMessage[]; cursor: string | null; channel?: ApiChannel }
+  /** A page of a thread's messages, with its channel and the thread itself when the read asks for them. */
+  type ThreadPage = { messages: ApiMessage[]; cursor: string | null; channel?: ApiChannel; thread?: ApiThread }
   /** What a read of a thread found: its messages, its channel when the read asked for it, and `end`, its last message's sequence, 0 for a thread with none. */
   type ThreadRead = { messages: ApiMessage[]; channel: ApiChannel | undefined; end: number }
   /**
@@ -1259,11 +1303,11 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   let threadRanges = true
   /**
    * A thread's root, and its replies in a range: after the message at `after`, the first `limit` of them, or with no
-   * `after`, the newest. The API reads the range itself, a page of 100 at most, and the root apart when the range
-   * leaves it out; one from before ranges answers 400 for the parameter, and the whole thread is read and cut here.
-   * With `include`, the thread's channel too, from the first page it reads. `end` is the last message it read
-   * when the root is among them, and otherwise what the root's own read says: it answers its thread, which counts
-   * its messages.
+   * `after`, the newest. The API reads the range itself, a page of 100 at most, and answers the thread with its
+   * first page (`include=thread`): its first message, which a range may leave out, and how many messages it has,
+   * which is where it ends. So a range costs no request for the root. With `include`, the thread's channel too,
+   * from the same page. The API takes `include=thread` here or the read fails: nothing is read in its place. One
+   * from before ranges answers 400 for their parameters, and the whole thread is read and cut here.
    */
   async function threadRange(who: Who, threadId: string, range: { after?: number; limit?: number }, signal?: AbortSignal, include?: 'channel'): Promise<ThreadRead> {
     const cut = ({ messages: [root, ...replies], channel, end }: ThreadRead): ThreadRead => {
@@ -1272,33 +1316,37 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     }
     if (!threadRanges) return cut(await threadMessages(who, threadId, signal, include))
     const path = await onBoard(who, `/threads/${encodeURIComponent(threadId)}/messages`)
-    // One more than asked for when it reads the newest: the root is among them when the thread is that short.
-    const wanted = range.limit === undefined ? Infinity : range.after === undefined ? range.limit + 1 : range.limit
+    const wanted = range.limit ?? Infinity
     const order = range.after === undefined ? { order: 'desc' } : { after: String(range.after) }
-    const read: ApiMessage[] = []
+    const replies: ApiMessage[] = []
+    let answered = 0
     let channel: ApiChannel | undefined
+    let thread: ApiThread | undefined
     try {
       let cursor: string | undefined
       do {
-        const page = await reading<ThreadPage>(who, path, { query: { ...order, limit: String(Math.min(PAGE_MAX, wanted - read.length)), cursor, include: channel ? undefined : include }, ...(signal ? { signal } : {}) })
-        read.push(...page.messages)
+        // The first page says the thread and its channel: the rest aren't asked.
+        const first = cursor === undefined
+        const page = await reading<ThreadPage>(who, path, { query: { ...order, limit: String(Math.min(PAGE_MAX, wanted - replies.length)), cursor, include: first ? ['thread', ...(include ? [include] : [])] : undefined }, ...(signal ? { signal } : {}) })
+        answered += page.messages.length
+        // The root is the thread's to say, wherever the range reaches.
+        replies.push(...page.messages.filter((message) => message.sequence > 1))
         if (page.channel) learn(who, (channel = page.channel))
+        if (first) thread = page.thread
         cursor = page.cursor ?? undefined
-      } while (cursor && read.length < wanted)
+      } while (cursor && replies.length < wanted)
     } catch (error) {
       if (!['after', 'limit', 'order'].some((name) => unknownParameter(error, name))) throw error
       threadRanges = false
       return cut(await threadMessages(who, threadId, signal, include))
     }
-    const replies = read.filter((message) => message.sequence > 1).sort((a, b) => a.sequence - b.sequence)
-    const among = read.find((message) => message.sequence === 1)
-    const apart = among ? null : await messageById(who, idAt(threadId, 1), signal)
-    return {
-      messages: [among ?? apart!.message, ...(range.limit === undefined ? replies : range.after === undefined ? replies.slice(-range.limit) : replies.slice(0, range.limit))],
-      channel,
-      // With the root among them, the thread is read to its end.
-      end: apart ? apart.thread.messageCount : (replies.at(-1)?.sequence ?? 1),
+    if (!thread?.rootMessage) {
+      // A task's thread with no message yet answers no messages, and no thread.
+      if (answered > 0) throw new HttpError(502, 'remote_error', "Vercel's API answered a range of a thread's messages without the thread and its first message")
+      return { messages: [], channel, end: 0 }
     }
+    replies.sort((a, b) => a.sequence - b.sequence)
+    return { messages: [thread.rootMessage, ...(range.limit === undefined ? replies : range.after === undefined ? replies.slice(-range.limit) : replies.slice(0, range.limit))], channel, end: thread.messageCount }
   }
 
   /** Who reacted with each emoji. The API counts them on the message and lists them apart. */
@@ -1434,7 +1482,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * channel, wait for the first of them to learn which API this is. A long-poll holds nobody: it may take its
    * whole wait to answer.
    */
-  async function reading<T extends Named>(who: Who, path: string, init: { query?: Record<string, string | undefined>; signal?: AbortSignal } = {}): Promise<T> {
+  async function reading<T extends Named>(who: Who, path: string, init: { query?: Record<string, string | readonly string[] | undefined>; signal?: AbortSignal } = {}): Promise<T> {
     if (!namesById) return api<T>(who, 'GET', path, init)
     while (actorsWithReads === undefined && askingActors) await stoppable(askingActors, init.signal)
     if (actorsWithReads === false) return api<T>(who, 'GET', path, init)
@@ -3171,7 +3219,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const who: Who = { profile: null }
       const team = await teamId()
       const path = await onBoard(who)
-      type Read = { board: { name?: string } }
+      type Read = { board: { id?: string; name?: string } }
       // A board named by its ID is read, so `whoami` names only one there is and you can reach.
       const reached = options.board ? await api<Read>(who, 'GET', path) : null
       // Its name is said to a caller who may read the board. A handle narrowed with a `can` that reads
@@ -3192,8 +3240,9 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const id = team?.startsWith('team_') ? team : (await self(who)).teamId
       return {
         version: VERSION,
-        // With its team, so the URL alone finds it again: `--url` and `BOARD_URL` take it.
-        url: `${origin}/v1/messageboard${await onBoard(who)}?teamId=${encodeURIComponent(id)}`,
+        // With its team, so the URL alone finds it again: `--url` and `BOARD_URL` take it. By the board's
+        // ID, which its read just gave; one nobody read is asked for it.
+        url: `${origin}/v1/messageboard${typeof found?.board.id === 'string' ? `/boards/${encodeURIComponent(found.board.id)}` : await boardById(who)}?teamId=${encodeURIComponent(id)}`,
         audience: origin,
         team_id: id,
         project_id: null,
@@ -4158,7 +4207,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const who = { profile: null }
       const team = await teamId()
       const id = team?.startsWith('team_') ? team : (await self(who)).teamId
-      const board = await onBoard(who)
+      // By its ID: the sandbox's policy holds these paths for as long as it runs.
+      const board = await boardById(who)
       const url = `${origin}/v1/messageboard${board}?teamId=${encodeURIComponent(id)}`
       const credential = environment ? await environment.sandbox(url, token) : token === undefined ? withoutToken(url) : { authorization: `Bearer ${token}` }
       return {
