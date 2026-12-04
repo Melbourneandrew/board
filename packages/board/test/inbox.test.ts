@@ -104,90 +104,70 @@ describe('what reaches an inbox', () => {
     expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'posted' }])
   })
 
-  it('a mention of someone the board never met arrives, and follows nothing until they read it', async () => {
+  it('a mention reaches whoever it names when they first ask, and has followed its thread since it was written', async () => {
     const { board, julian, ada } = await people()
     // Julian has never written or read here, and nobody holds the other ID.
     const root = await ada.post('dev', `@[${JULIAN}] @[vercel:user:u_nobody] can you look?`)
     await ada.reply(root.id, 'before he reads')
-    // He reads: the mention is his, alone, and from here on he follows its thread.
-    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
-    expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'mentioned' }])
-    await ada.reply(root.id, 'after')
+    // He asks for the first time: the mention is his, and so is what was written in its thread since.
     expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
-    // Now that the board has met him, a mention follows from the message itself, with no read in between.
-    const again = await ada.post('dev', `@[${JULIAN}] and this?`)
-    await ada.reply(again.id, 'straight away')
-    expect((await glance(julian))[0]).toEqual({ thread: again.id, message: null, reasons: ['mention', 'thread'], unread: 2 })
-    // Whoever signs in with the other ID finds the mention, and nothing written for them since: no reply was a write for an ID nobody held.
-    expect(await glance(await as(board, 'u_nobody'))).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
-    // Following something is asking of one's inbox too: the board has met whoever did, with no read of theirs.
-    const eve = await as(board, 'u_eve')
-    await eve.inbox.follow({ channel: 'ops' })
-    const forEve = await ada.post('dev', '@[vercel:user:u_eve] one for you')
-    await ada.reply(forEve.id, 'and its answer')
-    expect(await glance(eve)).toEqual([{ thread: forEve.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
-    // And someone who followed the thread and left it before they read the mention stays out of it.
+    expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'mentioned', at: root.createdAt }])
+    await ada.reply(root.id, 'after')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 3 }])
+    // Whoever signs in with the other ID, however much later, finds the same.
+    expect(await glance(await as(board, 'u_nobody'))).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 3 }])
+    // Someone who leaves the thread the mention followed for them stays out of it.
     const grace = await as(board, 'u_grace')
     const hers = await ada.post('dev', '@[vercel:user:u_grace] one for you')
-    await grace.inbox.follow({ thread: hers.id })
     expect(await grace.inbox.unfollow({ thread: hers.id })).toBe(true)
+    await ada.reply(hers.id, 'for nobody')
     expect(await glance(grace)).toEqual([{ thread: hers.id, message: null, reasons: ['mention'], unread: 1 }])
     expect((await grace.inbox.follows()).follows).toEqual([])
   })
 
-  it('a mention that reaches no one follows nothing: a note for a person, and one written where its reader can’t read', async () => {
-    const board = testBoard()
-    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
-    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
-    const outsider = createBoardClient({ url: BOARD_URL, token: await workflowToken(), fetch, profile: null })
-    const { julian, ada } = await people(board)
-    // A note kept on the board is for profiles: it names Julian, reaches no inbox of his, and follows nothing for him.
-    const noted = await ada.post('dev', 'a thread with a note in it')
-    await ada.reply(noted.id, { text: `@[${JULIAN}] between agents`, noSync: true })
-    await ada.reply(noted.id, 'and what came after')
-    expect(await glance(julian)).toEqual([])
-    expect((await julian.inbox.follows()).follows).toEqual([])
-    // Named where it can't read: no item, and no follow it could list.
-    const me = (await outsider.me()).actor
-    const secret = await ada.post('secret', `@[${me}] one`)
-    await ada.reply(secret.id, 'two')
-    expect(await glance(outsider)).toEqual([])
-    expect((await outsider.inbox.follows()).follows).toEqual([])
-    // Let in later, it follows nothing it was kept out of: the next reply there is no one's.
-    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { secret: ['read'] } })
-    await ada.reply(secret.id, 'three')
-    expect(await glance(outsider)).toEqual([])
-    expect((await outsider.inbox.follows()).follows).toEqual([])
-    // A mention it can read follows from there.
-    await ada.reply(secret.id, `@[${me}] four`)
-    await ada.reply(secret.id, 'five')
-    expect(await glance(outsider)).toEqual([{ thread: secret.id, message: null, reasons: ['mention', 'thread'], unread: 2 }])
-  })
-
-  it('a mention written where its reader can’t read follows nothing, though they were waiting on their inbox when it was written', async () => {
+  it('sets aside a mention written where its reader can’t read, and brings it once they’re let in', async () => {
     const board = testBoard()
     await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
     const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
     const outsider = createBoardClient({ url: BOARD_URL, token: await workflowToken(), fetch, profile: null })
     const { ada } = await people(board)
     const me = (await outsider.me()).actor
-    // It waits on its inbox, so what reaches it is looked at the moment it does, and not when it next asks.
+    const { cursor } = await outsider.inbox.items()
+    // Named where it can't read: no item, no follow it could list, and nothing its cursor counts.
+    const secret = await ada.post('secret', `@[${me}] one`)
+    await ada.reply(secret.id, 'two')
+    expect(await outsider.inbox.items()).toEqual({ items: [], cursor, older: null, unread: 0 })
+    expect((await outsider.inbox.follows()).follows).toEqual([])
+    // Let in, it finds what was written to it there, and follows the thread from then on: `two` was nobody's when it was written.
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { secret: ['read'] } })
+    const three = await ada.reply(secret.id, 'three')
+    expect((await outsider.inbox.items()).items).toMatchObject([{ thread: secret.id, reasons: ['mention', 'thread'], unread: 2, last: { id: three.id } }])
+    expect((await outsider.inbox.follows()).follows).toMatchObject([{ thread: secret.id, by: 'mentioned' }])
+    // Taken in once: reading it is the end of it, whatever it asks next.
+    await outsider.inbox.mark(secret.id)
+    expect(await glance(outsider)).toEqual([{ thread: secret.id, message: null, reasons: ['mention', 'thread'], unread: 0 }])
+  })
+
+  it('sets aside what is written where its reader can’t read though they were waiting on their inbox, and tells them nothing', async () => {
+    const board = testBoard()
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
+    const outsider = createBoardClient({ url: BOARD_URL, token: await workflowToken(), fetch, profile: null })
+    const { ada } = await people(board)
+    const me = (await outsider.me()).actor
+    // It waits on its inbox, so what's posted is looked at the moment it is, and not when it next asks.
     const { cursor } = await outsider.inbox.items()
     const held = outsider.inbox.poll({ after: cursor, wait: 1 })
     await new Promise((resolve) => setTimeout(resolve, 50))
     const secret = await ada.post('secret', `@[${me}] one`)
-    await ada.reply(secret.id, 'two')
-    expect((await held).events).toEqual([])
+    expect(await held).toEqual({ events: [], cursor })
     expect(await glance(outsider)).toEqual([])
-    expect((await outsider.inbox.follows()).follows).toEqual([])
-    // Let in later, it follows nothing it was kept out of, as when it wasn't waiting.
+    // Let in, its next request is told of it.
     await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { secret: ['read'] } })
-    await ada.reply(secret.id, 'three')
-    expect(await glance(outsider)).toEqual([])
-    expect((await outsider.inbox.follows()).follows).toEqual([])
+    expect((await outsider.inbox.poll({ after: cursor, wait: 1 })).events).toMatchObject([{ type: 'inbox.item', change: 'arrived', item: { thread: secret.id, reasons: ['mention'], unread: 1 } }])
   })
 
-  it('keeps a follow its reader asked for through a mention they couldn’t read', async () => {
+  it('sets aside what is written in a thread its reader follows while they can’t read it, and keeps the follow', async () => {
     const board = testBoard()
     // On the board either way, by one grant; in `secret` by another, which comes and goes.
     await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
@@ -199,14 +179,41 @@ describe('what reaches an inbox', () => {
     const me = (await outsider.me()).actor
     const root = await ada.post('secret', 'a thread it follows')
     expect(await outsider.inbox.follow({ thread: root.id })).toMatchObject({ by: 'asked' })
-    // Kept out for a while, and named meanwhile: the mention isn't its to read, and ends nothing it asked for.
+    // Kept out for a while, and written to meanwhile: none of it shows, and it ends nothing it asked for.
     expect((await board.revokeGrant(let1.grant.id)).revoked).toBe(true)
     await ada.reply(root.id, `@[${me}] while it was out`)
+    await ada.reply(root.id, 'and more')
     expect(await glance(outsider)).toEqual([])
+    // Nor is the thread among what it follows, while it can't read it.
+    expect((await outsider.inbox.follows()).follows).toEqual([])
     await board.createGrant(workflows)
     await ada.reply(root.id, 'once it was back')
-    expect(await glance(outsider)).toEqual([{ thread: root.id, message: null, reasons: ['thread'], unread: 1 }])
+    expect(await glance(outsider)).toEqual([{ thread: root.id, message: null, reasons: ['mention', 'thread'], unread: 3 }])
     expect((await outsider.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'asked' }])
+  })
+
+  it('brings what was set aside read already, when its reader wrote in the thread after it', async () => {
+    const board = testBoard()
+    await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
+    const workflows = { principals: [{ kind: 'github' as const, repository: 'acme/web' }], can: { secret: ['read' as const, 'post' as const] } }
+    const let1 = await board.createGrant(workflows)
+    const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
+    const outsider = createBoardClient({ url: BOARD_URL, token: await workflowToken(), fetch, profile: null })
+    const { ada } = await people(board)
+    const root = await ada.post('secret', 'a thread it follows')
+    await outsider.inbox.follow({ thread: root.id })
+    // Written to while it's kept out, and set aside.
+    await board.revokeGrant(let1.grant.id)
+    await ada.reply(root.id, 'while it was out')
+    expect(await glance(outsider)).toEqual([])
+    // Let in for long enough to answer, and out again before it asks for its inbox.
+    const let2 = await board.createGrant(workflows)
+    await outsider.reply(root.id, 'answered')
+    await board.revokeGrant(let2.grant.id)
+    expect(await glance(outsider)).toEqual([])
+    // Back in, what was set aside is there, and read: it answered after it.
+    await board.createGrant(workflows)
+    expect(await glance(outsider)).toEqual([{ thread: root.id, message: null, reasons: ['thread'], unread: 0 }])
   })
 
   it('nothing its reader wrote reaches them: not in a thread or a channel they follow, nor by mentioning themselves', async () => {
@@ -254,20 +261,18 @@ describe('what reaches an inbox', () => {
     expect(await glance(julian)).toEqual([])
   })
 
-  it('a note kept on the board reaches a profile, and no person', async () => {
+  it('a note kept on the board arrives like any other message, for a person as for a profile', async () => {
     const { julian, ada, claude } = await people()
     const root = await ada.post('dev', 'who owns the refresh endpoint?')
     await julian.reply(root.id, 'me')
     await claude.reply(root.id, 'and me')
-    await ada.reply(root.id, { text: 'working notes: tried the cache first', noSync: true })
-    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['thread'], unread: 1 }])
-    expect(await glance(claude)).toEqual([{ thread: root.id, message: null, reasons: ['thread'], unread: 1 }])
-    // The note is the second thing in it for claude, and nothing for Julian.
+    const note = await ada.reply(root.id, { text: `working notes @[${JULIAN}] @[${CLAUDE}]`, noSync: true })
+    expect(await julian.inbox.items()).toMatchObject({ items: [{ thread: root.id, reasons: ['mention', 'thread'], unread: 2, last: { id: note.id } }] })
+    expect(await claude.inbox.items()).toMatchObject({ items: [{ thread: root.id, reasons: ['mention', 'thread'], unread: 1, last: { id: note.id } }] })
+    // Unread from a note on counts the notes after it too.
+    await ada.reply(root.id, { text: 'more notes', noSync: true })
     await julian.inbox.mark(root.id)
-    await claude.inbox.mark(root.id)
-    const note = await ada.reply(root.id, { text: `more notes @[${JULIAN}] @[${CLAUDE}]`, noSync: true })
-    expect(await glance(julian, { unread: true })).toEqual([])
-    expect(await claude.inbox.items({ unread: true })).toMatchObject({ items: [{ thread: root.id, reasons: ['mention', 'thread'], unread: 1, last: { id: note.id } }] })
+    expect((await julian.inbox.mark(note.id, { unread: true })).unread).toBe(2)
   })
 
   it('a profile has an inbox of its own, apart from its person’s: what reaches one changes nothing of the other', async () => {
@@ -286,28 +291,17 @@ describe('what reaches an inbox', () => {
     expect(await glance(claude)).toEqual([{ thread: forClaude.id, message: null, reasons: ['mention'], unread: 1 }])
   })
 
-  it('reaches a person the board never met by their own ID, and makes up no profile under them', async () => {
+  it('reaches whoever reads as the actor a mention names, a profile nobody read as before among them, however many it names', async () => {
     const { board, julian, ada, claude } = await people()
-    // Julian has written nothing, and nobody has written as his claude, or as a profile he never had.
-    const root = await ada.post('dev', `@[${JULIAN}] @[${CLAUDE}] @[${JULIAN}+made-up]`)
-    expect((await julian.inbox.items()).items.map((item) => [item.reader, item.thread])).toEqual([[JULIAN, root.id]])
-    expect(await glance(claude)).toEqual([])
-    expect(await glance(await as(board, 'u_julian', 'made-up'))).toEqual([])
-    // Claude's inbox was just read, so the board has met it: a mention reaches it now, though it never wrote.
-    const again = await ada.post('dev', `@[${CLAUDE}] now?`)
-    expect(await glance(claude)).toEqual([{ thread: again.id, message: null, reasons: ['mention'], unread: 1 }])
-  })
-
-  it('reaches whoever the board has met among many names nobody is, wherever in the message they are named', async () => {
-    const { board, ada } = await people()
-    // An agent that has only read its inbox: the board has met it, and nothing says so but its own inbox.
-    const reader = await as(board, 'u_julian', 'reader')
-    expect(await glance(reader)).toEqual([])
+    // Nobody has written or read as any of them. Eighty names nobody is, and three somebody will be.
     const nobody = Array.from({ length: 80 }, (_, i) => `@[${JULIAN}+nobody-${i}]`).join(' ')
-    const root = await ada.post('dev', `${nobody} @[${JULIAN}+reader]`)
-    expect(await glance(reader)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
-    // Being named made none of the rest a reader.
-    expect(await glance(await as(board, 'u_julian', 'nobody-79'))).toEqual([])
+    const root = await ada.post('dev', `${nobody} @[${JULIAN}] @[${CLAUDE}] @[${JULIAN}+made-up]`)
+    expect((await julian.inbox.items()).items.map((item) => [item.reader, item.thread])).toEqual([[JULIAN, root.id]])
+    expect((await claude.inbox.items()).items.map((item) => [item.reader, item.thread])).toEqual([[CLAUDE, root.id]])
+    // Each inbox is its reader's own: a name is someone's the day someone reads as it.
+    expect(await glance(await as(board, 'u_julian', 'made-up'))).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect(await glance(await as(board, 'u_julian', 'nobody-79'))).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect(await glance(await as(board, 'u_julian', 'unnamed'))).toEqual([])
   })
 
   it('goes on reaching inboxes after a post whose mentions name nothing a board could keep', async () => {
@@ -319,7 +313,7 @@ describe('what reaches an inbox', () => {
     expect(await glance(julian)).toEqual([{ thread: after.id, message: null, reasons: ['channel'], unread: 1 }])
   })
 
-  it('leaves out what is written where its reader can’t read, and counts none of it in their cursor', async () => {
+  it('sets aside what is written where its reader can’t read, counts none of it in their cursor, and brings it once they’re let in', async () => {
     const board = testBoard()
     await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { open: ['read'] } })
     const fetch = ((input: RequestInfo | URL, init?: RequestInit) => board.fetch(new Request(input, init))) as typeof globalThis.fetch
@@ -329,8 +323,9 @@ describe('what reaches an inbox', () => {
     await outsider.inbox.follow({ channel: 'secret/' })
     await outsider.inbox.follow({ channel: 'open' })
     const { cursor } = await outsider.inbox.items()
-    // Followed, and mentioned in it too: nothing of it reaches an inbox whose reader can't read it, and its cursor doesn't move.
-    for (const text of ['one', 'two', 'three']) await ada.post('secret', `${text} @[${me}]`)
+    // Followed, and mentioned in it too: nothing of it is in an inbox whose reader can't read it, and its cursor doesn't move.
+    const kept: string[] = []
+    for (const text of ['one', 'two', 'three']) kept.push((await ada.post('secret', `${text} @[${me}]`)).id)
     expect(await outsider.inbox.items()).toEqual({ items: [], cursor, older: null, unread: 0 })
     expect(await outsider.inbox.poll({ after: cursor })).toEqual({ events: [], cursor })
     // What's written where it reads arrives, and is all its cursor counts.
@@ -338,10 +333,14 @@ describe('what reaches an inbox', () => {
     const page = await outsider.inbox.items()
     expect(page.items.map((item) => item.thread)).toEqual([open.id])
     expect((await outsider.inbox.poll({ after: cursor })).events.map((event) => event.type)).toEqual(['inbox.item'])
-    // Let in later, it gets what's written from then on, and none of what it was kept out of.
+    // Let in later, it finds what was set aside, and what's written from then on after it.
     await board.createGrant({ principals: [{ kind: 'github', repository: 'acme/web' }], can: { secret: ['read'] } })
     const later = await ada.post('secret', 'four')
-    expect((await outsider.inbox.items()).items.map((item) => item.thread)).toEqual([later.id, open.id])
+    expect(await glance(outsider)).toEqual([
+      { thread: later.id, message: null, reasons: ['channel'], unread: 1 },
+      ...kept.toReversed().map((thread) => ({ thread, message: null, reasons: ['mention', 'channel'], unread: 1 })),
+      { thread: open.id, message: null, reasons: ['channel'], unread: 1 },
+    ])
   })
 
   it('holds what a deployment is mentioned in, as anyone’s', async () => {
@@ -354,6 +353,201 @@ describe('what reaches an inbox', () => {
     const me = await www.me()
     await julian.reply(said.id, `nice @[${me.actor}]`)
     expect(await glance(www)).toEqual([{ thread: said.id, message: null, reasons: ['mention', 'thread'], unread: 1 }])
+  })
+})
+
+/** A store that says each write it takes: which session, and what kind of events. */
+function tallying() {
+  const store = memory()
+  const append = store.log.append.bind(store.log)
+  const writes: { session: string; types: string[] }[] = []
+  /** Runs once, right before the first write whose events `when` picks lands. */
+  let before: { when: (types: string[]) => boolean; run: () => Promise<unknown> } | null = null
+  store.log.append = async (session, events, options) => {
+    const types = events.map((event) => event.type)
+    if (before?.when(types)) {
+      const { run } = before
+      before = null
+      await run()
+    }
+    writes.push({ session: String(session), types })
+    return append(session, events, options)
+  }
+  /** How many of the board's events were read a stretch at a time, as a request going through its log does, and as the board's consumers do with its newest. */
+  let looked = 0
+  for (const method of ['read', 'readHistory'] as const) {
+    const read = store.log[method]?.bind(store.log)
+    if (!read) continue
+    store.log[method] = async (session: string, opts?: { afterIndex?: number; throughIndex?: number }) => {
+      const events = await read(session, opts)
+      if (opts?.throughIndex !== undefined && !/(reader|following):/.test(String(session))) looked += events.length
+      return events as never
+    }
+  }
+  return {
+    store,
+    /** The writes since the last call, less the board's own log. */
+    since: () => writes.splice(0).filter(({ types }) => !types.some((type) => type.startsWith('message.') || type.startsWith('channel.created'))),
+    /** How much of the board's log was gone through since the last call, in events. */
+    looked: () => {
+      const count = looked
+      looked = 0
+      return count
+    },
+    before: (when: (types: string[]) => boolean, run: () => Promise<unknown>) => {
+      before = { when, run }
+    },
+  }
+}
+
+describe('what a request takes in', () => {
+  it('a post writes nothing for who it names or who follows, and a request with nothing new writes nothing', async () => {
+    const tally = tallying()
+    const { julian, ada, claude } = await people(testBoard({ store: tally.store }))
+    await julian.inbox.follow({ channel: 'dev' })
+    await claude.inbox.follow({ channel: 'dev/' })
+    const root = await ada.post('dev', 'a thread')
+    await julian.reply(root.id, 'in it')
+    await julian.inbox.items()
+    await claude.inbox.items()
+    tally.since()
+    // Followed by two, in a thread one of them posted in, naming both and eighty more: the post is all that's written.
+    const names = Array.from({ length: 80 }, (_, i) => `@[${JULIAN}+agent-${i}]`).join(' ')
+    await ada.reply(root.id, `@[${JULIAN}] @[${CLAUDE}] ${names}`)
+    await ada.post('dev', 'and another')
+    expect(tally.since()).toEqual([])
+    // Each reader's own request brings theirs: one write of what arrived, and one of how far it got.
+    expect(await glance(julian)).toHaveLength(2)
+    expect(await glance(claude)).toHaveLength(2)
+    expect(tally.since().map(({ session }) => session.replace(/^.*?(reader|following):/, '$1:')).sort()).toEqual([`following:${JULIAN}`, `following:${CLAUDE}`, `reader:${JULIAN}`, `reader:${CLAUDE}`])
+    // And asking again, with nothing posted since, writes nothing.
+    await julian.inbox.items()
+    await julian.inbox.poll({})
+    await julian.inbox.follows()
+    expect(tally.since()).toEqual([])
+  })
+
+  it('a post that isn’t a waiting reader’s writes nothing for them, and the next that is finds them where they got to', async () => {
+    const tally = tallying()
+    const { julian, ada } = await people(testBoard({ store: tally.store }))
+    // He follows a channel, so the log is gone through for him from there on.
+    await julian.inbox.follow({ channel: 'ops' })
+    const { cursor } = await julian.inbox.items()
+    tally.since()
+    const held = julian.inbox.poll({ after: cursor, wait: 2 })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    for (const text of ['one', 'two', 'three']) await ada.post('dev', text)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(tally.since()).toEqual([])
+    const named = await ada.post('dev', `four, for @[${JULIAN}]`)
+    expect((await held).events).toMatchObject([{ type: 'inbox.item', change: 'arrived', item: { thread: named.id } }])
+  })
+
+  it('a reader’s first request goes back to the first message that names them, however far that is', async () => {
+    const { board, ada } = await people()
+    const early = await ada.post('dev', `the first thing here, for @[${JULIAN}+late]`)
+    for (let i = 0; i < 450; i++) await ada.post('ops', `filler ${i}`)
+    const reply = await ada.reply(early.id, 'and what was said in it since')
+    const late = await as(board, 'u_julian', 'late')
+    expect((await late.inbox.items()).items).toMatchObject([{ thread: early.id, reasons: ['mention', 'thread'], unread: 2, first: { id: early.id }, last: { id: reply.id } }])
+  })
+
+  it('a reader’s first request goes back to the first message they wrote, however far that is, a deleted one too', async () => {
+    const { julian, ada, claude } = await people()
+    const theirs = await ada.post('dev', 'who can look at this?')
+    const gone = await julian.reply(theirs.id, 'me')
+    await julian.delete(gone.id)
+    const own = await claude.post('dev', 'a thread of the agent’s own')
+    for (let i = 0; i < 450; i++) await ada.post('ops', `filler ${i}`)
+    await ada.reply(theirs.id, 'thanks')
+    await ada.reply(own.id, 'and a reply to the agent')
+    // Neither asked before: what was said since in the threads they wrote in is theirs.
+    expect(await glance(julian)).toEqual([{ thread: theirs.id, message: null, reasons: ['thread'], unread: 1 }])
+    expect(await glance(claude)).toEqual([{ thread: own.id, message: null, reasons: ['thread'], unread: 1 }])
+  })
+
+  it('a reader’s first request finds what they just wrote, though the board’s tables haven’t caught up with it', async () => {
+    const store = memory()
+    const { julian, ada } = await people(testBoard({ store }))
+    const root = await ada.post('dev', 'who owns this?')
+    // The tables answer as they stood before he wrote: what a read of them says while they're behind the log.
+    const messages = store.tables.messages.bind(store.tables)
+    const behind = await store.tables.position()
+    await julian.reply(root.id, 'me')
+    await ada.reply(root.id, 'thanks')
+    store.tables.messages = async (filter, page) => ({ messages: (await messages(filter, page)).messages.filter((message) => message.id <= behind), position: behind })
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['thread'], unread: 1 }])
+  })
+
+  it('a reader’s first request reads none of the log from before anything could be theirs, and writes nothing until something is', async () => {
+    const tally = tallying()
+    const { board, julian, ada, claude } = await people(testBoard({ store: tally.store }))
+    for (let i = 0; i < 450; i++) await ada.post('ops', `filler ${i}`)
+    tally.since()
+    tally.looked()
+    // Nobody named him and he wrote nothing: there's nothing to go through, however much was written.
+    expect(await glance(julian)).toEqual([])
+    expect(await julian.inbox.poll({})).toMatchObject({ events: [] })
+    // The few are the board's own consumers, on the last post.
+    expect(tally.looked()).toBeLessThan(20)
+    expect(tally.since()).toEqual([])
+    // What he follows he follows from here: his first request to say so says where it starts.
+    await julian.inbox.follow({ channel: 'ops' })
+    const next = await ada.post('ops', 'after he followed')
+    expect(await glance(julian)).toEqual([{ thread: next.id, message: null, reasons: ['channel'], unread: 1 }])
+    // One who wrote, and one who's named, start there: the 451 before are never read for them.
+    const own = await claude.post('dev', 'a thread of the agent’s own')
+    const named = await ada.post('dev', `one for @[${JULIAN}+late]`)
+    await ada.reply(own.id, 'a reply to the agent')
+    tally.looked()
+    expect(await glance(claude)).toEqual([{ thread: own.id, message: null, reasons: ['thread'], unread: 1 }])
+    expect(await glance(await as(board, 'u_julian', 'late'))).toEqual([{ thread: named.id, message: null, reasons: ['mention'], unread: 1 }])
+    expect(tally.looked()).toBeLessThan(40)
+  })
+
+  it('tells one message once, though two requests of its reader took it in at once', async () => {
+    const tally = tallying()
+    const { julian, ada } = await people(testBoard({ store: tally.store }))
+    const { cursor } = await julian.inbox.items()
+    const waiting = julian.inbox.poll({ after: cursor, wait: 2 })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    // The wait is about to put the message in his inbox when another read of his gets there first.
+    let first: Awaited<ReturnType<typeof julian.inbox.items>> | undefined
+    tally.before(
+      (types) => types.includes('item.arrived'),
+      async () => {
+        first = await julian.inbox.items()
+      },
+    )
+    const one = await ada.post('dev', `one, for @[${JULIAN}]`)
+    expect((await waiting).events).toMatchObject([{ type: 'inbox.item', change: 'arrived', item: { thread: one.id, unread: 1 } }])
+    expect(first!.items).toMatchObject([{ thread: one.id, unread: 1 }])
+    // Whoever goes on from the read that got there first is told nothing more of it.
+    expect(await julian.inbox.poll({ after: first!.cursor })).toEqual({ events: [], cursor: first!.cursor })
+  })
+
+  it('answers two requests of one reader at once, one that took in less than the other among them', async () => {
+    const tally = tallying()
+    const { julian, ada } = await people(testBoard({ store: tally.store }))
+    const one = await ada.post('dev', `one, for @[${JULIAN}]`)
+    // A request has put `one` in his inbox and is about to say how far it got, when another message lands and a second request takes both in.
+    let two: { id: string } | undefined
+    let second: Awaited<ReturnType<typeof glance>> | undefined
+    tally.before(
+      (types) => types.includes('log.taken'),
+      async () => {
+        two = await ada.post('dev', `two, for @[${JULIAN}]`)
+        second = await glance(julian)
+      },
+    )
+    const first = await glance(julian)
+    const both = [
+      { thread: two!.id, message: null, reasons: ['mention'], unread: 1 },
+      { thread: one.id, message: null, reasons: ['mention'], unread: 1 },
+    ]
+    expect(second).toEqual(both)
+    expect(first).toEqual(both)
+    expect(await glance(julian)).toEqual(both)
   })
 })
 
@@ -705,7 +899,7 @@ describe('what a reader follows', () => {
     ])
   })
 
-  it('pages its threads by activity, the ones only asked for among the ones posted in, each once', async () => {
+  it('pages its threads by which was followed last, posted in or asked for alike, each once', async () => {
     const { julian, ada } = await people()
     const threads: string[] = []
     for (const text of ['one', 'two', 'three', 'four', 'five', 'six']) threads.push((await ada.post('dev', text)).id)
@@ -715,19 +909,26 @@ describe('what a reader follows', () => {
     for (const id of [two, four, six]) await julian.inbox.follow({ thread: id })
     await julian.inbox.unfollow({ thread: three })
     await julian.inbox.unfollow({ thread: four })
-    // What's written in an older one moves it up, asked for or posted in.
+    // What someone else writes in one moves nothing: a new post of his own does.
     await ada.reply(two, 'again')
-    await ada.reply(one, 'again')
+    await julian.reply(one, 'again')
     const by = (page: Awaited<ReturnType<typeof julian.inbox.follows>>) => page.follows.map((follow) => `${follow.thread} ${follow.by}`)
-    expect(by(await julian.inbox.follows())).toEqual([`${one} posted`, `${two} asked`, `${five} posted`, `${six} asked`])
-    // A page counts the threads posted in: three of them, one left, a page of one each.
+    expect(by(await julian.inbox.follows())).toEqual([`${one} posted`, `${six} asked`, `${two} asked`, `${five} posted`])
     const first = await julian.inbox.follows({ limit: 1 })
     expect(by(first)).toEqual([`${one} posted`])
-    const second = await julian.inbox.follows({ limit: 1, before: first.older! })
-    expect(by(second)).toEqual([`${two} asked`, `${five} posted`])
-    const third = await julian.inbox.follows({ limit: 1, before: second.older! })
-    expect(by(third)).toEqual([`${six} asked`])
+    const second = await julian.inbox.follows({ limit: 2, before: first.older! })
+    expect(by(second)).toEqual([`${six} asked`, `${two} asked`])
+    const third = await julian.inbox.follows({ limit: 2, before: second.older! })
+    expect(by(third)).toEqual([`${five} posted`])
     expect(third.older).toBeNull()
+  })
+
+  it('follows as much as it’s asked to: nothing limits how many channels or threads', async () => {
+    const { julian, ada } = await people()
+    for (let i = 0; i < 230; i++) await julian.inbox.follow({ channel: `team-${i}` })
+    const last = await ada.post('team-229', 'for the last of them')
+    expect((await julian.inbox.follows()).follows.filter((follow) => 'channel' in follow)).toHaveLength(230)
+    expect(await glance(julian)).toEqual([{ thread: last.id, message: null, reasons: ['channel'], unread: 1 }])
   })
 
   it('refuses a channel pattern that names no channel or subtree', async () => {

@@ -927,7 +927,7 @@ export function createBoardClient(options: ClientOptions) {
       follow: async (target: FollowInput) => (await call<{ follow: FollowView }>('POST', '/me/inbox/follow', { body: target })).follow,
       /** Stops following it: false when you didn't. A mention there still arrives, and posting in a thread follows it again. */
       unfollow: async (target: FollowInput) => (await call<{ unfollowed: boolean }>('POST', '/me/inbox/unfollow', { body: target })).unfollowed,
-      /** What you follow: every channel, then your threads a page at a time, the one last active first. */
+      /** What you follow: every channel, then your threads a page at a time, the one followed last first. */
       follows: (query: { before?: string; limit?: number } = {}) => call<{ follows: FollowView[]; older: string | null }>('GET', `/me/inbox/follows${queryString(query)}`),
       /** One read of what changed in your inbox after `after`: `wait` holds it, in seconds, for the first change. */
       poll: inboxPoll,

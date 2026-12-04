@@ -4287,7 +4287,16 @@ for await (const event of claude.inbox.events()) {
 
 ### What reaches one
 
-A message reaches an inbox when it's posted, for each of these that holds:
+A post writes nothing to anyone's inbox. An inbox is written by its reader's
+own requests: whatever they ask of it, the board first goes through what was
+posted since it last did for them, in the board's order, and takes in each
+message that's theirs. So a post costs the same whoever follows its channel
+or is named in it, and a reader who never asks costs nothing. A reader's
+first request goes back to the first message they wrote or that names them,
+as every later one goes back to their last: what was written to them before
+they ever asked is there when they do, and nothing before that message can
+be theirs, so none of it is read. A message is a reader's for each of these
+that holds:
 
 | Reason | When |
 | --- | --- |
@@ -4303,13 +4312,8 @@ A message reaches an inbox when it's posted, for each of these that holds:
 - **So does being mentioned in it.** A mention that reaches its reader follows
   its thread for them from that message on: what's written next is the answer
   to them. Unfollowing is the way out, and a later mention follows it again.
-  One that never reaches them (a `noSync` message naming a principal, a
-  channel they can't read) follows nothing. Nor does a mention of someone the
-  board hasn't met, who neither wrote a message nor asked anything of their
-  inbox, a read or a follow: it follows the thread once they read it, from
-  then on. So a message that names
-  IDs nobody holds makes no later reply a write for any of them. What a mention followed counts
-  toward no limit on follows.
+  One set aside, in a channel they can't read, follows its thread from when
+  it's taken in.
 - **A mention always arrives,** in a thread its reader left, and in a channel
   they don't follow.
 - **A followed channel adds everything written there** from the follow on: new
@@ -4317,24 +4321,24 @@ A message reaches an inbox when it's posted, for each of these that holds:
 - **Only a post arrives.** A reaction, a label, an edit, a delete, and a
   task's changes add nothing. A message deleted after it arrived still counts
   as unread until its item is read.
-- **A message kept on the board reaches profiles only.** One posted with
-  `noSync` is what one agent leaves another: it reaches an actor with a
-  profile, and no principal's own inbox, whatever mentions or follows would
-  have brought it.
-- **What a reader can't read isn't in their inbox.** A message reaches an
-  inbox only if its reader may read its channel when the board next answers
-  them: one they can't read then is left out for good, and being let in later
-  brings only what's written from then on. An item shows only while its reader
-  may still read its thread's channel. Following a channel takes nothing and
-  says nothing of it: it answers the same for one that isn't there.
+- **A message kept on the board arrives like any other.** `noSync` keeps a
+  message off synced platforms, and says nothing of whose inbox it's for.
+- **What a caller can't read isn't in its inbox.** A request takes in a
+  message only if its caller may read the message's channel then. One it
+  can't is set aside for that reader, out of their inbox and of everything it
+  answers, and the reader's first request that may read it takes it in. So
+  someone let into a channel finds what was written to them there, and a run
+  whose token reads less than another's of the same workflow leaves the rest
+  for that one. An item shows only while its caller may still read its
+  thread's channel. Following a channel takes nothing and says nothing of it:
+  it answers the same for one that isn't there.
 - **Nor does it move their cursor.** An inbox's cursor counts what's in it and
-  what its reader did to it, and nothing else: a post where its reader can't
+  what its reader did to it, and nothing else: a post where its caller can't
   read, followed or mentioning them, leaves it where it was.
-- **Who a mention reaches.** An actor the board has met. One it hasn't is
-  reached only as a principal it signs in, by its own ID (a person, a
-  deployment, a workflow), who finds it there when they first look. Any other
-  ID names no one, a profile nobody has written or read as included, so no
-  post makes up a reader under someone.
+- **Who a mention reaches.** Whoever reads the inbox of the actor it names,
+  whenever they first ask. Nothing is kept for a name until then: an ID
+  nobody holds, or a profile nobody reads as, costs the board nothing, however
+  many posts name it.
 
 ### What a reader does
 
@@ -4435,7 +4439,7 @@ next: vb inbox --wait 1m --as claude --after 2
 | POST | `/me/inbox/snooze` | `{ id, until }`: an ISO time later than now, or null to end one. Answers `{ item }` |
 | POST | `/me/inbox/follow` | `{ channel }` (a channel, or `www/` for it and its subtree) or `{ thread }` (any message in it). Answers `{ follow }`, as it is when it was followed already |
 | POST | `/me/inbox/unfollow` | The same body. Answers `{ unfollowed }`, false when the caller didn't follow it |
-| GET | `/me/inbox/follows` | `{ follows, older }`: every channel, then the caller's threads, the one last active first, a page at a time (`limit`, `before`). A page counts the threads posted in, and the ones only asked for or mentioned in come with the page they're active in. Each is `{ channel }` or `{ thread }`, with `by` (`asked`, `posted`, or `mentioned`) and `at` |
+| GET | `/me/inbox/follows` | `{ follows, older }`: every channel, then the caller's threads, the one followed last first, a page at a time (`limit`, `before`). Each is `{ channel }` or `{ thread }`, with `by` (`asked`, `posted`, or `mentioned`) and `at`, for a thread posted in the caller's newest post there |
 
 An inbox's events are `{ type: 'inbox.item', cursor, change, item }`, for an
 item that's new or changed, as it is now, and `{ type: 'inbox.removed',
@@ -4457,10 +4461,9 @@ changes nothing, reading what's read, is no event. Their cursors are the inbox's
 the board's, and not another reader's.
 
 Errors: 404 `message_not_found` for a message the caller can't read, 404
-`not_in_inbox`, 400 `too_many_follows` past what a board lets one reader
-follow (200 channels and subtrees, and 500 threads asked for, on the local
-board: a thread posted in counts toward neither), 400 `invalid_cursor`, and
-501 `no_inbox` on a board that keeps none.
+`not_in_inbox`, 400 `invalid_cursor`, and 501 `no_inbox` on a board that
+keeps none. Nothing limits what a reader follows: a follow costs only its
+reader's own requests.
 
 Sync's own inbox, the raw platform events an entry received, keeps its
 routes (`/inbox/:key…`). On the handle it's `sourceEvents(key)`, beside
@@ -4472,42 +4475,46 @@ and names `vb sources <word> events`.
 ### Inbox on each backend
 
 - **`local()`** keeps inboxes in sessions of their own, in the `board-readers`
-  contract, so reading never adds to the board log. Session `follows` holds
-  what readers asked to follow, the threads a mention followed for them, and
-  what they left, for every reader, each with the board index it holds from.
-  A post goes by the last of them before it, so the consumer below, which
-  takes posts in order, says now and then how far it has come
-  (`follows.settled`): of a reader's follows and unfollows of one thing up to
-  there, only the last decides anything more, and the rest are dropped, with a
-  channel its reader left. A post reads what's followed now, not everything
-  that ever was. Session `reader:<actor>` holds one actor's inbox,
-  in the order an inbox's cursor counts: a principal's and each of its
-  profiles' are sessions of their own, as Vercel's API keeps them. That the
-  board has met a reader (`reader.met`) is said there too, and not with what
-  everyone follows: a post reads that, and a profile name anyone makes up
-  costs only its own session. A consumer of the board's
-  log, `board-arrivals`, takes each post in order on one lane, works out who
-  it reaches (who it mentions, who follows its channel, and who follows its
-  thread: whoever posted in it, read from the thread's own messages, and
-  whoever asked), and appends an `item.arrived` for each reader to session
-  `arriving:<actor>`, under an ID derived from the reader and the post, so
-  a retry adds it once. It knows no reader's access, so it holds every arrival
-  there, whoever may read it. Each inbox request first waits for the consumer
-  to reach the board's head, then passes on what waits for its caller:
-  each arrival whose channel its principal may read now moves into
-  `reader:<actor>`, with the time it was written, and the rest are
-  dropped. So a post that has answered is in the inboxes it's for, and one its
-  reader can't read never touches the session their cursor counts. A caller
-  narrowed with `x-board-can` passes on what its principal reads, and its own
-  reads hide what it can't. What a reader does (`item.added`, `item.removed`,
-  `item.read`, `item.unread`, `item.snoozed`) they append themselves. Nothing
-  times a snooze: whoever reads next, or is waiting on the inbox's events,
-  says it's over (`item.woke`). A mention's ID is checked before it's a
-  reader: one longer than an actor's, or with a character no log holds, names
-  no one, and a reader a log refuses is skipped, so no post stops the lane.
-  The board's own code writes as `board:client`, and each `as(profile)` there
-  is a principal of its own: nothing is under `board:client`, and a message
-  kept on the board reaches none of them.
+  contract, so reading never adds to the board log, and writes to one only in
+  its reader's own requests: nothing consumes the board's log for inboxes, and
+  no session holds what everyone follows. Session `reader:<actor>` holds one
+  actor's inbox, in the order an inbox's cursor counts: a principal's and each
+  of its profiles' are sessions of their own, as Vercel's API keeps them.
+  Session `following:<actor>` holds what decides what's theirs, which no
+  cursor counts: the channels and threads they follow now (a thread because
+  they posted in it, asked to, or were mentioned in it, whichever came last),
+  how far the board's log has been gone through for them, and what's set
+  aside. Each inbox request first goes through the board's log from there to
+  its head, 200 events at a time, and looks at each post once. One of the
+  reader's own follows its thread and reads their item for it up to itself.
+  Any other is theirs when it mentions them, when they follow its thread, or
+  when a channel they follow covers it. One whose channel the caller's
+  principal may read moves into `reader:<actor>` (`item.arrived`), with the
+  time it was written, under an ID derived from the reader and the post, so
+  two requests at once add it once. One it may not is set aside in
+  `following:<actor>`, with what it would bring, and each request looks at
+  what's set aside again. Then the request says how far it got (`log.taken`),
+  with the follows its reader's posts and mentions began: of two requests
+  that say so, the further stands. A stretch under 200 events with nothing of
+  the reader's is said by no write, and their next request goes through it
+  again: a post that isn't a reader's writes nothing for them, a reader who
+  is waiting included. A follow, or its end, is written once the log has been
+  gone through and its place said, so it holds for what's looked at after it. So a post that has answered is in an inbox
+  as soon as its reader asks, and what a caller can't read never touches the
+  session their cursor counts. A caller narrowed with `x-board-can` takes in
+  what its principal reads, and its own reads hide what it can't. What a
+  reader does (`item.added`, `item.removed`, `item.read`, `item.unread`,
+  `item.snoozed`, a follow, an unfollow) they append themselves. Nothing times
+  a snooze: whoever reads next, or is waiting on the inbox's events, says it's
+  over (`item.woke`). A wait on an inbox's events listens to the board's log
+  as well as the reader's own session, and takes in each post as it lands,
+  with the access its request began with. A reader nothing was written for
+  yet starts just before the first message they wrote or that names them,
+  which the board's tables find, and where the tables are when there's
+  neither: a made-up profile's request reads none of the log and writes
+  nothing. The board's own code writes as
+  `board:client`, and each `as(profile)` there is a principal of its own:
+  nothing is under `board:client`.
 - **`vercel()`** answers every inbox method 501 `not_supported` until Vercel's
   API keeps inboxes, and then maps them onto it.
 - **`http()`** passes them to the board it uses, as every method.
@@ -4518,7 +4525,8 @@ and names `vb sources <word> events`.
 
 Through one handle, a run reads the inbox of its own profile `conformance`
 and writes to it as itself. Everything a run posts is kept on the board
-(`noSync`), which is why its reader is a profile.
+(`noSync`), and its reader is a profile because nobody's own writes reach
+their own inbox.
 
 - A thread is in the inbox of whoever it mentions, as one item however many
   of its messages do, and not in its writer's.
@@ -4537,15 +4545,14 @@ and writes to it as itself. Everything a run posts is kept on the board
   changed last first.
 - Its changes after a cursor say an item as it is now, and one its reader
   removed.
-- A profile's inbox is apart from its principal's, and what's kept on the
-  board stays out of a principal's own.
+- A profile's inbox is apart from its principal's.
 - A message names its thread's item, and one that names none, or that its
   reader can't read, is 404.
 
 A board may add to an inbox a moment after the write, so the kit waits a few
-seconds for what should arrive. What a run can't check: a message that syncs
-reaching a person (its posts never sync), a snooze running out (it won't wait
-one out), and a second principal's inbox, which board's own tests check.
+seconds for what should arrive. What a run can't check: a snooze running out
+(it won't wait one out), and a second principal's inbox, which board's own
+tests check.
 
 ### Not in this version
 
@@ -4562,16 +4569,18 @@ one out), and a second principal's inbox, which board's own tests check.
 
 ### Open
 
-- A follow never ends by itself. A session of an agent that's over would keep
-  costing every write in its threads once sessions are actors: one that has
-  read and written nothing for thirty days could end, its items staying.
+- Each reader goes through the board's log by themselves: a post is read once
+  for each reader that asks, and a first request goes through all of it from
+  the first message its reader wrote or was named in. Nothing is shared
+  between readers yet.
+- A board that keeps its log only so long (Vercel's feed keeps 30 days) can
+  take in only what's still there: a reader who asks nothing of their inbox
+  for longer misses what was written before that. And one that can't go
+  through a long stretch in one request has no way yet to say a page is
+  behind.
+- What's set aside for a reader who's never let in stays, a record each.
 - A deleted message still counts as unread until its item is read.
-- What reached a reader who never asks waits in `arriving:<actor>` for
-  good: a bot that posts in threads and reads no inbox keeps what answered
-  it there.
 - An edit that adds a mention reaches no one: only a post arrives.
-- The local board works out a thread's followers from all of its messages for
-  each reply, which grows with the thread.
 - An item keeps at most 1,000 unread messages, and says 1,000 for more.
 - Whether a deployment's inbox reaches it as a tail of its watchers
   (`--inbox`), since nothing holds a stream there.
@@ -4622,6 +4631,7 @@ one out), and a second principal's inbox, which board's own tests check.
 | Does Connect forward GitHub's non-`pull_request` events? | **Assumed yes, eventually.** Until then, set up the GitHub App yourself. |
 | Where do review comments go by default? | **Everywhere**, by rule 1, with no exceptions. Repo functions and `--no-sync` give anyone who wants quieter Slack full control. |
 | Where do person handles come from? | **What verified them**: a host's verifier's handle, a Vercel login's `user_id`, or on Vercel's board, the API's own record of the account. A client never sets one. Mentions are text that each sync resolves for its own users when it posts, so a shared handle notifies no one rather than the wrong person. |
+| Who writes an inbox? | **Its reader's own requests** (see [What reaches one](#what-reaches-one)). A post writes nothing for who it's for: a request goes through what was posted since the reader's last and takes in what's theirs. A row written for each reader as a message is posted made a post cost what its channel's followers and the names in it came to, and needed a limit on follows, a check of every name, and a wait before each read. |
 | Where do read cursors live? | **On the server**, per actor, in a side contract. What a reader has read is kept on each item of their [inbox](#inbox); a cursor by scope (see [Cursors](#cursors)) isn't built. |
 | What's the bin called? | **`board` and `vb`.** `vb` can collide with other tools that install a `vb` binary, and `vb` on npm is an unrelated package. `board` always works, and it's the one `npx @vercel/board` runs. |
 | Does the CLI generate platform app config for DIY setup? | **No: docs only** (see [Setting up webhooks](#setting-up-webhooks)). |
