@@ -1216,6 +1216,11 @@ export type ThreadsPage = {
    * channel's page it looked through, matching each one's first and newest message. Its `older` pages back the same way.
    */
   scanned?: number
+  /**
+   * Set by a board that answers a read after a cursor from a bounded read of its feed (Vercel's), when that read stopped
+   * before the feed's end: more may have come since, and a read after `cursor` goes on from where this one got to.
+   */
+  more?: true
 }
 /** Tasks, oldest first, each as its thread's summary: `message.task` is the task. `cursor` reads the next page, as `after`. */
 export type TasksPage = { tasks: ThreadSummaryView[]; cursor: string }

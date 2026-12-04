@@ -1749,6 +1749,11 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // doesn't show (`last` is its latest reply, whoever wrote it), so nothing on the page says where
       // it stopped: a bigger page after the same cursor is what's sure to miss none.
       const latest = page.threads.at(-1)
+      // A board that read only part of what came since says so: what goes on is this page's cursor, read again now.
+      if (listed.more === true && flags.after !== undefined) {
+        out(`\nmore since then: ${commandLine(rerunWithout(['--after'], '--after', String(page.cursor)))}`)
+        return 0
+      }
       if (more && flags.after !== undefined && latest) {
         const byMessage = ['re', 'by', 'mentions', 'from', 'text'].some((key) => key in query)
         if (!byMessage) out(`\nmore since then: ${commandLine(rerunWithout(['--after'], '--after', (latest.last ?? latest.message).id))}`)

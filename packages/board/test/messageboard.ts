@@ -350,6 +350,9 @@ type Shared = {
   tasks: boolean
   /** False for an API without search, or a team it isn't turned on for: `POST /search` is 404 there, as any route it doesn't have is. */
   search: boolean
+  /** Messages the search doesn't have yet, by ID, as Vercel's index trails its table: a test adds one, and deletes it once the index has caught up. */
+  unindexed: Set<string>
+  boardFeedNarrowed: boolean
   /** A schema the team has, by its ID: a built-in, or one it registered. */
   schemaOf: (id: string) => Record<string, unknown> | undefined
 }
@@ -390,6 +393,9 @@ function fakeBoard(shared: Shared, boardId: string) {
   const feeds = new Map<string, Change[]>()
   /** Every channel's changes in the order they were made: the board's own feed. */
   const log: Change[] = []
+  /** How many of each channel's oldest events, and of the board's, have expired. */
+  const expired = new Map<string, number>()
+  let expiredLog = 0
   /** How many changes in each channel could have made a task claimable: what wakes a claim-next that waits there. */
   const wakes = new Map<string, number>()
   const actors = new Map<string, ActorView>()
@@ -471,26 +477,28 @@ function fakeBoard(shared: Shared, boardId: string) {
    * through one poll's worth of the feed, which may show none of it, and a wait holds through changes outside the tree.
    */
   async function boardChanges(url: URL, actor: Actor, tree: string | null, last: number | null) {
-    if (!(actor.can === undefined || compileAccess(actor.can as Parameters<typeof compileAccess>[0]).readsAll) || !channels.every((channel) => mayRead(actor, channel.id)))
+    const readsAll = (actor.can === undefined || compileAccess(actor.can as Parameters<typeof compileAccess>[0]).readsAll) && channels.every((channel) => mayRead(actor, channel.id))
+    if (!readsAll && !shared.boardFeedNarrowed)
       throw new Refused(403, 'feed_needs_every_channel', "You can't read every channel of this board, so you can't read its feed across channels: read a channel's.")
     shared.feedReads++
     const scope = tree === null ? 'board' : `tree${createHash('sha256').update(tree).digest('hex').slice(0, 8)}`
     const at = (position: number) => `c1.${position}.${scope}`
     const cursor = url.searchParams.get('cursor')
     if (cursor !== null && url.searchParams.get('from') !== null) throw new Refused(400, 'invalid_cursor')
-    let from = url.searchParams.get('from') === 'latest' ? log.length : 0
+    let from = url.searchParams.get('from') === 'latest' ? log.length : expiredLog
     if (cursor !== null) {
       const found = /^c1\.(\d+)\.(.+)$/.exec(cursor)
       if (!found || Number(found[1]) > log.length) throw new Refused(400, 'invalid_cursor')
       if (found[2] !== scope) throw new Refused(400, 'invalid_cursor', "Cursor belongs to another feed: a channel's, or the board's read with another `channel`.")
       from = Number(found[1])
+      if (from < expiredLog) throw new Refused(410, 'cursor_expired', 'Events after this cursor have expired. List the current state, then read from `from=latest`.')
     }
     const within = (change: Change) => {
       const name = channels.find((channel) => channel.id === change.channelId)?.name ?? ''
-      return tree === null || name === tree.slice(0, -1) || name.startsWith(tree)
+      return (tree === null || name === tree.slice(0, -1) || name.startsWith(tree)) && mayRead(actor, change.channelId as string)
     }
     if (last !== null) {
-      const start = Math.max(0, log.length - FEED_LOOKBACK)
+      const start = Math.max(expiredLog, log.length - FEED_LOOKBACK)
       const newest = log.slice(start).flatMap((change, i) => (within(change) ? [changeShown(url, change, at(start + i + 1))] : []))
       return { events: newest.slice(-last), cursor: at(log.length), caughtUp: true }
     }
@@ -2229,7 +2237,10 @@ function fakeBoard(shared: Shared, boardId: string) {
    * `limit` counts threads. With labels and text or mentions, a page stops once it has read past twice `limit` (20 to
    * 100) matches without them, and answers what it found, maybe nothing, with a cursor that reads on. Its cursor reads
    * on only the search that answered it, from the last message it read. With `threadIds`, it answers every named
-   * thread that matches, once, in one page with no cursor.
+   * thread that matches, once, in one page with no cursor. A message in `unindexed` isn't found, as one the index
+   * doesn't have yet; the route's merge of the newest 30 seconds of the feed isn't modeled, so it stands for a caller
+   * that merge doesn't cover (one that doesn't read every channel, outside one channel), or an index more than 30
+   * seconds behind.
    */
   function search(body: Record<string, any>, actor: Actor) {
     const { text, labels: given, mentions, channelId, channel, tree, threadIds, by, sources, cursor, limit, ...rest } = body
@@ -2270,6 +2281,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     const sourceOf = (m: Message) => (m.from === undefined ? 'board' : m.createdBy.principal.type === 'project' ? `${m.createdBy.principal.projectId}/${m.from}` : `/${m.from}`)
     const matching = (m: Message) =>
       m.deletedAt === undefined &&
+      !shared.unindexed.has(m.id) &&
       (byContent ? (text === undefined || matchesText(m.text, text)) && (mentions === undefined || mentionsIn(m.text, { terms: mentions.terms ?? [], prefixes: mentions.prefixes ?? [] })) : wears(m, threads.get(m.threadId)!)) &&
       (by === undefined || by.actors?.includes(m.createdBy.id) || by.principals?.includes(m.createdBy.id.split('+')[0])) &&
       (sources === undefined || sources.includes(sourceOf(m)))
@@ -2523,13 +2535,15 @@ function fakeBoard(shared: Shared, boardId: string) {
       const channelId = (channelRead(url, actor) ?? channelAt('')).id
       shared.feedReads++
       const feed = () => feeds.get(channelId) ?? []
+      const kept = expired.get(channelId) ?? 0
       if (last !== null) {
-        const start = Math.max(0, feed().length - last)
+        const start = Math.max(kept, feed().length - last)
         return { events: feed().slice(start).map((change, i) => changeShown(url, change, cursorAt(channelId, start + i + 1))), cursor: cursorAt(channelId, feed().length), caughtUp: true }
       }
       const cursor = url.searchParams.get('cursor')
       if (cursor !== null && url.searchParams.get('from') !== null) throw new Refused(400, 'invalid_cursor')
-      const from = url.searchParams.get('from') === 'latest' ? feed().length : cursor === null ? 0 : positionOf(channelId, cursor)
+      const from = url.searchParams.get('from') === 'latest' ? feed().length : cursor === null ? kept : positionOf(channelId, cursor)
+      if (from < kept) throw new Refused(410, 'cursor_expired', 'Events after this cursor have expired. List the current state, then read from `from=latest`.')
       // A long-poll holds until the next change, as the API's does.
       const until = Date.now() + Math.min(Number(url.searchParams.get('wait') ?? 0), 25) * 1000
       while (feed().length === from && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10))
@@ -2672,6 +2686,11 @@ function fakeBoard(shared: Shared, boardId: string) {
     within: (actor: Actor, can: Record<string, string[]>) => access.within(whoOf(actor), can),
     cutNextCompletion: () => {
       cut = true
+    },
+    /** Expires every feed event at or before `at`, as Vercel's API does after 30 days. */
+    expireBefore(at: number) {
+      for (const [id, feed] of feeds) expired.set(id, feed.filter((change) => change.createdAt <= at).length)
+      expiredLog = log.filter((change) => change.createdAt <= at).length
     },
   }
 }
@@ -2847,13 +2866,16 @@ export function fakeMessageboard(
     threadRanges?: boolean
     /**
      * True for an API that reads the board's feed in one (`GET /changes` with no channel, or with a tree's name, `dev/`),
-     * for a caller that reads every channel. Vercel's doesn't yet: a read of changes that names no channel is 400 there.
+     * for a caller that reads every channel, as Vercel's does. Without it, as an API from before it: a read of changes
+     * that names no channel is 400 there.
      */
     boardFeed?: boolean
+    /** True for an API whose board's feed shows a caller that reads only some channels the events of those it reads, as Vercel's does: without it, 403 `feed_needs_every_channel`, as before. */
+    boardFeedNarrowed?: boolean
     /**
      * True for an API that reads a feed's newest events (`GET /changes` with `last`, from 1 to 100): a channel's, a
-     * tree's or the board's, oldest first, with the feed's end as the cursor. Vercel's doesn't yet: `last` is a
-     * parameter it doesn't know, and 400.
+     * tree's or the board's, oldest first, with the feed's end as the cursor, as Vercel's does. Without it, as an API
+     * from before it: `last` is a parameter it doesn't know, and 400.
      */
     feedLast?: boolean
     /** How many changes one read of the board's feed passes over, shown to the caller or not: 48 unless this says. */
@@ -2934,6 +2956,8 @@ export function fakeMessageboard(
     unscopedSync: options.unscopedSync ?? false,
     tasks: options.tasks ?? true,
     search: options.search ?? true,
+    unindexed: new Set(),
+    boardFeedNarrowed: options.boardFeedNarrowed ?? false,
     schemaOf: (id) => (BUILT_IN_SCHEMAS.find((row) => row.id === id) ?? schemas.kept.get(id))?.schema,
   }
 
@@ -3087,6 +3111,10 @@ export function fakeMessageboard(
     cutNextCompletion,
     /** Every request it answered, as `METHOD /path`. */
     requests,
+    /** Messages the search doesn't have yet, by ID: add one to hold it out of every search, as an index that hasn't caught up does. */
+    unindexed: shared.unindexed,
+    /** Expires every event of the default board's feeds at or before `at`, as Vercel's API does after 30 days. */
+    expireBefore: general.data.expireBefore,
     /** How many reads of a channel's feed it took, not counting any it refused for a parameter it doesn't know. */
     feedReads: () => shared.feedReads,
     /** The default board's grants, by ID, as the API keeps them. */

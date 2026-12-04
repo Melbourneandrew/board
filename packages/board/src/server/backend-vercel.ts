@@ -362,6 +362,10 @@ const API_CURSOR = /^c1\./
  */
 const ACROSS = '*'
 const ACROSS_CURSOR = /^x1\.([0-9a-z]+)\.(\d+)\.(c1\..+)$/
+/** One channel's place, which any process reads on from: its time, then the API's cursor for that channel. */
+const CHANNEL_CURSOR = /^y1\.([0-9a-z]+)\.(c1\..+)$/
+/** The API's own cursor for one channel inside `after`: a `y1.` cursor's, or a bare one, as a one-channel tail answers it. */
+const channelCursorIn = (after: string): string | undefined => CHANNEL_CURSOR.exec(after)?.[2] ?? (API_CURSOR.test(after) ? after : undefined)
 /** The longest cursor the protocol takes. */
 const CURSOR_MAX = 128
 /** The API's longest page of a channel's messages, and longest long-poll, in seconds. */
@@ -379,6 +383,12 @@ const SEARCH_MENTIONS_MAX = 50
 const SEARCH_MENTION_MAX = 600
 /** The most pages of a channel's threads a read by text or mention after a cursor lists: 1,000 threads. */
 const AFTER_PAGES_MAX = 10
+/** The most pages of its feed a read by text or mention after a cursor reads: 480 events. */
+const FEED_PAGES_PER_READ = 10
+/** How long Vercel's API keeps a feed's events. */
+const FEED_KEEPS_MS = 30 * 24 * 60 * 60 * 1000
+/** The most threads a read by text or mention after a cursor reads one by one: those only its own filter found. */
+const FEED_ROWS_PER_READ = 50
 /** What starts an `older` that goes on with a search: the API's own cursor follows it. */
 const SEARCH_OLDER = 's1.'
 /** The most recent inbox events the API lists at once. */
@@ -1802,11 +1812,27 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     if (positions.size > 10_000) positions.delete(positions.keys().next().value!)
     return key
   }
+  /**
+   * A cursor at one feed's place that any process reads on from: a tree's or the board's as `x1.`, a channel's as `y1.`.
+   * One that would be longer than a cursor holds is this process's own, as any other.
+   */
+  function feedCursorOf(t: number, at: string, feed: { id?: string | undefined } | 'across'): string {
+    if (feed === 'across') return cursorOf({ t, feeds: { [ACROSS]: { at, skip: 0 } } })
+    const exact = `y1.${t.toString(36)}.${at}`
+    if (exact.length <= CURSOR_MAX) return exact
+    return cursorOf(feed.id === undefined ? { t, feeds: {}, floor: t } : { t, feeds: { [feed.id]: { at, skip: 0 } } })
+  }
   function positionOf(cursor: string): Position {
     const kept = positions.get(cursor)
     if (kept) return kept
     const exact = ACROSS_CURSOR.exec(cursor)
     if (exact) return { t: parseInt(exact[1]!, 36), feeds: { [ACROSS]: { at: exact[3]!, skip: Number(exact[2]) } } }
+    // One channel's place is its time to every read but one in that channel, which reads on from its API cursor.
+    const one = CHANNEL_CURSOR.exec(cursor)
+    if (one) {
+      const t = parseInt(one[1]!, 36)
+      return { t, feeds: {}, floor: t }
+    }
     const found = CURSOR.exec(cursor)
     if (!found) throw new HttpError(400, 'invalid_cursor', `after: ${cursor} isn't a cursor here or a message's ID`)
     // A cursor this process doesn't hold, as every `vb` run's is, is its time alone: nothing at or before it is after it,
@@ -2267,13 +2293,13 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     return { thread, ends: [thread.rootMessage, replied ? thread.latestMessage! : null] }
   }
 
-  /** A channel's threads active after `t`, newest first, as the API lists them: 10 pages at most, of 100 threads each. */
-  async function activeSince(who: Who, channel: ChannelRef, t: number, signal: AbortSignal): Promise<ApiThread[]> {
+  /** A channel's threads active after `t`, newest first, as the API lists them: 10 pages at most, of 100 threads each, or null past them. */
+  async function activeSince(who: Who, channel: ChannelRef, t: number, signal: AbortSignal): Promise<ApiThread[] | null> {
     const path = await onBoard(who, '/threads')
     const out: ApiThread[] = []
     let cursor: string | undefined
     for (let page = 0; ; page++) {
-      if (page === AFTER_PAGES_MAX) throw notSupported('reading threads by text or mention after a cursor more than 1,000 threads back', 'pass a later --after, or read without it and page back with --before')
+      if (page === AFTER_PAGES_MAX) return null
       const found = await threadPage(who, path, { ...inChannel(channel), label: undefined, cursor, limit: THREAD_PAGE_MAX }, signal)
       out.push(...found.threads)
       cursor = found.cursor ?? undefined
@@ -2281,49 +2307,289 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     }
   }
 
+  /** Where a read after a cursor starts in its feed: an exact place, or a time (`floor`), past a message's own post (`past`). */
+  type FeedStart = { t: number; at?: string; skip?: number; floor?: number; past?: string }
+  /** What a read's filters ask the search, beside where it looks. */
+  type SearchBody = NonNullable<Awaited<ReturnType<typeof searchFilters>>>
+
   /**
-   * A read of one channel's threads by text or mentions after a cursor: the threads active since it, as the API lists
-   * them, asked of the search 100 at a time, oldest first, until `limit` match. Each search answers every thread it
-   * names that matches, in one page. Null where the API has no search.
+   * A read by text or mentions after a cursor, in one channel, a pattern, or every channel the caller reads: the feed
+   * that read follows, read on from the cursor. Null where the API has no search, or (for a pattern or every channel)
+   * no feed across channels: the read goes on as it does without them.
    */
   async function searchedAfter(who: Who, query: Filters, labels: SearchLabel[], signal: AbortSignal): Promise<Protocol['threads']['output'] | null> {
-    const t = await timeOf(who, query.after!)
-    const limit = query.limit ?? 50
-    const name = query.channel!
+    const one = query.channel !== undefined && !query.channel.endsWith('/')
+    if (!one && !(await acrossFeed(who))) return null
     const filters = await searchFilters(who, query, labels)
-    const read = await inNamed(who, name, async (channel) => ({ feed: await head(who, channel), listed: await activeSince(who, channel, t, signal), channel }))
-    if (!read) return { threads: [], cursor: cursorOf({ t: 0, feeds: {} }) }
-    const seen = new Set<string>()
-    const ordered = read.listed.filter(({ id, lastActivityAt }) => lastActivityAt > t && !seen.has(id) && (seen.add(id), true)).sort((a, b) => a.lastActivityAt - b.lastActivityAt)
+    const read = async (feed: ChannelRef): Promise<Protocol['threads']['output'] | 'unsearched'> => {
+      // Mentions of nothing match nothing: the feed's end is where a read after this one goes on.
+      if (filters === null) return { threads: [], cursor: feedCursorOf(Date.now(), (await head(who, feed)).at!, one ? feed : 'across') }
+      const start = await startOf(who, query.after!, feed)
+      try {
+        return await walkFrom(who, query, filters, feed, start, signal)
+      } catch (error) {
+        // An exact place the API no longer reads on from, its events expired (410) or another feed's (400): its time is where to go on.
+        const lost = error instanceof HttpError && ((error.status === 410 && error.code === 'cursor_expired') || (error.status === 400 && error.code === 'invalid_cursor'))
+        if (start.at === undefined || !lost) throw error
+        return walkFrom(who, query, filters, feed, { t: start.t, floor: start.t }, signal)
+      }
+    }
+    const found = one ? await inNamed(who, query.channel!, read) : await read(across(query.channel))
+    if (found === 'unsearched') return null
+    return found ?? { threads: [], cursor: cursorOf({ t: 0, feeds: {} }) }
+  }
+
+  /** The read from `start`: placed in the feed by time where it isn't exact, or one channel's threads listed where the feed can't place it. */
+  async function walkFrom(who: Who, query: Filters, filters: SearchBody, feed: ChannelRef, start: FeedStart, signal: AbortSignal) {
+    if (start.at !== undefined) return feedAfter(who, query, filters, feed, start, signal)
+    const placed = await placeIn(who, feed, start.floor!, signal)
+    if (placed !== 'unplaced') return feedAfter(who, query, filters, feed, placed === 'oldest' ? start : { ...start, at: placed.at }, signal)
+    // One channel's threads active since, from its thread list, where that's 1,000 threads at most.
+    if (feed.id !== ACROSS) {
+      const listed = await searchedListed(who, query, filters, feed, start.t, signal)
+      if (listed !== null) return listed
+    }
+    // And otherwise from the oldest event the feed keeps, a part at a time.
+    return feedAfter(who, query, filters, feed, start, signal)
+  }
+
+  /**
+   * A post this read saw: in what order, the feed's place right before it and right after it, its channel, and its
+   * message as it is now (`include=message`), which the API may leave out.
+   */
+  type Seen = { order: number; before: string | undefined; cursor: string; createdAt: number; channelId: string; channel: string; message: ApiMessage | undefined }
+  /** A thread a read after a cursor lists: its row, its first and newest messages where the read has them, and its newest post. */
+  type Found = { thread: ApiThread; ends?: [ApiMessage, ApiMessage | null]; post: Seen }
+
+  /**
+   * Reads `feed` on from `start`, a page at a time and 10 pages at most, each event with its message. Each
+   * `message.posted` it sees names a thread. A thread matches when the search answers it (by any of its messages the
+   * index has, asked by `threadIds`, 100 at a time) or when a post of it this read saw passes the read's own filter, as
+   * `wait` checks a post (a match the index doesn't have yet). It's listed when its newest message is one of the posts
+   * this read saw: the search's answer says which that is, and a thread only the read's filter found is read for it,
+   * by its root, 50 at most. Listed threads come oldest first, `limit` of them; cut there, the cursor is right after the
+   * last one's post; cut at a thread it didn't read, right before that thread's newest post, with `more`; and
+   * otherwise where the read got to, with `more` when that isn't the feed's end.
+   */
+  async function feedAfter(who: Who, query: Filters, filters: SearchBody, feed: ChannelRef, start: FeedStart, signal: AbortSignal): Promise<Protocol['threads']['output'] | 'unsearched'> {
+    const one = feed.id !== ACROSS
+    const limit = query.limit ?? THREADS_LIMIT_DEFAULT
+    const changes = await onBoard(who, '/changes')
+    const path = await onBoard(who, '/search')
+    const scope = one ? inChannel(feed) : feed.name ? { tree: feed.name.slice(0, -1) } : {}
+    // The read's own filter, as `tail` and `wait` apply it to a post: it finds what the search's index doesn't have yet.
+    // A label it checks on the post's message first, and on its root only for a thread it reads by its root anyway.
+    const narrow = await narrowOf(who, query)
+    const unlabeled = { ...query, label: undefined }
+    /** Every post this read saw, by message ID, and each thread's newest of them. */
+    const seen = new Map<string, Seen>()
+    const newest = new Map<string, Seen>()
+    /** The threads posted in since the search was last asked. */
+    const pending = new Set<string>()
+    /** Each thread the search answered when last asked: listed at its newest post, or null where that is past what this read saw. */
+    const searched = new Map<string, Found | null>()
+    /** Each thread's posts this read saw that pass its filter but for labels. */
+    const matched = new Map<string, ApiMessage[]>()
+    /** The threads this read may list: the search's, and those only its own filter found. */
+    const potential = () => [...newest.keys()].filter((id) => (searched.has(id) ? searched.get(id) !== null : matched.has(id)))
+    /**
+     * Asks the search about the threads posted in since it was last asked, all of them or (mid-read) only whole batches
+     * of 100, so a read asks 5 searches at most; false where the API has no search.
+     */
+    const ask = async (all: boolean): Promise<boolean> => {
+      const ids = [...pending].slice(0, all ? undefined : pending.size - (pending.size % 100))
+      for (const id of ids) pending.delete(id)
+      for (let next = 0; next < ids.length; next += 100) {
+        const named = ids.slice(next, next + 100)
+        let page: SearchPage
+        try {
+          page = await searchPage(who, path, { ...filters, ...scope, threadIds: named }, signal)
+        } catch (error) {
+          if (unsearchedBy(error)) {
+            searches = false
+            return false
+          }
+          if (error instanceof HttpError && error.code === 'text_too_short') return false
+          throw error
+        }
+        // A thread the search doesn't answer now matches by nothing its index has.
+        for (const id of named) searched.delete(id)
+        for (const { thread } of page.results) {
+          // Its newest message is one this read saw posted: listed here, at it. One posted past what this read saw is a later read's.
+          const post = seen.get(thread.lastMessage?.id ?? idAt(thread.id, thread.messageCount))
+          searched.set(thread.id, post ? { ...withEnds(thread), post } : null)
+        }
+      }
+      return true
+    }
+    /**
+     * A thread only this read's filter found, by its row, which a read of its root answers: listed at its newest post
+     * where this read saw it, and with a label filter, where one of its matched posts wears the labels on itself or on
+     * the root. Null otherwise, or where the thread is gone.
+     */
+    const rowOf = async (id: string): Promise<Found | null> => {
+      const found = await messageById(who, idAt(id, 1), signal).catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 404) return null
+        throw error
+      })
+      if (!found) return null
+      const { thread, message: root } = found
+      const post = seen.get(thread.lastMessage?.id ?? idAt(thread.id, thread.messageCount))
+      if (!post) return null
+      if (query.label?.length) {
+        const labeled = readLabeledBy(thread, root)
+        let wears = false
+        for (const message of matched.get(id)!) if (await matches(query, message, labeled, narrow)) wears = true
+        if (!wears) return null
+      }
+      const replied = thread.lastMessage !== undefined && thread.lastMessage.sequence > 1
+      const ends: [ApiMessage, ApiMessage | null] | undefined = post.message ? [root, replied ? post.message : null] : undefined
+      return { thread, post, ...(ends ? { ends } : {}) }
+    }
+    let at = start.at
+    let skip = start.skip ?? 0
+    let t = start.t
+    let order = 0
+    let caughtUp = false
+    for (let pages = 0; pages < FEED_PAGES_PER_READ && !caughtUp && potential().length <= limit; pages++) {
+      const from = at
+      const page = await reading<{ events: ApiChange[]; cursor: string; caughtUp?: boolean }>(who, changes, { query: { ...feedOf(feed), include: 'message', ...(from !== undefined ? { cursor: from } : {}) }, signal })
+      for (const [i, change] of page.events.entries()) {
+        if (change.cursor === undefined) throw new HttpError(502, 'remote_error', "Vercel's API answered a feed's event without the cursor after it")
+        // A place inside a page of the board's feed: the events before it were read.
+        if (i < skip) continue
+        t = Math.max(t, change.createdAt)
+        if (change.type !== 'message.posted' || change.messageId === undefined || change.threadId === undefined) continue
+        // Read from a time: what's at or before it, and the message it names, came before the cursor.
+        if ((start.floor !== undefined && change.createdAt <= start.floor) || change.messageId === start.past) continue
+        const message = change.currentMessage
+        // The place right before it is the one right after the event ahead of it, or where the page was read from.
+        const post: Seen = { order: order++, before: i === 0 ? from : page.events[i - 1]!.cursor, cursor: change.cursor, createdAt: change.createdAt, channelId: change.channelId, channel: one ? feed.name : channelOf(change), message }
+        seen.set(change.messageId, post)
+        newest.set(change.threadId, post)
+        pending.add(change.threadId)
+        if (message && message.deletedAt === undefined && (await matches(unlabeled, message, { id: change.threadId } as ApiThread, narrow))) matched.set(change.threadId, [...(matched.get(change.threadId) ?? []), message])
+      }
+      at = page.cursor
+      skip = 0
+      caughtUp = page.caughtUp ?? page.events.length === 0
+      const last = caughtUp || pages === FEED_PAGES_PER_READ - 1 || potential().length > limit
+      if ((pending.size >= 100 || last) && !(await ask(last))) return 'unsearched'
+      // Whole batches that put more than `limit` in reach end the read: the rest are asked too, so none is left pending.
+      if (!last && pending.size > 0 && potential().length > limit && !(await ask(true))) return 'unsearched'
+    }
+    // In the order of each thread's newest post. The threads only this read's filter found are read by their roots,
+    // together: those among the first `limit + 1`, 50 at most.
+    const ordered = potential().sort((a, b) => newest.get(a)!.order - newest.get(b)!.order)
+    const toRead = ordered
+      .slice(0, limit + 1)
+      .filter((id) => !searched.has(id))
+      .slice(0, FEED_ROWS_PER_READ)
+    const rows = new Map(await Promise.all(toRead.map(async (id) => [id, await rowOf(id)] as const)))
+    const listed: Found[] = []
+    let undecided: Seen | undefined
+    for (const id of ordered) {
+      if (listed.length > limit) break
+      const found = searched.has(id) ? searched.get(id)! : rows.get(id)
+      // A thread it didn't read: the read stops right before its newest post, and the next one decides it.
+      if (found === undefined) {
+        undecided = newest.get(id)
+        break
+      }
+      if (found) listed.push(found)
+    }
+    const shown = listed.slice(0, limit)
+    // A thread's channel is its newest post's, which the board's feed names; one that moved since is asked for by ID.
+    const named = await Promise.all(shown.map(async ({ thread, post }) => (thread.channelId === post.channelId ? post.channel : (await channelById(who, thread.channelId)).name)))
+    if (one && shown[0]) learn(who, { id: shown[0].thread.channelId, name: feed.name })
+    const threads = await summaries(who, shown.map(({ thread, ends }, i) => ({ thread, channel: { name: named[i]! }, ...(ends ? { ends } : {}) })), signal)
+    const cursorAt = (time: number, place: string) => feedCursorOf(time, place, one ? { id: feed.id ?? shown[0]?.thread.channelId } : 'across')
+    // Cut at `limit`, or a full page short of the feed's end or of a thread it didn't read: right after the page's last
+    // post, so `more` is only ever on a page of fewer than `limit` threads.
+    if (listed.length > limit || (listed.length === limit && (undecided !== undefined || !caughtUp))) return { threads, cursor: cursorAt(shown.at(-1)!.post.createdAt, shown.at(-1)!.post.cursor) }
+    // Cut at a thread it didn't read on a page short of `limit`. That thread follows one it did read, so its newest post
+    // isn't the read's first event, and the place right before it is known.
+    if (undecided) return { threads, cursor: cursorAt(shown.at(-1)?.post.createdAt ?? start.t, undecided.before!), more: true as const }
+    return { threads, cursor: cursorAt(t || Date.now(), at!), ...(caughtUp ? {} : { more: true as const }) }
+  }
+
+  /** Where a read after `after` starts in `feed`: an exact place where `after` is one of this feed's, and otherwise a time. */
+  async function startOf(who: Who, after: string, feed: ChannelRef): Promise<FeedStart> {
+    if (feed.id !== ACROSS) {
+      const own = CHANNEL_CURSOR.exec(after)
+      if (own) return { t: parseInt(own[1]!, 36), at: own[2]!, skip: 0 }
+      if (API_CURSOR.test(after)) return { t: 0, at: after, skip: 0 }
+    }
+    if (locate(after)) {
+      const t = (await messageById(who, after)).message.createdAt
+      return { t, floor: t, past: after }
+    }
+    const position = positionOf(after)
+    const held = position.feeds[feed.id === ACROSS ? ACROSS : (feed.id ?? '')]
+    if (held?.at) return { t: position.t, at: held.at, skip: held.skip }
+    return { t: position.t, floor: position.floor ?? position.t, ...(position.past !== undefined ? { past: position.past } : {}) }
+  }
+
+  /**
+   * Where a read after a time goes on in `feed`, from its newest 100 events: right after the newest of them at or before
+   * `floor`; at the oldest event a channel's feed keeps, when it holds fewer than 100, all after `floor`, and `floor` is
+   * within the 30 days the API keeps them, so none after it is gone; otherwise 'unplaced': more than 100 events since,
+   * older than the feed keeps, a tree's or the board's feed (whose `last` can answer fewer than there are), or an API
+   * that reads no newest events.
+   */
+  async function placeIn(who: Who, feed: ChannelRef, floor: number, signal: AbortSignal): Promise<{ at: string } | 'oldest' | 'unplaced'> {
+    if (!readsLast) return 'unplaced'
+    let events: ApiChange[]
+    try {
+      ;({ events } = await reading<{ events: ApiChange[] }>(who, await onBoard(who, '/changes'), { query: { ...feedOf(feed), last: String(EVENTS_LAST_MAX) }, signal }))
+    } catch (error) {
+      if (!unknownParameter(error, 'last')) throw error
+      readsLast = false
+      return 'unplaced'
+    }
+    const at = events.findLast((change) => change.createdAt <= floor)?.cursor
+    if (at !== undefined) return { at }
+    return feed.id !== ACROSS && events.length < EVENTS_LAST_MAX && floor >= Date.now() - FEED_KEEPS_MS ? 'oldest' : 'unplaced'
+  }
+
+  /** One channel's threads active after `t`, as its thread list has them, asked of the search 100 at a time, oldest first, until `limit` match. Null past 1,000 threads. */
+  async function searchedListed(who: Who, query: Filters, filters: SearchBody, channel: ChannelRef, t: number, signal: AbortSignal): Promise<Protocol['threads']['output'] | 'unsearched' | null> {
+    const limit = query.limit ?? THREADS_LIMIT_DEFAULT
+    // The head first, as every read takes it: what's posted while it reads comes after its cursor.
+    const feed = await head(who, channel)
+    const listed = await activeSince(who, channel, t, signal)
+    if (listed === null) return null
+    const once = new Set<string>()
+    const ordered = listed.filter(({ id, lastActivityAt }) => lastActivityAt > t && !once.has(id) && (once.add(id), true)).sort((a, b) => a.lastActivityAt - b.lastActivityAt)
     const path = await onBoard(who, '/search')
     const kept: ApiThread[] = []
     // The first and newest messages the search answered each thread with, for its summary.
     const ends = new Map<string, [ApiMessage, ApiMessage | null]>()
     let next = 0
-    for (; filters !== null && next < ordered.length && kept.length < limit; next += 100) {
+    for (; next < ordered.length && kept.length < limit; next += 100) {
       const slice = ordered.slice(next, next + 100)
       let page: SearchPage
       try {
-        page = await searchPage(who, path, { ...filters, ...inChannel(read.channel), threadIds: slice.map(({ id }) => id) }, signal)
+        page = await searchPage(who, path, { ...filters, ...inChannel(channel), threadIds: slice.map(({ id }) => id) }, signal)
       } catch (error) {
         if (unsearchedBy(error)) {
           searches = false
-          return null
+          return 'unsearched'
         }
-        if (error instanceof HttpError && error.code === 'text_too_short') return null
+        if (error instanceof HttpError && error.code === 'text_too_short') return 'unsearched'
         throw error
       }
       for (const { thread } of page.results) ends.set(thread.id, withEnds(thread).ends)
       kept.push(...slice.filter(({ id }) => ends.has(id)))
     }
-    const id = read.channel.id ?? read.listed[0]?.channelId ?? (await channelNamed(who, name))?.id
-    if (id !== undefined) learn(who, { id, name })
+    const id = channel.id ?? listed[0]?.channelId ?? (await channelNamed(who, channel.name))?.id
+    if (id !== undefined) learn(who, { id, name: channel.name })
     const shown = kept.slice(0, limit)
-    const threads = await summaries(who, shown.map((thread) => ({ thread, channel: { name }, ends: ends.get(thread.id)! })), signal)
-    // A read cut short at `limit` goes on from the last thread it lists; one that went through every thread, from the newest activity listed.
+    const threads = await summaries(who, shown.map((thread) => ({ thread, channel: { name: channel.name }, ends: ends.get(thread.id)! })), signal)
+    // A read cut short at `limit` goes on from the last thread it lists; one that went through every thread, from the feed's head before it.
     const cut = kept.length > limit || (kept.length === limit && next < ordered.length)
     if (cut) return { threads, cursor: cursorOf({ t: shown.at(-1)!.lastActivityAt, feeds: {} }) }
-    return { threads, cursor: cursorOf({ t: Math.max(t, ...read.listed.map(({ lastActivityAt }) => lastActivityAt)), feeds: id === undefined ? {} : { [id]: read.feed } }) }
+    return { threads, cursor: feedCursorOf(Math.max(t, ...listed.map(({ lastActivityAt }) => lastActivityAt)), feed.at!, { id }) }
   }
 
   /** What a search's `older` that no search goes on from answers: one of another search, or of a channel that isn't there or the caller can't read. */
@@ -2348,6 +2614,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       return { threads: [], cursor: cursorOf({ t: 0, feeds: {} }), older: null }
     }
     const path = await onBoard(who, '/search')
+    // A tree's or the board's feed now, taken before the search as a channel's is: its cursor goes on in any process.
+    const wide = name === undefined && query.re === undefined && query.before === undefined && (await acrossFeed(who)) ? await head(who, across(query.channel)) : null
     // A 404 from the search itself, for no board or channel it names: the API has none.
     let unsearched = false
     const run = async (channel: ChannelRef | null) => {
@@ -2391,7 +2659,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const page = found.map(({ thread, ends }) => ({ thread, ends, channel: { name: name ?? named.get(thread.channelId)! } })).reverse()
     const id = name === undefined ? undefined : (read.id ?? (await channelNamed(who, name))?.id)
     // A channel's cursor is its feed from before the search, at the time it started, whatever matched; any other's, that time.
-    const cursor = cursorOf(read.feed && id !== undefined ? { t: started, feeds: { [id]: read.feed } } : { t: started, feeds: {}, floor: started })
+    const cursor = read.feed ? feedCursorOf(started, read.feed.at!, { id }) : wide ? feedCursorOf(started, wide.at!, 'across') : cursorOf({ t: started, feeds: {}, floor: started })
     return { threads: await summaries(who, page, signal), cursor, older: read.page.cursor === null ? null : `${SEARCH_OLDER}${read.page.cursor}` }
   }
 
@@ -2747,7 +3015,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const thread = threadReader(who, signal)
     const narrow = await narrowOf(who, query)
     const until = Date.now() + (query.wait ?? 0) * 1000
-    let cursor = query.after
+    let cursor = query.after === undefined ? undefined : (channelCursorIn(query.after) ?? query.after)
     for (;;) {
       const wait = Math.min(WAIT_MAX_S, Math.max(0, Math.ceil((until - Date.now()) / 1000)))
       const page = await reading<{ events: ApiChange[]; cursor: string }>(who, path, {
@@ -2892,7 +3160,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   /** The one channel a read names, by its name, when the API can read it directly: not a subtree, and from one of its cursors or now. */
   function oneChannel(query: { channel?: string; re?: string; after?: string }): string | null {
     if (query.channel === undefined || query.channel.endsWith('/') || query.re !== undefined) return null
-    if (query.after !== undefined && !API_CURSOR.test(query.after)) return null
+    if (query.after !== undefined && !API_CURSOR.test(query.after) && !CHANNEL_CURSOR.test(query.after)) return null
     return query.channel
   }
 
@@ -3699,8 +3967,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         const found = await searched(who, query, searchLabels(query), signal)
         if (found) return found
       }
-      // After a cursor, in one channel: the threads active since, asked of the search.
-      if (searchable && refused === null && query.after !== undefined && query.before === undefined && query.channel !== undefined && !query.channel.endsWith('/')) {
+      // After a cursor, in a channel, a pattern or every channel: its feed read on from the cursor, and the search.
+      if (searchable && refused === null && query.after !== undefined && query.before === undefined) {
         const found = await searchedAfter(who, query, searchLabels(query), signal)
         if (found) return found
       }
