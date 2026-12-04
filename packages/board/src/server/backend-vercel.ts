@@ -394,10 +394,10 @@ const FEED_ROWS_PER_READ = 50
 /** The most messages a read by text or mention after a cursor reads by ID, where its feed left a post's message out. */
 const FEED_MESSAGES_PER_READ = 20
 /**
- * Whether Vercel's board reads `query` through its API's search: text of 3 or more characters as JavaScript counts
- * them (UTF-16 code units), or a mention with no text. The CLI asks the same, so it pages as the board answers.
+ * Whether Vercel's board reads `query` through its API's search: text of 3 or more characters as the API counts them
+ * (code points), or a mention with no text. The CLI asks the same, so it pages as the board answers.
  */
-export const searchesFor = (query: { text?: string | undefined; mentions?: string | undefined }): boolean => (query.text === undefined ? query.mentions !== undefined : query.text.length >= SEARCH_TEXT_MIN)
+export const searchesFor = (query: { text?: string | undefined; mentions?: string | undefined }): boolean => (query.text === undefined ? query.mentions !== undefined : Array.from(query.text).length >= SEARCH_TEXT_MIN)
 /** What starts an `older` that goes on with a search: the API's own cursor follows it. */
 const SEARCH_OLDER = 's1.'
 /** The most recent inbox events the API lists at once. */

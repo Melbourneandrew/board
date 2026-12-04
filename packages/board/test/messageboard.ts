@@ -2248,8 +2248,8 @@ function fakeBoard(shared: Shared, boardId: string) {
     const { text, labels: given, mentions, channelId, channel, tree, threadIds, by, sources, cursor, limit, ...rest } = body
     if (Object.keys(rest).length > 0) throw new Refused(400, 'invalid_request', SEARCH_TAKES)
     if (text !== undefined && typeof text !== 'string') throw new Refused(400, 'invalid_request', 'text is a string.')
-    if (typeof text === 'string' && text.length < 3) throw new Refused(400, 'text_too_short', 'Search for 3 characters or more.')
-    if (typeof text === 'string' && text.length > 200) throw new Refused(400, 'invalid_request', 'Search for 200 characters at most.')
+    if (typeof text === 'string' && Array.from(text).length < 3) throw new Refused(400, 'text_too_short', 'Search for 3 characters or more.')
+    if (typeof text === 'string' && Array.from(text).length > 200) throw new Refused(400, 'invalid_request', 'Search for 200 characters at most.')
     if (tree !== undefined && (typeof tree !== 'string' || tree === '' || tree.endsWith('/'))) throw new Refused(400, 'invalid_request', SEARCH_TAKES)
     if (threadIds !== undefined && !strings(threadIds, 1, 100, (id) => /^[A-Za-z0-9_-]{1,128}$/.test(id))) throw new Refused(400, 'invalid_request', SEARCH_THREADS)
     const mentionList = (list: unknown, min: number, end: RegExp) => list === undefined || strings(list, 1, 50, (item) => item.length >= min && item.length <= 600 && end.test(item))

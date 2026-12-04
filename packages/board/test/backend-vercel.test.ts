@@ -2044,6 +2044,44 @@ describe('vercel()', () => {
       await expect(team.threads({ channel: 'dev', text: 'deploy', label: { kind: 'bug' } })).rejects.toMatchObject({ status: 501, message: expect.stringContaining('and a label yet') })
       expect(searches(api)).toBe(1)
     })
+
+    it("counts text in characters, as the API's search does: two of them in three UTF-16 units read one page of the channel", async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true })
+      const team = handleOn(api)
+      const rocket = await team.post('dev', { text: 'launch 🚀a now' })
+      await team.post('dev', { text: 'nothing to see' })
+      api.requests.length = 0
+      const page = await team.threads({ channel: 'dev', text: '🚀a' })
+      expect([ids(page), page.scanned]).toEqual([[rocket.id], 2])
+      expect(searches(api)).toBe(0)
+      // Where only the search reads, it's refused as shorter text is.
+      const refusal = (channel: string | undefined, text: string) =>
+        team.threads({ ...(channel ? { channel } : {}), text }).then(
+          () => null,
+          (error: { status: number; code: string; message: string }) => ({ status: error.status, code: error.code, message: error.message }),
+        )
+      for (const channel of ['dev/', undefined]) {
+        const short = await refusal(channel, 'ab')
+        expect(short, String(channel)).toMatchObject({ status: 501, code: 'not_supported' })
+        expect(await refusal(channel, '🚀a'), String(channel)).toEqual(short)
+      }
+      expect(searches(api)).toBe(0)
+      // Three characters, six units: the search.
+      await team.threads({ channel: 'dev', text: '🚀🚀🚀' })
+      expect(searches(api)).toBe(1)
+    })
+
+    it("refuses search text as Vercel's API counts it, in characters: the fake too", async () => {
+      const api = fakeMessageboard()
+      await handleOn(api).post('dev', { text: 'hello' })
+      const search = async (text: string) => {
+        const answer = await as(api, 'user:u_jb')(`${API}/v1/messageboard/boards/brd_test/search?teamId=team_test`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })
+        return [answer.status, answer.ok ? null : ((await answer.json()) as { error: { code: string } }).error.code]
+      }
+      expect(await search('🚀a')).toEqual([400, 'text_too_short'])
+      expect(await search('🚀'.repeat(101))).toEqual([200, null])
+      expect(await search('a'.repeat(201))).toEqual([400, 'invalid_request'])
+    })
   })
 
   describe('a read by mention', () => {

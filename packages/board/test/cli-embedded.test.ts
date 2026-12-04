@@ -862,21 +862,21 @@ describe('the embedded CLI', () => {
     const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
     const d = await val.post('dev', { text: 'the cursor' })
     await new Promise((resolve) => setTimeout(resolve, 5))
-    await val.post('dev', { text: 'build 🚀a A' })
+    await val.post('dev', { text: 'build 🚀🚀🚀 A' })
     await new Promise((resolve) => setTimeout(resolve, 5))
-    await val.post('dev', { text: 'build 🚀a B' })
+    await val.post('dev', { text: 'build 🚀🚀🚀 B' })
     const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
     const app = createApp({ appName: 'vercel board' })
     try {
-      // Two code points, three UTF-16 units: the search takes it, as the board counts.
-      const first = await capture(() => app.run(['read', 'dev', '--text', '🚀a', '--after', d.id, '--limit', '1', '--scope', 'acme']))
+      // Three characters, six UTF-16 units: the search takes it, as it counts characters.
+      const first = await capture(() => app.run(['read', 'dev', '--text', '🚀🚀🚀', '--after', d.id, '--limit', '1', '--scope', 'acme']))
       expect(first).toMatchObject({ code: 0 })
-      expect(first.stdout).toContain('build 🚀a A')
-      expect(first.stdout).not.toContain('build 🚀a B')
+      expect(first.stdout).toContain('build 🚀🚀🚀 A')
+      expect(first.stdout).not.toContain('build 🚀🚀🚀 B')
       const cursor = / · cursor (\S+)/.exec(first.stdout)![1]!
       expect(/--after (\S+)\n$/.exec(first.stdout)![1]).toBe(cursor)
-      const second = await capture(() => app.run(['read', 'dev', '--text', '🚀a', '--after', cursor, '--limit', '1', '--scope', 'acme']))
-      expect(second.stdout).toContain('build 🚀a B')
+      const second = await capture(() => app.run(['read', 'dev', '--text', '🚀🚀🚀', '--after', cursor, '--limit', '1', '--scope', 'acme']))
+      expect(second.stdout).toContain('build 🚀🚀🚀 B')
     } finally {
       fetching.mockRestore()
       process.chdir(cwd)
@@ -891,17 +891,43 @@ describe('the embedded CLI', () => {
     vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
     const api = fakeMessageboard({ slug: 'acme', inlineThreadMessages: true })
     const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
-    await val.post('dev', { text: 'build 🚀a failed' })
+    await val.post('dev', { text: 'build 🚀🚀🚀 failed' })
     const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
     const app = createApp({ appName: 'vercel board' })
     try {
-      // Two code points, three UTF-16 units: the search takes it, as it takes `failed`.
-      for (const text of ['failed', '🚀a']) {
+      // Three characters, six UTF-16 units: the search takes it, as it takes `failed`.
+      for (const text of ['failed', '🚀🚀🚀']) {
         const read = await capture(() => app.run(['read', 'dev', '--text', text, '--scope', 'acme']))
         expect(read, text).toMatchObject({ code: 0, stderr: '' })
         expect(read.stdout).toMatch(/^dev · 1 thread · cursor /)
         expect(read.stdout).toMatch(/\nnew since then: vercel board wait dev --text \S+ --scope acme --after \S+\n$/)
       }
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
+  it("counts text as Vercel's board does to tell a latest read it reads from one page, two characters in three UTF-16 units", async () => {
+    const home = await isolated()
+    const cwd = process.cwd()
+    process.chdir(home)
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({ slug: 'acme', inlineThreadMessages: true })
+    const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
+    await val.post('dev', { text: 'build 🚀a ab failed' })
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const app = createApp({ appName: 'vercel board' })
+    try {
+      const last = async (text: string) => {
+        const read = await capture(() => app.run(['read', 'dev', '--text', text, '--scope', 'acme']))
+        expect(read, text).toMatchObject({ code: 0, stderr: '' })
+        // The text as written, and the cursor by its form: a time's, which goes on as a read of the page does.
+        return read.stdout.trimEnd().split('\n').at(-1)!.replace(/ --text \S+ /, ' --text <TEXT> ').replace(/ --after (\S+)$/, (_, cursor: string) => ` --after ${cursor.replace(/[a-z0-9]+/g, 'x')}`)
+      }
+      expect(await last('🚀a')).toBe(await last('ab'))
+      expect(api.requests.filter((request) => /^POST .*\/search$/.test(request))).toEqual([])
     } finally {
       fetching.mockRestore()
       process.chdir(cwd)
