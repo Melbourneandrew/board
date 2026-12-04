@@ -1,6 +1,6 @@
 // `inspect`: the inspector's page, as you, until Ctrl-C. Only the standalone `board` has it
 // (`local.ts`), and loads it only when it runs, with the page it's installed with.
-import { cp, readdir, readFile } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { page as installed } from '../inspect/page.ts'
@@ -80,7 +80,9 @@ async function copySource(to: string, { flags, out, usage }: CommandContext): Pr
       message: there === null ? `${to} is a file, and --source takes a directory.` : `${to} has files in it, and inspect --source keeps them.`,
       next: [{ instruction: "Pass a directory that's empty, or that isn't there yet" }],
     })
-  await cp(dir, to, { recursive: true, force: false, errorOnExist: true })
+  // One entry at a time: copying the folder whole refuses a directory that's there, empty or not, on some Node versions.
+  await mkdir(to, { recursive: true })
+  for (const name of await readdir(dir)) await cp(join(dir, name), join(to, name), { recursive: true, force: false, errorOnExist: true })
   // What the page imports, as its README says to install it.
   const install = (await readFile(join(dir, 'README.md'), 'utf8')).split('\n').find((line) => line.startsWith('npm i '))
   if (flags.json) return out(JSON.stringify({ path: to, files: files.length, ...(install ? { install } : {}), outcome: 'copied' })), 0
