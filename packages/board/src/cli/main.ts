@@ -914,6 +914,10 @@ function doing(): string {
       return `list ${command}`
     case 'list':
       return "list the team's boards"
+    case 'rename':
+      return `rename board ${a ?? ''}`.trimEnd()
+    case 'destroy':
+      return `delete board ${a ?? ''}`.trimEnd()
     case 'tasks': {
       if (a === undefined || !TASK_VERBS.has(a)) return a === undefined ? 'list tasks' : `list tasks in ${a}`
       const one = b === undefined ? 'a task' : `task ${ref(b)}`
@@ -967,6 +971,7 @@ function missing(): string | undefined {
   if (command === 'grants' && (a === 'revoke' || a === 'update') && b !== undefined) return `grant ${b}`
   if (command === 'schemas' && a === 'inspect' && b !== undefined) return `schema ${b}`
   if (command === 'download') return `attachment ${a}`
+  if (command === 'rename' || command === 'destroy') return `board ${a}`
   return undefined
 }
 
@@ -1317,14 +1322,19 @@ function connection(url: string | undefined = flags.url, options: { token?: stri
 }
 
 /**
- * The team's boards, in Vercel's API: `--scope`'s team, the one `--url` or `BOARD_URL` names when
+ * The team's boards, in Vercel's API, for `list`, `rename`, and `destroy`: `--scope`'s team, the one `--url` or `BOARD_URL` names when
  * it's a team's board there, or the one the environment finds. A board of its own (`vb serve`, a
  * deployment's) is one board, with no team's to list.
  */
-async function teamBoards() {
-  if (io.board) throw usage("list isn't available in-process: the board handle you pass is one board.", { reason: 'not_available', next: [] })
+function teamBoards(command: string) {
+  if (io.board) throw usage(`${command} isn't available in-process: the board handle you pass is one board.`, { reason: 'not_available', next: [] })
   if (flags.name !== undefined || flags.ensure)
-    throw usage(`list lists every board of the team, and --${flags.name !== undefined ? 'name' : 'ensure'} picks one: leave it out.`, { reason: 'conflicting_options' })
+    throw usage(
+      command === 'list'
+        ? `list lists every board of the team, and --${flags.name !== undefined ? 'name' : 'ensure'} picks one: leave it out.`
+        : `${command} names its board as its first argument, and --${flags.name !== undefined ? 'name' : 'ensure'} picks one too: leave it out.`,
+      { reason: 'conflicting_options' },
+    )
   let team = flags.scope ?? flags.team
   if (team !== undefined && flags.url !== undefined)
     throw usage("--url names its board, its team included, and --scope a team: pass one of them.", { reason: 'conflicting_options' })
@@ -1332,14 +1342,14 @@ async function teamBoards() {
   if (url !== null && url !== undefined) {
     const onVercel = vercelBoard(url.replace(/\/+$/, ''))
     if (!onVercel)
-      throw usage(`${url} is a board of its own, with no team's boards to list: list lists a team's, in Vercel's API.`, {
+      throw usage(`${url} is a board of its own, with no team's boards to ${command}: ${command} works on a team's, in Vercel's API.`, {
         reason: 'not_available',
-        next: [{ instruction: "List a team's boards", argv: rerunWithout(['--url'], '--scope', '<TEAM>') }],
+        next: [{ instruction: command === 'list' ? "List a team's boards" : "Use a team's board", argv: rerunWithout(['--url'], '--scope', '<TEAM>') }],
       })
     team = onVercel.team
   }
   sent = credentialSource
-  return vercel({ ...(team !== undefined ? { team } : {}), ...sending(undefined) }).boards()
+  return vercel({ ...(team !== undefined ? { team } : {}), ...sending(undefined) })
 }
 
 /**
@@ -1602,7 +1612,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
 
     case 'list': {
       if (args[0] !== undefined) throw usage(`list takes no arguments: ${args[0]} is one too many.`)
-      const listed = await teamBoards()
+      const listed = await teamBoards('list').boards()
       if (flags.json) return result(listed), 0
       if (listed.boards.length === 0) return out('no boards you can use on this team yet'), 0
       const width = Math.max(...listed.boards.map((board) => board.name.length))
@@ -1610,6 +1620,26 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         const notes = [...(board.id === listed.defaultBoardId ? ['default'] : []), ...(board.visibility === 'private' ? ['private'] : [])]
         out(`${board.name.padEnd(width)}  ${board.id}${notes.length > 0 ? `  ${notes.join(', ')}` : ''}`.trimEnd())
       }
+      return 0
+    }
+
+    case 'rename': {
+      const [given, name, extra] = args
+      if (given === undefined || name === undefined) throw usage('rename takes the board and its new name: rename <board> <name>.', { reason: 'missing_arguments' })
+      if (extra !== undefined) throw usage(`rename takes the board and its new name: ${extra} is one too many.`)
+      const board = await teamBoards('rename').renameBoard(given, name)
+      if (flags.json) return result({ board }), 0
+      out(`${board.name}  ${board.id}`)
+      return 0
+    }
+
+    case 'destroy': {
+      const [given, extra] = args
+      if (given === undefined) throw usage('destroy takes the board to delete: destroy <board>.', { reason: 'missing_arguments' })
+      if (extra !== undefined) throw usage(`destroy takes one board: ${extra} is one too many.`)
+      const deleted = await teamBoards('destroy').deleteBoard(given)
+      if (flags.json) return result(deleted), 0
+      out(`deleted ${deleted.name}  ${deleted.boardId}`)
       return 0
     }
 

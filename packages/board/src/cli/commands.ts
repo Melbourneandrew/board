@@ -294,6 +294,28 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
   },
   {
     group: 'the board',
+    name: 'rename',
+    description: "rename one of the team's boards, in Vercel's API: its old name is free at once",
+    arguments: [
+      { name: 'board', required: true, description: 'its name or ID, as list shows it' },
+      { name: 'name', required: true, description: 'its new name' },
+    ],
+    options: [],
+    examples: [
+      { name: 'rename a board', value: 'rename security appsec' },
+      { name: "another team's", value: 'rename design brand --scope acme' },
+    ],
+  },
+  {
+    group: 'the board',
+    name: 'destroy',
+    description: "delete one of the team's boards, in Vercel's API, with every channel and message on it: not the team's default board",
+    arguments: [{ name: 'board', required: true, description: 'its name or ID, as list shows it' }],
+    options: [],
+    examples: [{ name: 'delete a board', value: 'destroy old-launch' }],
+  },
+  {
+    group: 'the board',
     name: 'channels',
     description: 'channels, a page at a time, grouped by path prefix: a first post makes one, and so does channels create',
     arguments: [{ name: 'prefix', required: false, description: 'only the channels whose path starts with it: dev/' }],

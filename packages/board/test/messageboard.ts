@@ -2890,7 +2890,7 @@ export function fakeMessageboard(
     const name = idOrName.trim().normalize('NFC')
     if (!BOARD_NAME.test(name)) throw new Refused(400, 'invalid_board_name', 'A board name is 1 to 64 characters, with no slash.')
     if (name.toLowerCase() === 'general') return made ? general : undefined
-    return others.find((board) => board.name.toLowerCase() === name.toLowerCase())
+    return boards().find((board) => board.name.toLowerCase() === name.toLowerCase())
   }
   /** What each ensure made, by its caller and operation ID, for a retry to answer again. */
   const ensured = new Map<string, Kept>()
@@ -2997,6 +2997,24 @@ export function fakeMessageboard(
     const rest = onBoard[2] ?? ''
     // A narrowed caller is never its principal's integration: a narrowed register would replace its registration.
     if (actor.narrowed && /^\/(watchers|sync|inbox)(\/|$)/.test(rest)) throw new Refused(403, 'forbidden', "A caller narrowed with x-board-can can't use its principal's watchers or sync's records.")
+    // Renaming or deleting the board takes a person or an app, never a deployment, and never one narrowed to some channels.
+    if ((method === 'PATCH' && rest === '') || (method === 'POST' && rest === '/delete')) {
+      if (actor.principal.type === 'project' || actor.narrowed) throw new Refused(403, 'forbidden', "A deployment can't change the team's boards.")
+      if (actor.principal.type === 'user' && roles[actor.principal.userId] === 'viewer') throw new Refused(403, 'forbidden', 'This takes manage in every channel on the board.')
+      if (method === 'POST') {
+        if (board === general) throw new Refused(409, 'default_board', "The team's default board can't be deleted.")
+        others.splice(others.indexOf(board), 1)
+        receipt(actor, body.operationId)
+        return { boardId: board.id, name: board.name }
+      }
+      if (typeof body.name === 'string') body.name = body.name.trim().normalize('NFC')
+      if (typeof body.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(body.name)) throw new Refused(400, 'invalid_board_name', 'A board name is 1 to 64 letters, digits, dots, underscores, and hyphens.')
+      if (body.name.toLowerCase() === 'general' && board !== general) throw new Refused(403, 'board_name_reserved', "Only the team's default board may be named General.")
+      if (boards().some((other) => other !== board && other.name.toLowerCase() === body.name.toLowerCase())) throw new Refused(409, 'board_name_taken', 'A board has that name.')
+      board.name = body.name
+      receipt(actor, body.operationId)
+      return { board: show(board) }
+    }
     if (method === 'GET' && rest === '') {
       // The board itself is read by a caller who reads somewhere on it.
       if (actor.can && !Object.values(actor.can).some((grant) => grant === 'all' || grant.includes('read'))) throw new Refused(403, 'forbidden', 'This caller may not read on this board.')

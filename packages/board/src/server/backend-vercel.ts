@@ -1051,6 +1051,15 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       board = null
       throw error
     })
+  /**
+   * A board named in a path, by its ID or its name: a name a path would read as something else (`.`,
+   * `..`) names no board, since a board's name starts with a letter or a digit.
+   */
+  const boardRef = (given: string): string => {
+    const name = given.startsWith('brd_') ? given : boardNameOf(given)
+    if (name === '.' || name === '..') throw new HttpError(400, 'invalid_board_name', `${JSON.stringify(given)} isn't a board's name.`, { origin: 'handle' })
+    return name
+  }
   /** The team's default board's name in a path, whatever the board is named. */
   const DEFAULT_BOARD = 'General'
   /**
@@ -4320,6 +4329,23 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         cursor = page.cursor ?? undefined
       } while (cursor)
       return { boards, defaultBoardId }
+    },
+    /**
+     * Renames one of the team's boards, by its name or ID, as `PATCH /boards/<board>` does: the old name
+     * is free once it commits. Its name, General, is the team's default board, whatever that's named.
+     */
+    async renameBoard(given: string, name: string): Promise<VercelBoardListed> {
+      const { board } = await request<{ board: VercelBoardListed }>({ profile: null }, 'PATCH', `/boards/${encodeURIComponent(boardRef(given))}`, {
+        body: { operationId: operationId(), name: boardNameOf(name) },
+      })
+      return board
+    },
+    /**
+     * Deletes one of the team's boards, by its name or ID, with everything on it, as
+     * `POST /boards/<board>/delete` does: its name is free at once, and the team's default board stays.
+     */
+    async deleteBoard(given: string): Promise<{ boardId: string; name: string }> {
+      return request<{ boardId: string; name: string }>({ profile: null }, 'POST', `/boards/${encodeURIComponent(boardRef(given))}/delete`, { body: { operationId: operationId() } })
     },
     // Vercel's API posts each send, so board()'s middleware screens a schedule when it's made.
     sendsSchedulesHere: false,

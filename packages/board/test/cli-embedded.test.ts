@@ -541,6 +541,59 @@ describe('the embedded CLI', () => {
     }
   })
 
+  it("renames and destroys a team's boards by name or ID, and keeps the default board", async () => {
+    const home = await isolated()
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({
+      slug: 'acme',
+      boards: [
+        { name: 'security', id: 'brd_security' },
+        { name: 'design', id: 'brd_design' },
+      ],
+    })
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const cwd = process.cwd()
+    process.chdir(home)
+    try {
+      const app = createApp({ appName: 'vercel board' })
+      const list = async () => (await capture(() => app.run(['list', '--scope', 'acme']))).stdout
+
+      expect(await capture(() => app.run(['rename', 'security', 'appsec', '--scope', 'acme']))).toEqual({ code: 0, stdout: 'appsec  brd_security\n', stderr: '' })
+      expect(await list()).toBe('General  brd_test  default\nappsec   brd_security\ndesign   brd_design\n')
+      // By its ID, with --json: the board as the API answers it.
+      const renamed = JSON.parse((await capture(() => app.run(['rename', 'brd_design', 'brand', '--scope', 'acme', '--json']))).stdout)
+      expect(renamed.board).toMatchObject({ id: 'brd_design', name: 'brand' })
+
+      // A name another board has, and a name nothing has, say which board.
+      const taken = await capture(() => app.run(['rename', 'appsec', 'brand', '--scope', 'acme']))
+      expect(taken).toMatchObject({ code: 1, stdout: '' })
+      expect(taken.stderr).toMatch(/^error: Can't rename board appsec\.\n  A board has that name\./)
+      const gone = await capture(() => app.run(['rename', 'security', 'x', '--scope', 'acme']))
+      expect(gone).toMatchObject({ code: 1, stderr: expect.stringMatching(/^error: Couldn't find board security\./) })
+
+      expect(await capture(() => app.run(['destroy', 'appsec', '--scope', 'acme']))).toEqual({ code: 0, stdout: 'deleted appsec  brd_security\n', stderr: '' })
+      expect(JSON.parse((await capture(() => app.run(['destroy', 'brd_design', '--scope', 'acme', '--json']))).stdout)).toEqual({ boardId: 'brd_design', name: 'brand' })
+      expect(await list()).toBe('General  brd_test  default\n')
+      expect(api.requests).toContain('PATCH /boards/security')
+      expect(api.requests).toContain('POST /boards/brd_design/delete')
+
+      // The team's default board stays.
+      const kept = await capture(() => app.run(['destroy', 'General', '--scope', 'acme']))
+      expect(kept).toMatchObject({ code: 1, stderr: expect.stringMatching(/^error: Can't delete board General\.\n  The team's default board can't be deleted\./) })
+      expect(await list()).toBe('General  brd_test  default\n')
+
+      // Each names its board as an argument, so --name, a missing argument, and a board of its own are misuse.
+      expect(await capture(() => app.run(['destroy', '--scope', 'acme', '--name', 'General']))).toMatchObject({ code: 2 })
+      expect(await capture(() => app.run(['rename', 'General', 'x', '--scope', 'acme', '--name', 'General']))).toMatchObject({ code: 2, stderr: expect.stringContaining('--name picks one too') })
+      expect(await capture(() => app.run(['rename', 'General', '--scope', 'acme']))).toMatchObject({ code: 2, stderr: expect.stringContaining('rename <board> <name>') })
+      expect(await capture(() => app.run(['destroy', 'General', '--url', 'https://board.example.com/api/board']))).toMatchObject({ code: 2, stderr: expect.stringContaining('is a board of its own') })
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it("says to run it again in seconds when Vercel's API rate-limits it, the same wait with --json", async () => {
     const home = await isolated()
     vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
