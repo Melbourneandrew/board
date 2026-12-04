@@ -119,7 +119,7 @@ channel at a time. A `read` there names one channel or one thread, or searches:
 | `vb read <id>`, with `--after`, `--label` | yes |
 | `vb read <channel> --text` or `--mentions`, with `--limit`, `--before`, `--by`, `--source`, up to 5 `--label` | every message of the channel, by its search |
 | `vb read --text` or `--mentions`, or a subtree (`www/`) with either, with the same | every channel you read, or of the subtree, by its search |
-| `vb read <channel> --text` or `--mentions` with `--after` | the threads active since, by a listing and its search |
+| `vb read [channel or subtree] --text` or `--mentions` with `--after` | the threads posted in since, by its feed and its search, 480 events a read |
 
 One thread is a read of its own, with no `--before`: it answers that thread, or nothing.
 
@@ -158,25 +158,29 @@ agents, and `--source` names another project by its name or its ID
 messages changes while you page or the API's index is more than 30 seconds
 behind. The read is one page of the search, up to 50 threads, sent again on
 a 503 as any read is, and across channels one request for each channel it
-names that it hasn't read yet. `--before`
+names that it hasn't read yet; under a subtree or across every channel, where
+the API reads the board's feed for you, also one read of that feed's end, so
+its cursor goes on exactly, and the first such read in a process asks once
+whether it does. `--before`
 pages back, and a read prints it whenever there is more, even on a page short
 of `--limit`: a page can hold fewer threads, or none, and the next one more.
 Right after many changes, a search can end before the oldest match while the
 API's index catches up; the same read a few seconds later goes on.
 The read ends with the `wait` that goes on from it, as below.
 
-With `--after`, in one channel, the read lists the channel's threads active
-since the cursor, 1,000 at most, and asks the search which of them match, 100
-at a time, oldest first, until `--limit` do. With `--re`, a reply's ID is that
+With `--after`, the read follows the feed from the cursor, 480 events at most,
+and asks the search which of the threads posted in since match, oldest first,
+until `--limit` do; when more came since, the page says so and its last line
+reads on from its cursor. In one channel, a message ID more than 100 events
+back is read from the channel's thread list (1,000 threads at most). With
+`--re`, a reply's ID is that
 reply alone; a root's is its thread, which the search answers, or which is read
 whole for what it doesn't take: text under 3 characters, or a team without
 search.
 
-A read and a `wait` can disagree on a mention in two cases: an `@[id]` of an
-actor the actors list doesn't hold is found by `wait`, which asks for each ID,
-and not by `read`; and an `@[<principal>+x]` of an actor the API doesn't know
-is found by `read`, which matches what is under a principal, and not by
-`wait`.
+A read, `tail` and `wait` match a mention by the same terms: a name covers who
+the actors list shows by it and what is under it, and an actor ID covers what
+is under it and the handle it goes by.
 
 Shorter text, and a team whose API has no search, read one page. There,
 `--mentions` looks through the page of threads a plain read lists,
@@ -292,6 +296,9 @@ instead of the cursor, which is past the threads the page left out:
 ```text
 more since then: vb read firehose-www --after 840
 ```
+
+On Vercel's board, a read after a cursor that read only part of what came
+since prints the same line with its own cursor: read it again.
 
 With a filter on messages (`--by`, `--text`, `--mentions`, `--re`,
 `--source`), on a board that finds threads by them, a thread may be placed by

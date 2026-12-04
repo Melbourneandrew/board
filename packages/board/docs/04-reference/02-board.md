@@ -781,8 +781,11 @@ read, each thread once by its newest match, unless one of its messages changes
 while you page or the API's index is more than 30 seconds behind. A label
 matches a reply by its root's while the root isn't deleted. A page can hold
 fewer than `limit` threads, or none, with an `older` all the same: read on
-while it isn't `null`. With `after`, in one channel, it lists the threads
-active since (1,000 at most) and asks the search which match, oldest first.
+while it isn't `null`. With `after`, in a channel, a pattern or every channel,
+it reads its feed on from the cursor, 480 events a read at most, and asks its
+search which of the threads posted in since match, oldest latest activity
+first; a page of a read that stopped before the feed's end says `more: true`,
+and a read after its `cursor` goes on.
 `re` takes any filter: a reply's ID is that reply alone, and a root's thread is
 read whole for what the search doesn't take. Shorter `text`, and `text` or
 `mentions` where the team's API has no search, look through one page of the
