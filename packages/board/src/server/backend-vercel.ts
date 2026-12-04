@@ -2557,11 +2557,14 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       for (const { thread } of page.results) answered.set(thread.id, withEnds(thread))
       return true
     }
-    /** The posts of `posts` whose message passes the read's whole filter, labels on `labeled`'s root as a read takes them. */
-    const passing = async (posts: Seen[], labeled: ApiThread): Promise<Seen[]> => {
+    /**
+     * The posts of `posts` whose message passes the read's whole filter, labels on `labeled`'s root as a read takes
+     * them. The root's own post is `root` as it is now, its labels the row's, not as the feed had it earlier.
+     */
+    const passing = async (posts: Seen[], labeled: ApiThread, root: ApiMessage): Promise<Seen[]> => {
       if (!query.label?.length) return posts
       const kept: Seen[] = []
-      for (const post of posts) if (await matches(query, post.message!, labeled, narrow)) kept.push(post)
+      for (const post of posts) if (await matches(query, post.message!.id === root.id ? root : post.message!, labeled, narrow)) kept.push(post)
       return kept
     }
     /** The post of `thread`'s newest message, where this read saw it. */
@@ -2578,7 +2581,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       })
       if (!found) return null
       const { thread, message: root } = found
-      const post = (await passing(matched.get(id)!, readLabeledBy(thread, root))).at(-1)
+      const post = (await passing(matched.get(id)!, readLabeledBy(thread, root), root)).at(-1)
       if (!post) return null
       const replied = thread.lastMessage !== undefined && thread.lastMessage.sequence > 1
       const seenNewest = replied ? newestSeen(thread) : undefined
@@ -2652,7 +2655,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const answer = answered.get(id)
       const posts = matched.get(id)
       if (answer) {
-        const post = (await passing(posts ?? [], readLabeledBy(answer.thread, answer.ends[0]))).at(-1) ?? newestSeen(answer.thread)
+        const post = (await passing(posts ?? [], readLabeledBy(answer.thread, answer.ends[0]), answer.ends[0])).at(-1) ?? newestSeen(answer.thread)
         if (post) entries.push({ id, key: post, found: { ...answer, post } })
       } else if (posts) entries.push({ id, key: posts[0]! })
     }

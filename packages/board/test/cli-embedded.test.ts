@@ -916,6 +916,15 @@ describe('the embedded CLI', () => {
       }
       expect(last.stdout).not.toMatch(/\nmore since then: /)
       expect(last.stdout).toMatch(/^dev\/ · 0 threads · cursor /)
+      // And as JSON: each page's cursor goes on, to the feed's end, where the page is empty and says no more.
+      let page = JSON.parse(json.stdout) as { threads: unknown[]; cursor: string; more?: true }
+      for (let runs = 0; runs < 5 && page.more === true; runs++) {
+        const run = await capture(() => app.run(['read', 'dev/', '--text', 'failed', '--after', page.cursor, '--scope', 'acme', '--json']))
+        expect(run, `json run ${runs}`).toMatchObject({ code: 0, stderr: '' })
+        page = JSON.parse(run.stdout)
+      }
+      expect(page).toMatchObject({ threads: [], cursor: expect.any(String) })
+      expect(page.more).toBeUndefined()
     } finally {
       fetching.mockRestore()
       process.chdir(cwd)

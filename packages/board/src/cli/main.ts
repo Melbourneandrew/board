@@ -1688,7 +1688,9 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // After a cursor, Vercel's board reads its feed a part at a time and says itself when there's more, a full page
       // included: it's asked for the page as shown, and that page's cursor goes on. Which board it is is known with no
       // request: a handle by its backend, any other by this run's flags and environment. What it searches, as it counts.
-      const forward = !flags.json && keys.includes('after') && !keys.includes('re') && searchesFor(filters()) && (io.board ? readsAfterInParts(io.board) === true : onTeamBoard() === true)
+      const inParts = keys.includes('after') && !keys.includes('re') && searchesFor(filters()) && (io.board ? readsAfterInParts(io.board) === true : onTeamBoard() === true)
+      // As printed for a person: --json is the page as the board answered it.
+      const forward = !flags.json && inParts
       const paged = searched || forward || (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text'))
       // Otherwise one thread more than asked for, where a read lists that many, tells whether the page is all of
       // them. Not for --json, which is the board's page as it answered.
@@ -1715,7 +1717,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         // Every channel, a page at a time: a name close to the one typed could be any of them.
         const channels = (await everyChannel(board)).map((c) => c.path)
         // Vercel's board reads a pattern after a cursor with the channel it's under: that channel is the pattern's too.
-        const base = forward && target.endsWith('/') ? target.slice(0, -1) : undefined
+        const base = inParts && target.endsWith('/') ? target.slice(0, -1) : undefined
         if (!channels.some((path) => path === target || path === base || path.startsWith(target.replace(/\/?$/, '/')))) {
           const partial = partialApiId(target)
           const guess = partial ? partial.root : closestChannel(target, channels)

@@ -1650,6 +1650,32 @@ describe('vercel()', () => {
       expect(ids(page)).toEqual([r.id])
     })
 
+    it('decides a root post by its own labels as its row has them when the read decides: one whose label went is not listed', async () => {
+      const api = feedApi()
+      const team = handleOn(api)
+      await team.post('dev', { text: 'warm up' })
+      const { cursor } = await handleOn(api).threads({ channel: 'dev', text: 'failed' })
+      await pause()
+      // A root the search doesn't have yet: only the read's own filter finds it.
+      const r = await team.post('dev', { text: 'build R failed', labels: { kind: 'bug' } })
+      api.unindexed.add(r.id)
+      const plain = as(api, 'user:u_jb')
+      let removed = false
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        const response = await plain(input, init)
+        // Right after the feed's page with its message, before its row is read: its label goes.
+        if (!removed && response.ok && url.pathname.endsWith('/changes') && url.searchParams.get('include') === 'message' && (await response.clone().text()).includes(r.id)) {
+          removed = true
+          await team.label(r.id, { unset: ['kind'] })
+        }
+        return response
+      }
+      const page = await board({ backend: vercel({ team: 'team_test', api: API, fetch }) }).threads({ channel: 'dev', text: 'failed', label: { kind: 'bug' }, after: cursor })
+      expect(removed).toBe(true)
+      expect(ids(page)).toEqual([])
+    })
+
     it("reads a message the feed left out once in a read, where a shown thread's summary needs it past where the read stopped", async () => {
       // Pages of 100 events, so the fifth search stops the read inside a page.
       const api = feedApi({ feedStretch: 100 })
