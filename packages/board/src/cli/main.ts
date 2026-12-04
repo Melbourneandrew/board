@@ -1714,7 +1714,9 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       if (!page.threads.length && target && !scanned && listed.more !== true) {
         // Every channel, a page at a time: a name close to the one typed could be any of them.
         const channels = (await everyChannel(board)).map((c) => c.path)
-        if (!channels.some((path) => path === target || path.startsWith(target.replace(/\/?$/, '/')))) {
+        // Vercel's board reads a pattern after a cursor with the channel it's under: that channel is the pattern's too.
+        const base = forward && target.endsWith('/') ? target.slice(0, -1) : undefined
+        if (!channels.some((path) => path === target || path === base || path.startsWith(target.replace(/\/?$/, '/')))) {
           const partial = partialApiId(target)
           const guess = partial ? partial.root : closestChannel(target, channels)
           throw new Failed({

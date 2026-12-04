@@ -906,6 +906,16 @@ describe('the embedded CLI', () => {
       const json = await capture(() => app.run(['read', 'dev/', '--text', 'failed', '--after', start, '--scope', 'acme', '--json']))
       expect(json).toMatchObject({ code: 0 })
       expect(JSON.parse(json.stdout)).toMatchObject({ threads: [], more: true, cursor: expect.any(String) })
+      // The read it prints goes on, a page at a time, to the feed's end: an empty page there too.
+      let next = cursor
+      let last = read
+      for (let runs = 0; runs < 5 && /\nmore since then: /.test(last.stdout); runs++) {
+        last = await capture(() => app.run(['read', 'dev/', '--text', 'failed', '--after', next, '--scope', 'acme']))
+        expect(last, `run ${runs}`).toMatchObject({ code: 0, stderr: '' })
+        next = / · cursor (\S+)/.exec(last.stdout)![1]!
+      }
+      expect(last.stdout).not.toMatch(/\nmore since then: /)
+      expect(last.stdout).toMatch(/^dev\/ · 0 threads · cursor /)
     } finally {
       fetching.mockRestore()
       process.chdir(cwd)

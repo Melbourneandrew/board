@@ -945,6 +945,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   const partRead = new WeakSet<HttpError>()
   /** Every page of a list, in order. A cursor the API says expired (410 `cursor_expired`) starts the list again, once. */
   async function all<T>(who: Who, path: string, key: string, query: Record<string, string | undefined> = {}, signal?: AbortSignal): Promise<T[]> {
+    // Whether a page was read in this call: a failure after one is a later page's, the list started again included.
+    let paged = false
     for (let again = false; ; again = true) {
       const out: T[] = []
       let cursor: string | undefined
@@ -952,11 +954,12 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         do {
           const page = await api<Record<string, unknown> & { cursor: string | null }>(who, 'GET', path, { query: { ...query, cursor }, ...(signal ? { signal } : {}) })
           out.push(...(page[key] as T[]))
+          paged = true
           cursor = page.cursor ?? undefined
         } while (cursor)
         return out
       } catch (error) {
-        if (cursor !== undefined && error instanceof HttpError) partRead.add(error)
+        if (paged && error instanceof HttpError) partRead.add(error)
         if (again || cursor === undefined || !(error instanceof HttpError && error.status === 410 && error.code === 'cursor_expired')) throw error
       }
     }
@@ -2520,7 +2523,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const answered = new Map<string, { thread: ApiThread; ends: [ApiMessage, ApiMessage | null] }>()
     let searchesLeft = FEED_SEARCHES_PER_READ
     let readsLeft = FEED_MESSAGES_PER_READ
-    /** Each message this read read by ID, with its thread's row: null where it's gone. None is read twice in a read. */
+    /** Each message this read read by ID where the feed left it out: null where it's gone. A summary reads none of them again. */
     const bodies = new Map<string, { thread: ApiThread; message: ApiMessage } | null>()
     const readById = async (id: string) => {
       if (!bodies.has(id))
@@ -2568,7 +2571,11 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
      * post that passes the whole filter. Null where none does, or where the thread is gone.
      */
     const rowOf = async (id: string): Promise<Found | null> => {
-      const found = await readById(idAt(id, 1))
+      // Its row as it is now, for the labels it's decided by: one read earlier in this read may be from before them.
+      const found = await messageById(who, idAt(id, 1), signal).catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 404) return null
+        throw error
+      })
       if (!found) return null
       const { thread, message: root } = found
       const post = (await passing(matched.get(id)!, readLabeledBy(thread, root))).at(-1)
