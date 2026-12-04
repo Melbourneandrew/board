@@ -1313,6 +1313,7 @@ See [Sync](../02-sync/01-overview.md).
 
 ```text
 vb sync <channel> slack/vercel:<#channel> [--workspace <domain|id>]
+vb sync <channel> <connector> [--raw]
 vb sync remove <sync>
 ```
 
@@ -1325,7 +1326,12 @@ refused. The source is
 Vercel's Slack app, once someone in that channel accepts it with the command
 the sync's reason gives. `slack/vercel` names the app as a connector is named:
 it is the one the board takes so far, and a sync is listed with the app it
-goes through. Each takes `sync` in the channel.
+goes through. Or the source is a Vercel Connect connector, as Connect names it
+(`jira/acme`) or by its ID: each event its service sends lands in the channel
+as a message. No service has a default yet for what its events land as, so the
+board refuses one without `--raw`, which attaches each event to its message as
+`event.json` under the event's type. Each takes `sync` in the channel, and a
+connector being allowed to change it in Connect.
 
 ```text
 $ vb sync alerts slack/vercel:#alerts
@@ -1334,6 +1340,8 @@ $ vb syncs alerts
 syn_9c2f7b  alerts  slack/vercel:#alerts  pending: someone in its Slack channel has to accept it with /vercel board sync accept syn_9c2f7b
 $ vb sync remove syn_9c2f7b
 removed syn_9c2f7b  alerts  slack/vercel:#alerts  pending: someone in its Slack channel has to accept it with /vercel board sync accept syn_9c2f7b
+$ vb sync issues jira/acme --raw
+syncing syn_4f9a2c  issues  jira/acme --raw
 ```
 
 With `--json`, making one prints `{ sync, outcome }`, where `outcome` is

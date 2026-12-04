@@ -371,7 +371,11 @@ const until = (iso: string, now: number) => {
  * made it says it. One that isn't running says so last, and why.
  */
 export function formatManagedSync(sync: ManagedSyncView): string {
-  const what = sync.slack ? `${sync.slack.app}:${sync.slack.name ? `#${sync.slack.name}` : sync.slack.channel}` : sync.source
+  const what = sync.slack
+    ? `${sync.slack.app}:${sync.slack.name ? `#${sync.slack.name}` : sync.slack.channel}`
+    : sync.connect
+      ? `${sync.connect.connector}${sync.connect.raw ? ' --raw' : ''}`
+      : sync.source
   const held = sync.state === 'active' ? [] : [sync.reason ? `${sync.state}: ${sync.reason}` : sync.state]
   return [sync.id, sync.channel, what, ...held].join('  ')
 }

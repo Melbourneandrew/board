@@ -63,6 +63,7 @@ type ManagedSync = {
   channelId: string
   source: string
   slack?: { app: string; workspaceId: string; channelId: string; name?: string }
+  connect?: { id: string; connector: string; service: string; raw?: true }
   state: 'pending' | 'active' | 'paused'
   reason?: string
   createdBy: string
@@ -293,11 +294,22 @@ function viewOf(names: Pick<Shared, 'accounts' | 'directory' | 'projectIdHandles
 }
 
 /** The team's people, by user ID, with their emails, and its projects and the repositories GitHub knows: what grants name. */
-type Directory = { members: Record<string, string>; roles: Record<string, Role>; projects: Record<string, string>; repositories: Record<string, string>; apps: Record<string, string> }
+type Directory = {
+  members: Record<string, string>
+  roles: Record<string, Role>
+  projects: Record<string, string>
+  repositories: Record<string, string>
+  apps: Record<string, string>
+  connectors: Record<string, Connector>
+}
+/** One of the team's Vercel Connect connectors: its name there, and the service it connects. */
+type Connector = { uid: string; service: string }
 const MEMBERS: Record<string, string> = { u_jb: 'julian@acme.com', u_ada: 'ada@acme.com', u_bob: 'bob@acme.com', u_val: 'val@acme.com' }
 const ROLES: Record<string, Role> = { u_jb: 'owner', u_val: 'viewer' }
 const PROJECTS: Record<string, string> = { prj_board: 'board', prj_pong: 'pong', prj_web: 'web', prj_sec: 'sec' }
 const REPOSITORIES: Record<string, string> = { 'acme/web': '700001', 'acme/api': '700002' }
+/** The team's Vercel Connect connectors, by ID. */
+const CONNECTORS: Record<string, Connector> = { scl_jira1: { uid: 'jira/acme', service: 'jira' } }
 /** Apps installed on the team, by client ID, with their slugs. */
 const APPS: Record<string, string> = { oac_1: 'ship', oac_2: 'deploy' }
 
@@ -1805,7 +1817,10 @@ function fakeBoard(shared: Shared, boardId: string) {
     return message.id
   }
 
-  /** The syncs Vercel's API runs itself: a Slack channel's mirror, made by whoever may `sync` in the board's channel. */
+  /**
+   * The syncs Vercel's API runs itself, made by whoever may `sync` in the board's channel: a Slack channel's mirror, and
+   * the events of one of the team's Vercel Connect connectors.
+   */
   function syncsRoute(method: string, rest: string, actor: Actor, body: Record<string, any>, url: URL): unknown {
     let found: RegExpExecArray | null
     if (method === 'POST' && rest === '/syncs') {
@@ -1813,6 +1828,28 @@ function fakeBoard(shared: Shared, boardId: string) {
       need(actor, 'sync', body.channelId)
       const made = managedSyncOperations.get(`${actor.id}|${body.operationId}`)
       if (made) return { sync: managedSyncs.get(made) }
+      if (body.source === 'connect' && body.connect) {
+        // A connector by its name or its ID, among the team's own.
+        const named = String(body.connect.connector)
+        const [connectorId, connector] = Object.entries(shared.directory.connectors).find(([id, { uid }]) => id === named || uid === named) ?? []
+        if (!connectorId || !connector) throw new Refused(404, 'connector_not_found', `This team has no connector \`${named}\`.`)
+        // No service has a default for what its events land as yet: each is asked for with `raw`.
+        if (body.connect.raw !== true)
+          throw new Refused(400, 'connect_no_default', `Nothing says yet what \`${connector.service}\`'s events land as. Sync it with \`raw\`, which attaches each event to its message as a file.`)
+        if ([...managedSyncs.values()].some((sync) => sync.connect?.id === connectorId)) throw new Refused(409, 'sync_exists', 'This board already syncs that connector.')
+        const sync: ManagedSync = {
+          id: `syn_${randomUUID().replaceAll('-', '').slice(0, 24)}`,
+          channelId: body.channelId,
+          source: 'connect',
+          connect: { id: connectorId, connector: connector.uid, service: connector.service, raw: true },
+          state: 'active',
+          createdBy: actor.id,
+          createdAt: now(),
+        }
+        managedSyncs.set(sync.id, sync)
+        managedSyncOperations.set(`${actor.id}|${body.operationId}`, sync.id)
+        return { sync }
+      }
       if (body.source !== 'slack' || !body.slack) throw new Refused(400, 'invalid_request', 'A sync names the Slack channel it mirrors: `source: "slack"`, and `slack` with its `channel`.')
       // The one app the API mirrors through so far, which its request's schema says.
       if (body.slack.app !== 'slack/vercel') throw new Refused(400, 'invalid_request', 'Invalid request: `slack.app` should be equal to one of the allowed values "slack/vercel".')
@@ -2764,6 +2801,8 @@ export function fakeMessageboard(
     projects?: Record<string, string>
     /** GitHub repositories, by `owner/repo`, with their IDs. */
     repositories?: Record<string, string>
+    /** The team's Vercel Connect connectors, by ID: `scl_jira1` is `jira/acme` unless it says. */
+    connectors?: Record<string, Connector>
     me?: Record<string, MeSays> | false
     notDefault?: boolean
     /** True for an API that lists threads with their first and newest messages (`include=messages`). Vercel's doesn't yet: `include` is 400 there. */
@@ -2842,7 +2881,7 @@ export function fakeMessageboard(
   const receipts = new Map<string, number>()
   const receipt = (actor: Actor, operationId: unknown) => void (typeof operationId === 'string' && receipts.set(`${principalId(actor.principal)}|${operationId}`, Date.now()))
   const roles = options.roles ?? ROLES
-  const directory = { members: { ...(options.members ?? MEMBERS) }, roles, projects: options.projects ?? PROJECTS, repositories: options.repositories ?? REPOSITORIES, apps: APPS }
+  const directory = { members: { ...(options.members ?? MEMBERS) }, roles, projects: options.projects ?? PROJECTS, repositories: options.repositories ?? REPOSITORIES, apps: APPS, connectors: options.connectors ?? CONNECTORS }
   const shared: Shared = {
     teamId,
     accounts,

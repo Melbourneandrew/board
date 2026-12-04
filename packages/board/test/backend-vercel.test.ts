@@ -2132,6 +2132,31 @@ describe('vercel()', () => {
     await expect(team.removeSync(made.id)).rejects.toMatchObject({ status: 404, code: 'sync_not_found' })
   })
 
+  it("has Vercel's API sync a channel with a connector's events, named as the connector is and sent as it's asked for", async () => {
+    const api = fakeMessageboard()
+    const team = handleOn(api)
+    await team.post('issues', 'the channel is there')
+    // What the API says of one it has no default for is its refusal, and nothing is made.
+    await expect(team.createSync({ channel: 'issues', source: 'connect', connect: { connector: 'jira/acme' } })).rejects.toMatchObject({ status: 400, code: 'connect_no_default' })
+    await expect(team.createSync({ channel: 'issues', source: 'connect', connect: { connector: 'jira/nope', raw: true } })).rejects.toMatchObject({ status: 404, code: 'connector_not_found' })
+    expect(await team.syncs()).toEqual([])
+    // By its ID: the sync is answered with the connector's name and its service, and nothing of its ID.
+    const made = await team.createSync({ channel: 'issues', source: 'connect', connect: { connector: 'scl_jira1', raw: true } })
+    expect(made).toEqual({
+      id: expect.stringMatching(/^syn_/),
+      channel: 'issues',
+      source: 'connect',
+      connect: { connector: 'jira/acme', service: 'jira', raw: true },
+      state: 'active',
+      by: 'vercel:user:u_jb',
+      createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+    })
+    expect(await team.syncs({ channel: 'issues' })).toEqual([made])
+    await expect(team.createSync({ channel: 'issues', source: 'connect', connect: { connector: 'jira/acme', raw: true } })).rejects.toMatchObject({ status: 409, code: 'sync_exists' })
+    expect(await team.removeSync(made.id)).toEqual(made)
+    expect(await team.syncs()).toEqual([])
+  })
+
   it('mirrors a Slack channel once someone there agrees, and says what state each sync is in, and why', async () => {
     const api = fakeMessageboard()
     const team = handleOn(api)

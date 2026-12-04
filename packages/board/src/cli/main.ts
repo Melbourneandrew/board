@@ -1122,6 +1122,9 @@ function failureOf(error: unknown): Failure {
     ])
   // A profile the board refused (--as, BOARD_PROFILE): its rule is the board's, in its words under the headline.
   if (status === 400 && code === 'invalid_profile') return theirs('usage', code, `Can't ${doing()}. The board doesn't take that profile.`)
+  // A connector whose service the board has no default for: the same command, told to attach each event.
+  if (status === 400 && code === 'connect_no_default' && current.command === 'sync')
+    return theirs('usage', code, `Can't ${doing()}.`, [{ instruction: 'Attach each event to its message, as event.json', argv: rerun('--raw') }])
   // What the board said is what to fix.
   if (status === 400) return theirs('usage', specific('invalid_arguments'), `Can't ${doing()}.`)
   if (status === 401) return theirs('auth', 'login_required', "The board didn't accept your credentials.", loginRecoveries())
@@ -2092,14 +2095,21 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         // A Slack channel through a Slack app, named as a connector is: `slack/vercel:#alerts` is through Vercel's.
         // The app is sent as it's typed: which ones the board mirrors through is the board's to say.
         const mirrored = /^(slack\/[^\s/:]+):(.+)$/.exec(args[1])
-        if (!mirrored) throw usage(`${args[1]} isn't something a board syncs a channel with: slack/vercel:#channel.`, { reason: 'invalid_arguments' })
+        // A Vercel Connect connector, as Connect names it (`jira/acme`) or by its ID: its events land in the channel.
+        // Which of the team's it is, and what its service's events land as, is the board's to say.
+        const connector = !mirrored && /^(?:[^\s/:]+\/[^\s/:]+|scl_[^\s/:]+)$/.test(args[1]) ? args[1] : null
+        if (!mirrored && !connector)
+          throw usage(`${args[1]} isn't something a board syncs a channel with: slack/vercel:#channel, or a connector as Vercel Connect names it (jira/acme).`, { reason: 'invalid_arguments' })
+        // Each option is one source's: on the other it would be dropped, and the sync made wouldn't be the one asked for.
+        if (mirrored && flags.raw) throw usage("--raw is for a connector's events: a Slack channel is mirrored message for message.", { reason: 'invalid_arguments' })
+        if (connector && flags.workspace !== undefined) throw usage('--workspace is for a Slack channel: a connector is one of the team\'s.', { reason: 'invalid_arguments' })
         const board = client()
         const made = await board
-          .createSync({
-            channel,
-            source: 'slack',
-            slack: { app: mirrored[1]!, channel: mirrored[2]!, ...(flags.workspace ? { workspace: flags.workspace } : {}) },
-          })
+          .createSync(
+            mirrored
+              ? { channel, source: 'slack', slack: { app: mirrored[1]!, channel: mirrored[2]!, ...(flags.workspace ? { workspace: flags.workspace } : {}) } }
+              : { channel, source: 'connect', connect: { connector: connector!, ...(flags.raw ? { raw: true } : {}) } },
+          )
           .catch(async (error: unknown) => {
             // A sync is of a channel that's there, and no channel is made for one: a name mistyped says which it may have meant.
             if (!(error instanceof BoardError) || error.code !== 'channel_not_found') throw error

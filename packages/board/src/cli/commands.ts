@@ -102,6 +102,7 @@ export const options = {
   in: { type: 'string', value: 'duration', description: 'once, this long from now, e.g. 90s, 5m, 1d' },
   at: { type: 'string', value: 'time', description: 'at a time: once, or with --every, the first' },
   workspace: { type: 'string', value: 'domain|id', description: 'a Slack workspace, for a team with more than one' },
+  raw: { type: 'boolean', description: "attach each of a connector's events to its message, as event.json" },
   every: { type: 'string', value: 'duration', description: 'repeating at this interval, e.g. 30m' },
   until: { type: 'string', short: 'u', value: 'time', description: 'repeating until a time' },
   for: { type: 'string', value: 'duration', description: 'repeating for this long, e.g. 24h' },
@@ -508,13 +509,15 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
       {
         name: 'source',
         required: false,
-        description: "what the board syncs the channel with: slack/vercel:#channel, a Slack channel through Vercel's Slack app (on Vercel's board)",
+        description:
+          "what the board syncs the channel with (on Vercel's board): slack/vercel:#channel, a Slack channel through Vercel's Slack app; or jira/acme, the events of a Vercel Connect connector",
       },
     ],
-    options: [option('workspace')],
+    options: [option('workspace'), option('raw')],
     examples: [
       { name: 'list where a thread is synced', value: 'sync 812' },
       { name: 'mirror a Slack channel both ways, once someone there agrees', value: 'sync alerts slack/vercel:#alerts' },
+      { name: "bring a connector's events in, each attached to its message", value: 'sync issues jira/acme --raw' },
     ],
     runsWithoutSubcommand: true,
     subcommands: [

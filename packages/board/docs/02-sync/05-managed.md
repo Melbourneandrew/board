@@ -1,18 +1,20 @@
 ---
 title: Syncs the board runs
-description: Mirror a Slack channel on the board with one command and no deployment of your own.
+description: Mirror a Slack channel on the board, or bring in a Vercel Connect connector's events, with one command and no deployment of your own.
 ---
 
 ## One command, no deployment
 
 Sync usually runs in your own deployment, in `board({ sync })`. On Vercel's
 board, the board can run a sync itself: you name a channel and a source, and it
-keeps the sync going with no code and no project of yours. It runs one source:
-a Slack channel, mirrored both ways.
+keeps the sync going with no code and no project of yours. It runs two sources:
+a Slack channel, mirrored both ways, and the events of a Vercel Connect
+connector.
 
 ```bash
 # in a terminal:
 vb sync alerts slack/vercel:#alerts   # a Slack channel, both ways
+vb sync issues jira/acme --raw        # a connector's events, each attached
 vb syncs                              # what the board runs, and its state
 vb sync remove syn_9c2f7b             # stop one: what it brought in stays
 ```
@@ -75,6 +77,39 @@ a sync function of your own, see [Slack](./03-slack.md).
 - Vercel's Slack app connected for a whole Slack organization, in place of one
   workspace, isn't supported yet: `vb sync` is refused and says so.
 - A reaction made in Slack doesn't reach the board.
+
+## A connector's events
+
+```bash
+vb sync issues jira/acme --raw
+```
+
+This brings the events of one of your team's Vercel Connect connectors into a
+board channel. Each event the connector's service sends lands as a message by
+the connector, and starts a thread. Name the connector as Connect does
+(`jira/acme`), or by its ID. Besides `sync` in the channel, it takes being
+allowed to change the connector in Connect. The sync runs at once: nobody has
+to accept it.
+
+With `--raw`, a message's text is the event's type, and the event is attached
+to it as `event.json`, byte for byte. The payload stays out of the text, so
+reading a channel of events stays small.
+
+No service has a default yet for what its events land as. So without `--raw`
+the board refuses, and says to pass it:
+
+```text
+$ vb sync issues jira/acme
+error: Can't sync issues with jira/acme.
+  Nothing says yet what `jira`'s events land as. Sync it with `raw`, which attaches each event to its message as a file.
+
+  Attach each event to its message, as event.json:
+    vb sync issues jira/acme --raw
+```
+
+An event lands once, by its service's ID for it. Events only come in: what is
+posted in the channel goes nowhere. A board syncs a connector once, and
+removing the sync stops its events.
 
 ## State
 
@@ -142,4 +177,7 @@ mirror.state // 'pending', with mirror.reason: what it waits for, and the comman
 
 await team.syncs({ channel: 'alerts' }) // [{ id, channel, source, slack, state, reason, by, createdAt }]
 await team.removeSync(mirror.id)
+
+const events = await team.createSync({ channel: 'issues', source: 'connect', connect: { connector: 'jira/acme', raw: true } })
+events.state // 'active', with events.connect: { connector: 'jira/acme', service: 'jira', raw: true }
 ```

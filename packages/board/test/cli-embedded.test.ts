@@ -476,6 +476,68 @@ describe('the embedded CLI', () => {
     }
   })
 
+  it("syncs a channel with a connector's events, and says how when the board has no default for its service", async () => {
+    const home = await isolated()
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({ slug: 'acme', connectors: { scl_jira1: { uid: 'jira/acme', service: 'jira' }, scl_tg1: { uid: 'telegram/bot', service: 'telegram' } } })
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const cwd = process.cwd()
+    process.chdir(home)
+    try {
+      const app = createApp({ appName: 'vercel board' })
+      const run = (...argv: string[]) => capture(() => app.run([...argv, '--scope', 'acme']))
+      const syncsMade = () => api.requests.filter((request) => request.startsWith('POST ') && request.includes('/syncs')).length
+      expect((await run('channels', 'create', 'issues')).code).toBe(0)
+      // The board has no default for what Jira's events land as: it says so, and the way out is the same command with --raw.
+      const refused = await run('sync', 'issues', 'jira/acme')
+      expect([refused.code, refused.stdout]).toEqual([2, ''])
+      expect(refused.stderr).toContain("Can't sync issues with jira/acme.")
+      expect(refused.stderr).toContain("Nothing says yet what `jira`'s events land as.")
+      expect(refused.stderr).toContain('  vercel board sync issues jira/acme --scope acme --raw')
+      expect(api.managedSyncs.size).toBe(0)
+      const refusedJson = JSON.parse((await run('sync', 'issues', 'jira/acme', '--json')).stderr)
+      expect(refusedJson).toMatchObject({ reason: 'connect_no_default' })
+      // With --raw it runs at once: nobody has to agree, as someone in a Slack channel does.
+      const made = await run('sync', 'issues', 'jira/acme', '--raw')
+      const [, id] = /^syncing (syn_\w+)  issues  jira\/acme --raw\n$/.exec(made.stdout) ?? []
+      expect([made.code, made.stderr, typeof id]).toEqual([0, '', 'string'])
+      expect(api.managedSyncs.get(id!)).toMatchObject({ source: 'connect', connect: { id: 'scl_jira1', raw: true }, state: 'active' })
+      expect((await run('syncs')).stdout).toBe(`${id}  issues  jira/acme --raw\n`)
+      expect(JSON.parse((await run('syncs', '--json')).stdout).syncs).toMatchObject([
+        { id, channel: 'issues', source: 'connect', connect: { connector: 'jira/acme', service: 'jira', raw: true }, state: 'active' },
+      ])
+      // A connector by its ID is the one its name is: the row says its name, and `--json` what was made.
+      const byId = JSON.parse((await run('sync', 'issues', 'scl_tg1', '--raw', '--json')).stdout)
+      expect(byId).toMatchObject({ outcome: 'synced', sync: { channel: 'issues', connect: { connector: 'telegram/bot', service: 'telegram', raw: true } } })
+      // One the team doesn't have, and one the board syncs already: each is the board's refusal, in its words.
+      const before = syncsMade()
+      const unknown = await run('sync', 'issues', 'jira/nope', '--raw')
+      expect([unknown.code, unknown.stdout]).toEqual([1, ''])
+      expect(unknown.stderr).toContain("Can't sync issues with jira/nope.")
+      expect(unknown.stderr).toContain('This team has no connector `jira/nope`.')
+      const twice = await run('sync', 'issues', 'jira/acme', '--raw')
+      expect([twice.code, twice.stdout]).toEqual([1, ''])
+      expect(twice.stderr).toContain('This board already syncs that connector.')
+      expect(api.managedSyncs.size).toBe(2)
+      expect(syncsMade()).toBe(before + 2)
+      // Each option is one source's, and neither is dropped in silence: nothing is asked of the board.
+      const slackRaw = await run('sync', 'issues', 'slack/vercel:#issues', '--raw')
+      expect([slackRaw.code, slackRaw.stdout]).toEqual([2, ''])
+      expect(slackRaw.stderr).toContain("--raw is for a connector's events")
+      const connectorWorkspace = await run('sync', 'issues', 'jira/acme', '--raw', '--workspace', 'acme-corp')
+      expect([connectorWorkspace.code, connectorWorkspace.stdout]).toEqual([2, ''])
+      expect(connectorWorkspace.stderr).toContain('--workspace is for a Slack channel')
+      expect(syncsMade()).toBe(before + 2)
+      // Removing it says what it was.
+      const removed = await run('sync', 'remove', id!)
+      expect([removed.code, removed.stdout]).toEqual([0, `removed ${id}  issues  jira/acme --raw\n`])
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('makes no sync from a source no board runs, and says which it does', async () => {
     const home = await isolated()
     vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
