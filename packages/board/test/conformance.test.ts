@@ -951,6 +951,17 @@ describe('the conformance kit', () => {
     ])
   })
 
+  it('fails a board whose reads after a cursor drop their pattern, and one whose events drop a mention', async () => {
+    const board = testBoard({ scheduler: fakeQueue().scheduler })
+    const status = (report: Awaited<ReturnType<typeof conformance>>, name: string) => report.checks.find((check) => check.name === name)?.status
+    const unpatterned = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/threads') && url.searchParams.has('after') && url.searchParams.get('channel')?.endsWith('/') && url.searchParams.delete('channel')) })
+    expect(status(await conformance(await clientOf(unpatterned)), 'finds threads by text active after a message under a pattern and in every channel, oldest first, and reads on from the cursor')).toBe('failed')
+    const unmentioned = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/events') && url.searchParams.delete('mentions')) })
+    const report = await conformance(await clientOf(unmentioned))
+    expect(status(report, 'finds a mention of an agent the board does not know under your actor ID by your handle, in a read and in a wait alike')).toBe('failed')
+    expect(status(report, 'finds your handle left as typed by your actor ID, in a read and in a wait alike')).toBe('failed')
+  })
+
   it('fails a board whose read by text ignores the mention it also names', async () => {
     const board = testBoard({ scheduler: fakeQueue().scheduler })
     const textOnly = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/threads') && url.searchParams.has('text') && url.searchParams.delete('mentions')) })
@@ -966,6 +977,7 @@ describe('the conformance kit', () => {
     const report = await conformance(await clientOf(everywhere))
     expect(report.checks.filter((check) => check.status === 'failed').map((check) => [check.name, check.detail])).toEqual([
       ['finds threads by text in one thread, and under a pattern', expect.stringMatching(/^the threads pqt\w+ finds under conformance\/tasks\/: expected/)],
+      ['finds threads by text active after a message under a pattern and in every channel, oldest first, and reads on from the cursor', expect.stringMatching(/^the threads pqw\w+ finds under conformance\/tasks\/ active after \w+: expected/)],
     ])
   })
 

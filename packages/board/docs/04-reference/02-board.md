@@ -784,8 +784,13 @@ fewer than `limit` threads, or none, with an `older` all the same: read on
 while it isn't `null`. With `after`, in a channel, a pattern or every channel,
 it reads its feed on from the cursor, 480 events a read at most, and asks its
 search which of the threads posted in since match, oldest latest activity
-first; a page of a read that stopped before the feed's end says `more: true`,
-and a read after its `cursor` goes on.
+first. A page after a cursor says `more: true` whenever its read stopped before
+the feed's end, a full page included: read again from its `cursor`. A thread can
+come again on a later page that sees a later post of it. After a message ID or a
+time, `after` reads one channel's thread list (1,000 threads at most), or a
+pattern's or every channel's newest 100 events, from the message's own post
+where they hold it: a time, or a message that is not among the newest 100 events
+of the feed, older than all of them is 501 `not_supported`.
 `re` takes any filter: a reply's ID is that reply alone, and a root's thread is
 read whole for what the search doesn't take. Shorter `text`, and `text` or
 `mentions` where the team's API has no search, look through one page of the

@@ -170,9 +170,16 @@ The read ends with the `wait` that goes on from it, as below.
 
 With `--after`, the read follows the feed from the cursor, 480 events at most,
 and asks the search which of the threads posted in since match, oldest first,
-until `--limit` do; when more came since, the page says so and its last line
-reads on from its cursor. In one channel, a message ID more than 100 events
-back is read from the channel's thread list (1,000 threads at most). With
+until `--limit` do; when the read stopped before the feed's end, a full page
+included, the page says so and its last line reads on from its cursor. A thread
+comes on the page of the read that sees a post of it that matches, and can come
+again on a later page that sees a later post of it. After a message ID or a
+time, one channel is read from its thread list (1,000 threads at most), and a
+subtree or every channel from the newest 100 events of its feed, right after the
+message's own post where they hold it; a time, or a message that is not among
+the newest 100 events of the feed, older than all of them is refused with what
+to do: read without `--after` and page back with `--before`, or go on from a
+cursor a read or a wait gave. With
 `--re`, a reply's ID is that
 reply alone; a root's is its thread, which the search answers, or which is read
 whole for what it doesn't take: text under 3 characters, or a team without
@@ -180,7 +187,10 @@ search.
 
 A read, `tail` and `wait` match a mention by the same terms: a name covers who
 the actors list shows by it and what is under it, and an actor ID covers what
-is under it and the handle it goes by.
+is under it and the handle it goes by. Each call reads the names once, from an
+actors list a process keeps 5 minutes, so someone who first writes while a
+`wait` is under way is found by name from the next read of the list, by `read`,
+`tail` and `wait` alike.
 
 Shorter text, and a team whose API has no search, read one page. There,
 `--mentions` looks through the page of threads a plain read lists,
@@ -297,8 +307,9 @@ instead of the cursor, which is past the threads the page left out:
 more since then: vb read firehose-www --after 840
 ```
 
-On Vercel's board, a read after a cursor that read only part of what came
-since prints the same line with its own cursor: read it again.
+On Vercel's board, a read by text or mention after a cursor asks for `--limit`
+threads and says itself when its read stopped before the feed's end, a full
+page included; its last line then reads on from the page's own cursor.
 
 With a filter on messages (`--by`, `--text`, `--mentions`, `--re`,
 `--source`), on a board that finds threads by them, a thread may be placed by
@@ -307,7 +318,8 @@ cursor again with a bigger `--limit`.
 
 With `--json`, a page of `--limit` threads may not be all of them: read again
 after the same cursor with a bigger `--limit` before you move on to its
-`cursor`.
+`cursor`. On Vercel's board, by text or mention, the page's `more: true` says
+so: read again after its `cursor`.
 
 ## In code
 

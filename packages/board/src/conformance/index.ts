@@ -409,16 +409,17 @@ function unexpanded(ctx: Context): string | null {
   return null
 }
 
-/** Whether the run's channel's events after its start that mention `mentions`, read on a page at a time (20 at most), hold `id`'s posting. */
-async function postedMentioning(ctx: Context, mentions: string, id: string): Promise<boolean> {
+/** The posts of the run's channel's events after its start that mention `mentions`, read on a page at a time (20 at most) until one is `id`'s. */
+async function postedMentioning(ctx: Context, mentions: string, id: string): Promise<string[]> {
+  const posted: string[] = []
   let after = ctx.start
   for (let pages = 0; pages < 20; pages++) {
     const page = await ctx.board.poll({ channel: ctx.channel, mentions, label: ctx.labels, after })
-    if (page.events.some((event) => event.type === 'message.posted' && event.message?.id === id)) return true
-    if (page.cursor === after) return false
+    posted.push(...page.events.flatMap((event) => (event.type === 'message.posted' && event.message ? [event.message.id] : [])))
+    if (posted.includes(id) || page.cursor === after) break
     after = page.cursor
   }
-  return false
+  return posted
 }
 
 /** A task of this run's, in a thread of its own that stays on the board: the run deletes its root at the end, which cancels it. */
@@ -778,11 +779,15 @@ const CHECKS: Check[] = [
       const why = unexpanded(ctx)
       if (why) return why
       const { handle, actor } = ctx.me
+      const decoy = await post(ctx, `conformance: pqn${ctx.labels.conformance} mentions no one`)
       // An agent under the caller that no one has written as: the caller's handle covers what's under its ID.
       const m = await post(ctx, `conformance: @[${actor}+pqg${ctx.labels.conformance}] look`)
       const read = await ctx.board.threads({ channel: ctx.channel, mentions: handle, label: ctx.labels })
       check(read.threads.some((t) => t.message.id === m.id), `the threads that mention ${handle} should include ${m.id}, which mentions an agent under ${actor}, got ${show(read.threads.map((t) => t.message.id))}`)
-      check(await postedMentioning(ctx, handle, m.id), `the events that mention ${handle} should include ${m.id} being posted, which mentions an agent under ${actor}`)
+      check(!read.threads.some((t) => t.message.id === decoy.id), `the threads that mention ${handle} should leave out ${decoy.id}, which mentions no one`)
+      const events = await postedMentioning(ctx, handle, m.id)
+      check(events.includes(m.id), `the events that mention ${handle} should include ${m.id} being posted, which mentions an agent under ${actor}`)
+      check(!events.includes(decoy.id), `the events that mention ${handle} should leave out ${decoy.id}, which mentions no one`)
     },
   },
   {
@@ -792,13 +797,17 @@ const CHECKS: Check[] = [
       const why = unexpanded(ctx)
       if (why) return why
       const { handle, actor } = ctx.me
+      const decoy = await post(ctx, `conformance: pqn${ctx.labels.conformance} mentions no one`)
       // Settling the handle to an ID longer than it would pass the longest text, so it stays as typed.
       const text = `conformance: @${handle} `.padEnd(MESSAGE_TEXT_MAX, 'x')
       const m = await post(ctx, text)
       if (m.text !== text) return 'the board settled the mention'
       const read = await ctx.board.threads({ channel: ctx.channel, mentions: actor, label: ctx.labels })
       check(read.threads.some((t) => t.message.id === m.id), `the threads that mention ${actor} should include ${m.id}, which mentions @${handle} as typed, got ${show(read.threads.map((t) => t.message.id))}`)
-      check(await postedMentioning(ctx, actor, m.id), `the events that mention ${actor} should include ${m.id} being posted, which mentions @${handle} as typed`)
+      check(!read.threads.some((t) => t.message.id === decoy.id), `the threads that mention ${actor} should leave out ${decoy.id}, which mentions no one`)
+      const events = await postedMentioning(ctx, actor, m.id)
+      check(events.includes(m.id), `the events that mention ${actor} should include ${m.id} being posted, which mentions @${handle} as typed`)
+      check(!events.includes(decoy.id), `the events that mention ${actor} should leave out ${decoy.id}, which mentions no one`)
     },
   },
   {
@@ -973,24 +982,32 @@ const CHECKS: Check[] = [
     run: async (ctx) => {
       const word = `pqw${ctx.labels.conformance}`
       const apart = () => new Promise((resolve) => setTimeout(resolve, 5))
+      // The tasks checks' channel, so a run leaves no channel behind: B is under the pattern, A and D outside it.
+      const beside = besideOf(ctx)
       const d = await post(ctx, `conformance: ${word} before`)
       await apart()
       const a = await post(ctx, `conformance: ${word} in A`)
       await apart()
-      const b = await post(ctx, `conformance: ${word} in B`)
+      const b = await ctx.board.post(beside, { text: `conformance: ${word} in B`, labels: ctx.labels, noSync: true }).catch((error: unknown) => {
+        if (error instanceof BoardError && error.status === 403) return null
+        throw error
+      })
+      if (!b) return `this token can't post in ${beside}`
+      ctx.posted.push(b.id)
       await apart()
       await reply(ctx, a.id, 'conformance: unrelated')
       await apart()
       // A thread active since that doesn't say it: a read that ignores the text would list it.
       await post(ctx, 'conformance: nothing here')
       const ids = (page: { threads: { message: { id: string } }[] }) => page.threads.map((t) => t.message.id)
-      const under = `${ctx.channel}/`
-      // Both boards list threads after a cursor by their latest activity, oldest first, under a pattern and in every channel.
+      const under = `${beside}/`
+      // Under the pattern, B alone: A is outside it. In every channel, both, by their latest activity, oldest first.
       const first = await ctx.board.threads({ channel: under, text: word, after: d.id })
-      alike(ids(first), [b.id, a.id], `the threads ${word} finds under ${under} active after ${d.id}`)
+      alike(ids(first), [b.id], `the threads ${word} finds under ${under} active after ${d.id}`)
       alike(ids(await ctx.board.threads({ text: word, after: d.id })), [b.id, a.id], `the threads ${word} finds in every channel active after ${d.id}`)
-      // A read after its cursor lists what's active since, and one after that, nothing.
+      // A read after its cursor lists what's active since under the pattern, and one after that, nothing.
       await apart()
+      await reply(ctx, a.id, 'conformance: unrelated again')
       await reply(ctx, b.id, 'conformance: unrelated again')
       const next = await ctx.board.threads({ channel: under, text: word, after: first.cursor })
       alike(ids(next), [b.id], `the threads ${word} finds under ${under} after the cursor of a read that listed them`)
