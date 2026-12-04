@@ -216,6 +216,9 @@ describe('vb inbox', () => {
     // Only what narrowed it goes. A flag takes no value with it, so whose inbox it is stays, wherever it was typed.
     for (const typed of [['--unread', '--as', 'claude'], ['--as', 'claude', '--snoozed'], ['--read', '--label', 'kind=none', '--as', 'claude']])
       expect(said(await vb(['inbox', ...typed])).split('\n').at(-1)).toMatch(/^new since then: vb inbox --as claude --wait 30m --after \d+$/)
+    // However the limit was typed, it goes with its value: a wait takes none.
+    for (const typed of [['-n5'], ['--limit=5'], ['-n', '5'], ['--limit', '5']])
+      expect(said(await vb(['inbox', '--read', '--label', 'kind=none', ...typed])).split('\n').at(-1)).toMatch(/^new since then: vb inbox --wait 30m --after \d+$/)
     // What arrives after the list and before the wait is the wait's.
     const second = await adaPosts('inbox-next', `second for @[${JULIAN}]`)
     const waited = said(await vb(list[2]!.slice('new since then: vb '.length).split(' '))).split('\n')

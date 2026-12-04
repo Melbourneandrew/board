@@ -66,9 +66,12 @@ const valueOf = (option: string, arg: string): boolean => {
   return declared?.type !== 'boolean' && !(declared?.optionalValue && arg.startsWith('-'))
 }
 
+/** Whether `arg` is the short `option` with its value on it, as `-n5` is `-n 5`. */
+const attached = (option: string, arg: string): boolean => /^-[^-]$/.test(option) && arg.length > 2 && arg.startsWith(option)
+
 /** A command line without `options` and their values: what follows one that took no value stays. */
 const without = (argv: string[], ...options: string[]): string[] =>
-  argv.filter((arg, at) => !options.some((option) => arg === option || arg.startsWith(`${option}=`) || (argv[at - 1] === option && valueOf(option, arg))))
+  argv.filter((arg, at) => !options.some((option) => arg === option || arg.startsWith(`${option}=`) || attached(option, arg) || (argv[at - 1] === option && valueOf(option, arg))))
 
 /**
  * This run's command line without `options`, with `extra` in their place: both before any `--`,
