@@ -26,7 +26,7 @@ afterAll(() => {
   vi.unstubAllEnvs()
 })
 
-type Message = { id: string; text: string; re: string | null; by: { actor: string }; author: { name: string } | null; attachments: { id: string; name: string; type: string }[]; blocks: unknown[] }
+type Message = { id: string; text: string; re: string | null; by: { actor: string }; author: { name: string; handle: string } | null; attachments: { id: string; name: string; type: string }[]; blocks: unknown[] }
 
 async function setup(sync: SyncFn<ConnectEvent> = into('issues'), name = 'jira/acme', key = 'jira', options: ConnectOptions = {}) {
   const board = testBoard({ sync: { [key]: connector(name, sync, options) } })
@@ -57,7 +57,7 @@ it("lands an event Connect forwards as a message by the connector, whose text is
   expect((await forward(created, { id: 'evt_1', type: 'jira:issue_created' })).status).toBe(200)
   await vi.waitFor(async () => expect(await read()).toHaveLength(1))
   const [message] = await read()
-  expect([message!.text, message!.re, message!.author?.name]).toEqual(['jira:issue_created', null, 'jira/acme'])
+  expect([message!.text, message!.re, message!.author?.name, message!.author?.handle]).toEqual(['jira:issue_created', null, 'jira/acme', 'acme'])
   expect([message!.attachments, message!.blocks]).toEqual([[], []])
 })
 
