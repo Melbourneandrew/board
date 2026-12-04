@@ -119,16 +119,16 @@ describe('vb inbox', () => {
     expect(said(await vb(['inbox', 'follows']))).toBe('following nothing')
   })
 
-  it('says where the rest of what you follow is when a page of it holds none', async () => {
-    // Two threads Julian posted in, the newer one left since: a page of one holds nothing, and isn't the last.
-    const kept = await adaPosts('inbox-pages', 'one')
-    const left = await adaPosts('inbox-pages', 'two')
-    for (const id of [kept, left]) said(await vb(['reply', id, 'here']))
-    said(await vb(['inbox', 'unfollow', left]))
-    const first = said(await vb(['inbox', 'follows', '--limit', '1']))
-    expect(first).toMatch(/^\(more not shown: vb inbox follows --limit 1 --before \S+\)$/)
-    const before = first.match(/--before (\S+)\)$/)![1]!
-    expect(said(await vb(['inbox', 'follows', '--limit', '1', '--before', before]))).toBe(`#${kept}  posted`)
+  it('lists the threads you follow a page at a time, the one followed last first, with the command for the rest', async () => {
+    // Two threads Julian posted in, one after the other.
+    const one = await adaPosts('inbox-pages', 'one')
+    const two = await adaPosts('inbox-pages', 'two')
+    for (const id of [one, two]) said(await vb(['reply', id, 'here']))
+    const first = said(await vb(['inbox', 'follows', '--limit', '1'])).split('\n')
+    expect(first).toEqual([`#${two}  posted`, expect.stringMatching(/^\(more not shown: vb inbox follows --limit 1 --before \S+\)$/)])
+    // The command it printed lists the page before, which is the last.
+    expect(said(await vb(first[1]!.slice('(more not shown: vb '.length, -1).split(' ')))).toBe(`#${one}  posted`)
+    said(await vb(['inbox', 'unfollow', two]))
   })
 
   it('reads the inbox of the profile it runs as: an agent’s is its own, and yours holds none of it', async () => {

@@ -970,7 +970,7 @@ claude's. See [Inbox](../01-board/12-inbox.md).
 | `inbox unsnooze` | brings a snoozed item back | `unsnoozed 790` |
 | `inbox follow` | follows a channel, a path prefix (`www/`), or a thread by any message of it | `following dev` |
 | `inbox unfollow` | stops following it | `unfollowed dev`, or `not following dev` |
-| `inbox follows` | lists your channels, then your threads, the one last active first | a row each: `dev  asked`, `#812  posted` |
+| `inbox follows` | lists your channels, then your threads, the one followed last first | a row each: `dev  asked`, `#812  posted` |
 
 - **An ID names one item:** a reply's own, when you added it by itself, and
   its thread's otherwise. A thread's first message is never one by itself.
