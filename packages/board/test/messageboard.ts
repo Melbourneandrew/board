@@ -352,6 +352,8 @@ type Shared = {
   search: boolean
   /** Messages the search doesn't have yet, by ID, as Vercel's index trails its table: a test adds one, and deletes it once the index has caught up. */
   unindexed: Set<string>
+  /** Messages a feed read with `include=message` leaves out, as Vercel's API does for one it can't show the caller now: a test adds one. */
+  unshown: Set<string>
   boardFeedNarrowed: boolean
   /** A schema the team has, by its ID: a built-in, or one it registered. */
   schemaOf: (id: string) => Record<string, unknown> | undefined
@@ -467,7 +469,7 @@ function fakeBoard(shared: Shared, boardId: string) {
 
   /** A change as a read of a feed answers it: under its own cursor, with its message as it is now when asked for. */
   function changeShown(url: URL, change: Change, cursor: string) {
-    const message = url.searchParams.get('include') === 'message' && change.messageId ? messageNamed(change.messageId) : undefined
+    const message = url.searchParams.get('include') === 'message' && change.messageId && !shared.unshown.has(change.messageId) ? messageNamed(change.messageId) : undefined
     return { ...change, channel: channelNameOf(change), cursor, ...(message ? { currentMessage: show(message) } : {}) }
   }
 
@@ -510,7 +512,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     const taken = log.slice(from, from + shared.feedStretch)
     const events = taken.flatMap((change, i) => {
       if (!within(change)) return []
-      const message = include && change.messageId ? messageNamed(change.messageId) : undefined
+      const message = include && change.messageId && !shared.unshown.has(change.messageId) ? messageNamed(change.messageId) : undefined
       return [{ ...change, channel: channelNameOf(change), cursor: at(from + i + 1), ...(message ? { currentMessage: show(message) } : {}) }]
     })
     return { events, cursor: at(from + taken.length), caughtUp: from + taken.length >= log.length }
@@ -2551,7 +2553,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       const events = feed()
         .slice(from, from + 48)
         .map((change, i) => {
-          const message = include && change.messageId ? messageNamed(change.messageId) : undefined
+          const message = include && change.messageId && !shared.unshown.has(change.messageId) ? messageNamed(change.messageId) : undefined
           return { ...change, channel: channelNameOf(change), cursor: cursorAt(channelId, from + i + 1), ...(message ? { currentMessage: show(message) } : {}) }
         })
       return { events, cursor: cursorAt(channelId, from + events.length), caughtUp: from + events.length >= feed().length }
@@ -2957,6 +2959,7 @@ export function fakeMessageboard(
     tasks: options.tasks ?? true,
     search: options.search ?? true,
     unindexed: new Set(),
+    unshown: new Set(),
     boardFeedNarrowed: options.boardFeedNarrowed ?? false,
     schemaOf: (id) => (BUILT_IN_SCHEMAS.find((row) => row.id === id) ?? schemas.kept.get(id))?.schema,
   }
@@ -3113,6 +3116,8 @@ export function fakeMessageboard(
     requests,
     /** Messages the search doesn't have yet, by ID: add one to hold it out of every search, as an index that hasn't caught up does. */
     unindexed: shared.unindexed,
+    /** Messages a feed read with include=message leaves out: add one to hold its message out of every feed's events. */
+    unshown: shared.unshown,
     /** Expires every event of the default board's feeds at or before `at`, as Vercel's API does after 30 days. */
     expireBefore: general.data.expireBefore,
     /** How many reads of a channel's feed it took, not counting any it refused for a parameter it doesn't know. */

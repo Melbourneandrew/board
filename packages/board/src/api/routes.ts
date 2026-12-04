@@ -1217,8 +1217,8 @@ export type ThreadsPage = {
    */
   scanned?: number
   /**
-   * Set by a board that answers a read after a cursor from a bounded read of its feed (Vercel's), when that read stopped
-   * before the feed's end: more may have come since, and a read after `cursor` goes on from where this one got to.
+   * Set by a board that answers a read after a cursor from a bounded read of its feed (Vercel's), whenever that read
+   * stopped before the feed's end, a full page included: more may have come since, and a read after `cursor` goes on from where this one got to.
    */
   more?: true
 }
