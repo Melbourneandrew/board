@@ -1684,11 +1684,11 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // A read of one channel's threads as they are is the one a board pages back, by the `older` its page answers:
       // it's asked for the page as shown, so that `older` goes on from the last thread listed.
       // So is one by mentions or text, which Vercel's board answers without its search from that page, and there one
-      // its search answers: text of 3 or more characters, with any filter but mentions and after. A page of that can be
-      // short of its limit, or empty, with more after it.
+      // its search answers: text of 3 or more characters, or mentions, before a cursor. A page of that can be short of
+      // its limit, or empty, with more after it.
       const keys = Object.keys(filters())
-      const searched =
-        flags.text !== undefined && [...flags.text].length >= 3 && keys.every((key) => key !== 'mentions' && key !== 'after') && (await teamBoard())
+      const content = flags.text !== undefined ? [...flags.text].length >= 3 : keys.includes('mentions')
+      const searched = content && !keys.includes('after') && (await teamBoard())
       const paged = searched || (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text'))
       // Otherwise one thread more than asked for, where a read lists that many, tells whether the page is all of
       // them. Not for --json, which is the board's page as it answered.

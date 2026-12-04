@@ -729,9 +729,9 @@ describe('the embedded CLI', () => {
     }
   })
 
-  it("finds what mentions you on Vercel's board in one page of a channel's threads, says how far it looked, and waits on from there", async () => {
+  it("finds what mentions you on a team's board without search in one page of a channel's threads, says how far it looked, and waits on from there", async () => {
     const home = await isolated()
-    const api = fakeMessageboard({ slug: 'acme', inlineThreadMessages: true, inlineActors: true })
+    const api = fakeMessageboard({ slug: 'acme', search: false, inlineThreadMessages: true, inlineActors: true })
     const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
     const asked = await val.post('dev', { text: '@julian/claude what is the cache key?' })
     for (let n = 0; n < 3; n++) await val.post('dev', { text: `noise ${n}` })
@@ -752,8 +752,9 @@ describe('the embedded CLI', () => {
       expect(read).toMatchObject({ code: 0, stderr: '' })
       expect(read.stdout).toContain('dev · 0 threads')
       expect(read.stdout).toContain('(looked through 2 threads, at the first and latest message of each: a match under a newer reply is not found)')
-      // No more requests than a plain read and who `me` is.
-      expect(reads().length).toBeLessThanOrEqual(plain + 1)
+      // No more reads than a plain one, who `me` is, and the channel's head the search took first: a process asks the
+      // search once, and its 404 says the team has none.
+      expect(reads().length).toBeLessThanOrEqual(plain + 2)
       const older = /\(older not shown: vercel board (.+)\)/.exec(read.stdout)
       expect(older?.[1]).toMatch(/^read dev --mentions --limit 2 --scope acme --as claude --before \S+$/)
       read = await run(older![1]!.split(' ').filter((word, at, all) => !['--scope', '--as'].includes(word) && !['--scope', '--as'].includes(all[at - 1]!)))
@@ -1477,7 +1478,7 @@ describe('the embedded CLI', () => {
         ['vb', 'channels', '--scope', 'acme'],
         ['vb', 'read', '<CHANNEL>', '--scope', 'acme', '--json'],
       ])
-      expect(await next('read', 'dev/', '--mentions', '--scope', 'acme')).toEqual([
+      expect(await next('read', 'dev/', '--scope', 'acme')).toEqual([
         ['vb', 'channels', 'dev/', '--scope', 'acme'],
         ['vb', 'read', '<CHANNEL>', '--scope', 'acme', '--json'],
       ])

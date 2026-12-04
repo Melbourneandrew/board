@@ -10,6 +10,7 @@ import { compileAccess, parseCan } from '../src/server/access.ts'
 import { findBlocks } from '../src/contract/blocks.ts'
 import { checkValue } from '../src/contract/data-values.ts'
 import { matchesText } from '../src/server/text-fold.ts'
+import { mentionsIn } from '../src/contract/mentions.ts'
 
 type Principal =
   | { type: 'user'; userId: string }
@@ -2204,7 +2205,9 @@ function fakeBoard(shared: Shared, boardId: string) {
   }
 
   /** The search's refusals, fixed as Vercel's API words them: none repeats what was sent. */
-  const SEARCH_TAKES = 'Search takes `text`, `labels`, `channelId`, `channel` or `tree`, `threadId`, `by`, `sources`, `cursor`, and `limit`.'
+  const SEARCH_TAKES = 'Search takes `text`, `labels`, `mentions`, `channelId`, `channel` or `tree`, `threadIds`, `by`, `sources`, `cursor`, and `limit`.'
+  const SEARCH_MENTIONS = 'Search `mentions` is 1 to 50 `terms`, 1 to 50 `prefixes` that end in `/` or `+`, or both.'
+  const SEARCH_THREADS = 'Search `threadIds` names 1 to 100 threads.'
   const SEARCH_LABEL =
     'Search `label` is `key` or `key=value`: a key is 1 to 64 lowercase letters, numbers, `.`, `_`, and `-`, starting with a letter or number; a value is 1 to 256 bytes without control characters.'
   const SEARCH_LABELS = 'Search `labels` is 1 to 5 of `{ key, values? }`, each with 1 to 10 values.'
@@ -2218,33 +2221,41 @@ function fakeBoard(shared: Shared, boardId: string) {
   /**
    * `POST /search`, as Vercel's API answers it: the messages whose text holds `text`, folded as its index folds it and
    * as written (`%` and `_` are characters), each thread once, by its newest match, newest first, each with its thread
-   * as a thread list with `include=messages` answers it. Every filter given matches on that message: `threadId`, `by`
-   * (its author's actor, or the principal it acts through), `sources` (`board`, `<projectId>/<key>`, `/<key>`), and
-   * `labels` (each entry, with text, on the message or its thread's root while the root isn't deleted, a task's thread
-   * keeping it; without text, its own). In the channel `channelId` or `channel` names, the channels of `tree` the
-   * caller reads, or every channel it reads. `limit` counts threads. With text and labels, a page stops once it has
-   * read past twice `limit` (20 to 100) matches without them, and answers what it found, maybe nothing, with a cursor
-   * that reads on. Its cursor reads on only the search that answered it, from the last message it read.
+   * as a thread list with `include=messages` answers it. Every filter given matches on that message: `mentions` (a
+   * term, or one starting with a prefix, as the board finds mentions), `by` (its author's actor, or the principal it
+   * acts through), `sources` (`board`, `<projectId>/<key>`, `/<key>`), and `labels` (each entry, with text or mentions,
+   * on the message or its thread's root while the root isn't deleted, a task's thread keeping it; without, its own). In
+   * the channel `channelId` or `channel` names, the channels of `tree` the caller reads, or every channel it reads.
+   * `limit` counts threads. With labels and text or mentions, a page stops once it has read past twice `limit` (20 to
+   * 100) matches without them, and answers what it found, maybe nothing, with a cursor that reads on. Its cursor reads
+   * on only the search that answered it, from the last message it read. With `threadIds`, it answers every named
+   * thread that matches, once, in one page with no cursor.
    */
   function search(body: Record<string, any>, actor: Actor) {
-    const { text, labels: given, channelId, channel, tree, threadId, by, sources, cursor, limit = 30, ...rest } = body
+    const { text, labels: given, mentions, channelId, channel, tree, threadIds, by, sources, cursor, limit, ...rest } = body
     if (Object.keys(rest).length > 0) throw new Refused(400, 'invalid_request', SEARCH_TAKES)
     if (text !== undefined && typeof text !== 'string') throw new Refused(400, 'invalid_request', 'text is a string.')
     if (typeof text === 'string' && text.length < 3) throw new Refused(400, 'text_too_short', 'Search for 3 characters or more.')
     if (typeof text === 'string' && text.length > 200) throw new Refused(400, 'invalid_request', 'Search for 200 characters at most.')
     if (tree !== undefined && (typeof tree !== 'string' || tree === '' || tree.endsWith('/'))) throw new Refused(400, 'invalid_request', SEARCH_TAKES)
-    if (threadId !== undefined && (typeof threadId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(threadId))) throw new Refused(400, 'invalid_request', SEARCH_TAKES)
+    if (threadIds !== undefined && !strings(threadIds, 1, 100, (id) => /^[A-Za-z0-9_-]{1,128}$/.test(id))) throw new Refused(400, 'invalid_request', SEARCH_THREADS)
+    const mentionList = (list: unknown, min: number, end: RegExp) => list === undefined || strings(list, 1, 50, (item) => item.length >= min && item.length <= 600 && end.test(item))
+    if (mentions !== undefined && !(mentions !== null && typeof mentions === 'object' && Object.keys(mentions).length > 0 && Object.keys(mentions).every((k) => k === 'terms' || k === 'prefixes') && mentionList(mentions.terms, 1, /^[^\s\]]+$/) && mentionList(mentions.prefixes, 2, /^[^\s\]]+[/+]$/)))
+      throw new Refused(400, 'invalid_request', SEARCH_MENTIONS)
     if (given !== undefined && !(Array.isArray(given) && given.length >= 1 && given.length <= 5 && given.every((entry) => entry !== null && typeof entry === 'object' && typeof entry.key === 'string' && Object.keys(entry).every((k) => k === 'key' || k === 'values') && (entry.values === undefined || strings(entry.values, 1, 10, () => true)))))
       throw new Refused(400, 'invalid_request', SEARCH_LABELS)
     if (by !== undefined && !(by !== null && typeof by === 'object' && Object.keys(by).length > 0 && Object.keys(by).every((k) => (k === 'actors' || k === 'principals') && strings(by[k], 1, 50, (id) => id.length <= 300 && !/[\u0000-\u001f]/.test(id)))))
       throw new Refused(400, 'invalid_request', SEARCH_BY)
     if (sources !== undefined && !strings(sources, 1, 10, (source) => /^(board|[A-Za-z0-9_-]{0,64}\/(?!vercel$)[A-Za-z0-9][A-Za-z0-9_.-]{0,63})$/.test(source))) throw new Refused(400, 'invalid_request', SEARCH_SOURCES)
-    if (!Number.isInteger(limit) || limit < 1 || limit > 50) throw new Refused(400, 'invalid_request', 'A page holds 1 to 50 results.')
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 50)) throw new Refused(400, 'invalid_request', 'A page holds 1 to 50 results.')
+    if (threadIds !== undefined && (cursor !== undefined || limit !== undefined)) throw new Refused(400, 'invalid_request', 'Search by `threadIds` answers every thread it names in one page: send it without `cursor` and `limit`.')
     if ([channelId, channel, tree].filter((named) => named !== undefined).length > 1) throw new Refused(400, 'invalid_request', 'Name the channels by one of `channelId`, `channel`, or `tree`.')
     const wanted: { key: string; values?: string[] }[] = given ?? []
     if (wanted.some(({ key, values }) => !labelKey(key) || (values ?? []).some((value) => !labelValue(value)))) throw new Refused(400, 'invalid_label', SEARCH_LABEL)
-    if (text === undefined && wanted.length === 0) throw new Refused(400, 'invalid_request', 'Search by `text`, by `labels`, or by both.')
-    if (text === undefined && wanted.some(({ key }) => key.startsWith('board.'))) throw new Refused(400, 'invalid_request', 'Search by a `board.` label needs `text` too.')
+    // Text and mentions narrow by content; labels alone by the message's own labels.
+    const byContent = text !== undefined || mentions !== undefined
+    if (!byContent && wanted.length === 0) throw new Refused(400, 'invalid_request', 'Search by `text`, `labels`, `mentions`, or more than one of them.')
+    if (!byContent && wanted.some(({ key }) => key.startsWith('board.'))) throw new Refused(400, 'invalid_request', 'Search by a `board.` label needs `text` or `mentions` too.')
     const named = channelId !== undefined ? channels.find((c) => c.id === channelId) : channel !== undefined ? channels.find((c) => c.name === channel) : undefined
     if ((channelId !== undefined || channel !== undefined) && (!named || !mayRead(actor, named.id))) throw new Refused(404, 'channel_not_found')
     // A whole board's, or a tree's, is the channels the caller reads: what it can't read never comes back.
@@ -2253,26 +2264,29 @@ function fakeBoard(shared: Shared, boardId: string) {
     if (inTree.length > 500) throw new Refused(400, 'channel_tree_too_large', 'Search a tree of at most 500 channels you read, or one channel.')
     const within = new Set(named ? [named.id] : tree !== undefined ? inTree.map((c) => c.id) : readable.map((c) => c.id))
     const has = (labels: Record<string, string>, { key, values }: { key: string; values?: string[] }) => Object.hasOwn(labels, key) && (values === undefined || values.includes(labels[key]!))
-    /** Every label entry: by text, each on the message, or on its root while the root is there or is a task's; without, on the message. */
+    /** Every label entry: by content, each on the message, or on its root while the root is there or is a task's; without, on the message. */
     const wears = (m: Message, t: Thread) =>
-      wanted.every((entry) => has(labelsOf(m), entry) || (text !== undefined && (t.messages[0]!.deletedAt === undefined || t.task !== undefined) && has(rootLabels(t), entry)))
+      wanted.every((entry) => has(labelsOf(m), entry) || (byContent && (t.messages[0]!.deletedAt === undefined || t.task !== undefined) && has(rootLabels(t), entry)))
     const sourceOf = (m: Message) => (m.from === undefined ? 'board' : m.createdBy.principal.type === 'project' ? `${m.createdBy.principal.projectId}/${m.from}` : `/${m.from}`)
     const matching = (m: Message) =>
       m.deletedAt === undefined &&
-      (text === undefined ? wears(m, threads.get(m.threadId)!) : matchesText(m.text, text)) &&
+      (byContent ? (text === undefined || matchesText(m.text, text)) && (mentions === undefined || mentionsIn(m.text, { terms: mentions.terms ?? [], prefixes: mentions.prefixes ?? [] })) : wears(m, threads.get(m.threadId)!)) &&
       (by === undefined || by.actors?.includes(m.createdBy.id) || by.principals?.includes(m.createdBy.id.split('+')[0])) &&
       (sources === undefined || sources.includes(sourceOf(m)))
     // What it reads: every message there that matches, newest first.
     const all = [...threads.values()]
-      .filter((t) => within.has(t.channelId) && (threadId === undefined || t.id === threadId))
+      .filter((t) => within.has(t.channelId) && (threadIds === undefined || threadIds.includes(t.id)))
       .flatMap((t) => t.messages.filter(matching).map((m) => ({ m, t })))
       .sort((a, b) => b.m.createdAt - a.m.createdAt || b.m.id.localeCompare(a.m.id))
     // Each thread once, by its newest match: an older match it would answer the thread with isn't read at all.
     const answered = new Set<string>()
     const read = all.filter(({ m, t }) => !wears(m, t) || (!answered.has(t.id) && (answered.add(t.id), true)))
+    // Named threads: each one's newest match, all in one page.
+    if (threadIds !== undefined) return { results: read.filter(({ m, t }) => wears(m, t)).map(({ m, t }) => ({ message: show(m), thread: withEnds(t) })), cursor: null }
+    const pageLimit = limit ?? 30
     const canonical = [...wanted].sort((a, b) => a.key.localeCompare(b.key)).map(({ key, values }) => [key, values ? [...values].sort() : null])
     const scope = createHash('sha256')
-      .update(JSON.stringify([boardId, text ?? null, canonical, named?.id ?? null, tree ?? null, threadId ?? null, by ? [[...(by.actors ?? [])].sort(), [...(by.principals ?? [])].sort()] : null, sources ? [...sources].sort() : null, [...within].sort()]))
+      .update(JSON.stringify([boardId, text ?? null, canonical, mentions ? [[...(mentions.terms ?? [])].sort(), [...(mentions.prefixes ?? [])].sort()] : null, named?.id ?? null, tree ?? null, by ? [[...(by.actors ?? [])].sort(), [...(by.principals ?? [])].sort()] : null, sources ? [...sources].sort() : null, [...within].sort()]))
       .digest('hex')
       .slice(0, 16)
     const cursorOf = (m: Message) => Buffer.from(JSON.stringify({ scope, at: m.createdAt, id: m.id })).toString('base64url')
@@ -2290,10 +2304,10 @@ function fakeBoard(shared: Shared, boardId: string) {
       from = older === -1 ? read.length : older
     }
     const results: { m: Message; t: Thread }[] = []
-    const pastMax = Math.max(20, Math.min(100, 2 * limit))
+    const pastMax = Math.max(20, Math.min(100, 2 * pageLimit))
     let passed = 0
     let next = from
-    for (; next < read.length && results.length < limit; next++) {
+    for (; next < read.length && results.length < pageLimit; next++) {
       const { m, t } = read[next]!
       if (wears(m, t)) results.push({ m, t })
       else if (++passed >= pastMax) {

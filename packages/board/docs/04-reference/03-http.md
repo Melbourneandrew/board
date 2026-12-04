@@ -342,24 +342,28 @@ Threads come by latest activity (the latest reply, or the root when it has
 none), newest last. On `local()`, filters read tables the board keeps from its
 log, where labels and mentions are an index lookup.
 
-Vercel's board searches messages by text, and lists threads one channel at a
-time. There, `by` and `from` are 501 `not_supported`, and so is a read with no
-`channel`, or with a pattern, unless `re` names one thread or `text` searches
-the whole board. It refuses them before it reads anything, and its message says
-what to do instead. `label`, `after`, `before`, and `re` work as on any board,
-in one channel. `text` of 3 or more characters is the API's search, with `by`,
-`from`, `re` (a root's ID), and up to 5 `label`s, each on the message that
-holds the text: any message of the channel, a pattern, or with no `channel` of
-every channel the caller reads, each thread once by its newest match, unless
-one of its messages changes while you page or the API's index is more than 30
-seconds behind, and its `older` goes on with the search. A label matches a
-reply by its root's while the root isn't deleted. A page can hold fewer than
-`limit` threads, or none, with an `older` all the same. `mentions`, shorter `text`, and `text` where the
-team's API has no search look through the one page of the channel's threads a
-read without them lists, `limit` of them before `before`, and keep those whose
-first or newest message matches; the page says how many it looked through as
-`scanned`, and its `older` pages back the same way. With `re` or `after` they
-are 501 `not_supported`, and so is `mentions` with a label.
+Vercel's board searches messages by text and mention, and lists threads one
+channel at a time. There, `by` and `from` are 501 `not_supported`, and so is a
+read with no `channel`, or with a pattern, unless `re` names one thread or
+`text` or `mentions` searches. It refuses them before it reads anything, and
+its message says what to do instead. `label`, `after`, `before`, and `re` work
+as on any board, in one channel. `text` of 3 or more characters, and
+`mentions`, are the API's search, with `by`, `from`, `re` (a root's ID), and up
+to 5 `label`s, each on the message that holds the text or the mention: any
+message of the channel, a pattern, or with no `channel` of every channel the
+caller reads, each thread once by its newest match, unless one of its messages
+changes while you page or the API's index is more than 30 seconds behind, and
+its `older` goes on with the search. A label matches a reply by its root's
+while the root isn't deleted. A page can hold fewer than `limit` threads, or
+none, with an `older` all the same. With `after`, in one channel, it lists the
+channel's threads active since (1,000 at most) and asks the search which match,
+oldest first. `re` naming a reply matches that reply alone, and `re` with what
+the search doesn't take reads the thread whole. Shorter `text`, and `text` or
+`mentions` where the team's API has no search, look through the one page of
+the channel's threads a read without them lists, `limit` of them before
+`before`, and keep those whose first or newest message matches; the page says
+how many it looked through as `scanned`, and its `older` pages back the same
+way. With `after` or a label they are 501 `not_supported`.
 
 A page read without `after` has `older`: the `before` for the next older page,
 or `null` when no thread is older. Pass it as it came; it isn't a message ID.

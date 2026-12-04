@@ -5,7 +5,7 @@ import { sha256 } from '../client/ids.ts'
 import { IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, RemoteWatcherId, TASK_LABEL, type Attachment, type Author, type Labels, type TaskState } from '../contract/schemas.ts'
 import type { ExternalAuthor, Link, Origin } from '../contract/external.ts'
 import { blocksIn } from '../contract/blocks.ts'
-import { mentionTerm, mentionTerms, meTerms, replaceMentions } from '../contract/mentions.ts'
+import { mentionsIn, mentionTerm, mentionTerms, meTerms, replaceMentions, type MentionMatch } from '../contract/mentions.ts'
 import { actorParts, importedHandle, platformProfile, underPrincipal, type Via } from '../contract/profiles.ts'
 import { VERSION } from '../version.ts'
 import { compileAccess, parseCan, parsePattern, PERMISSIONS, type AccessSummary, type Permission } from './access.ts'
@@ -374,6 +374,11 @@ const SEARCH_TEXT_MIN = 3
 const SEARCH_PAGE_MAX = 50
 const SEARCH_LABELS_MAX = 5
 const SEARCH_LABEL_VALUES_MAX = 10
+/** The most terms, and prefixes, a search's mentions take, and the longest of either. */
+const SEARCH_MENTIONS_MAX = 50
+const SEARCH_MENTION_MAX = 600
+/** The most pages of a channel's threads a read by text or mention after a cursor lists: 1,000 threads. */
+const AFTER_PAGES_MAX = 10
 /** What starts an `older` that goes on with a search: the API's own cursor follows it. */
 const SEARCH_OLDER = 's1.'
 /** The most recent inbox events the API lists at once. */
@@ -1879,27 +1884,31 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     return (actor) => named.has(actor.id) || named.has(principalId(actor)) || (actor.profile !== undefined && !actor.profile.platform && named.has(actor.profile.name))
   }
 
+  /**
+   * What `find` finds for `handle` in the actors list, as fresh as names are kept: someone new since the list was read
+   * is found by one read again. A value no fresh read had (a profile name, an ID, a typo) isn't read again for it until
+   * names are read anyway.
+   */
+  async function lookUp<T>(who: Who, handle: string, find: (views: Map<string, ApiActorView>, names: Map<string, string>) => T[]): Promise<T[]> {
+    const finding = async (read: { views: Promise<Map<string, ApiActorView>> }) => find(await read.views, await namesIn(read))
+    const { list, unhandled } = namesOf(who)
+    const kept = list && Date.now() - list.at <= NAMES_FRESH_MS ? list : null
+    let found = await finding(kept ?? readNames(who))
+    const missed = unhandled.get(handle)
+    if (found.length === 0 && kept && !(missed !== undefined && Date.now() - missed <= NAMES_FRESH_MS)) found = await finding(readNames(who))
+    if (found.length === 0) {
+      if (unhandled.size >= 1000) unhandled.clear()
+      if (!kept || missed === undefined || Date.now() - missed > NAMES_FRESH_MS) unhandled.set(handle, Date.now())
+    }
+    return found
+  }
+
   /** The actors and principals a `--by` value other than `me` names, by their IDs, and the value itself, which may be a profile name. */
   async function idsBy(who: Who, by: string): Promise<Set<string>> {
     const named = new Set([by])
     if (!by.startsWith('vercel:')) {
       const handle = by.toLowerCase()
-      const find = async (read: { views: Promise<Map<string, ApiActorView>> }) => {
-        const views = await read.views
-        return [...goingBy(views, await namesIn(read), handle), ...personBy(views, handle)]
-      }
-      const { list, unhandled } = namesOf(who)
-      const kept = list && Date.now() - list.at <= NAMES_FRESH_MS ? list : null
-      let ids = await find(kept ?? readNames(who))
-      // Someone new since the list was read: one read again finds them. A value no fresh read had
-      // (a profile name, an ID, a typo) isn't read again for it until names are read anyway.
-      const missed = unhandled.get(handle)
-      if (ids.length === 0 && kept && !(missed !== undefined && Date.now() - missed <= NAMES_FRESH_MS)) ids = await find(readNames(who))
-      if (ids.length === 0) {
-        if (unhandled.size >= 1000) unhandled.clear()
-        if (!kept || missed === undefined || Date.now() - missed > NAMES_FRESH_MS) unhandled.set(handle, Date.now())
-      }
-      for (const id of ids) named.add(id)
+      for (const id of await lookUp(who, handle, (views, names) => [...goingBy(views, names, handle), ...personBy(views, handle)])) named.add(id)
     }
     return named
   }
@@ -1938,8 +1947,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * actor ID, as the API names them. Anyone else is the name as written and what's under it: a
    * person's agents (`@julian/claude`), a project's imports. A mention board() settled to an actor's
    * ID (`@[vercel:user:u_jb+claude]`) matches by that actor's handle, as the API names them, asked
-   * for by ID; one the API doesn't name matches by its ID alone. The API keeps no mentions, so this
-   * reads them from the text of each message a read covers.
+   * for by ID; one the API doesn't name matches by its ID alone. This is `tail` and `wait`'s rule: it reads
+   * mentions from the text of each change they check. A read takes `mentionMatchOf`'s.
    */
   async function mentionsOf(who: Who, value: string | undefined): Promise<Mentioned | undefined> {
     if (value === undefined) return undefined
@@ -1979,12 +1988,58 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     })
   }
 
+  /**
+   * What `--mentions` matches on a read, as the API's search takes it, once for the read: `me` as the caller's ID and
+   * handle; an actor ID and what is under it (`<id>+`); a name as written and what is under it (`<name>/`), with each
+   * actor the actors list shows by it (their ID, and under it) and the person of each agent under it (their principal,
+   * and under it). A caller the API lists no actors to gets the name alone. Null for a value that mentions nothing on
+   * any board (white space or `]`); 501 for one the search can't take.
+   */
+  async function mentionMatchOf(who: Who, value: string): Promise<MentionMatch | null> {
+    if (/[\s\]]/.test(value)) return null
+    if (value.length > SEARCH_MENTION_MAX) throw notSupported('reading threads by a mention of more than 600 characters', 'name one of them')
+    if (value === 'me') {
+      const found = await api<ApiMe>(who, 'GET', await onBoard(who, '/me'))
+      return { terms: meTerms({ id: found.actor.id, handle: found.view?.handle }), prefixes: [] }
+    }
+    if (value.includes(':')) return { terms: [value], prefixes: [`${value}+`] }
+    const v = mentionTerm(value)
+    const listed = await lookUp(who, v, (views, names) =>
+      [...views].flatMap(([id, view]) => {
+        const handles = [mentionTerm(shownHandle(id, view, names)), mentionTerm(view.handle)]
+        if (handles.includes(v)) return [id]
+        return handles.some((handle) => handle.startsWith(`${v}/`)) ? [actorParts(id).principal] : []
+      }),
+    ).catch((error: unknown) => {
+      if (refusal(error)) return []
+      throw error
+    })
+    const ids = [...new Set(listed)]
+    const match = { terms: [v, ...ids.filter((id) => id !== v)], prefixes: [...new Set([`${v}/`, ...ids.map((id) => `${id}+`)])] }
+    if (match.terms.length > SEARCH_MENTIONS_MAX || match.prefixes.length > SEARCH_MENTIONS_MAX) throw notSupported('reading threads by a mention of more than 50 actors', 'name one of them')
+    return match
+  }
+
+  /** A read's mention, as `mentionMatchOf` gives it, asked once for the read whichever ways it goes. */
+  type MentionFilters = { by?: string | undefined; from?: string | undefined; mentions?: string | undefined }
+  const readMentions = new WeakMap<MentionFilters, Promise<MentionMatch | null>>()
+  function mentionOfRead(who: Who, query: MentionFilters): Promise<MentionMatch | null> {
+    let match = readMentions.get(query)
+    if (!match) readMentions.set(query, (match = mentionMatchOf(who, query.mentions!)))
+    return match
+  }
+
   type Narrow = { by?: By | undefined; source?: Source | undefined; mentions?: Mentioned | undefined }
-  const narrowOf = async (who: Who, filters: { by?: string | undefined; from?: string | undefined; mentions?: string | undefined }): Promise<Narrow> => ({
+  /**
+   * A feed's filters (`tail` and `wait`), whose mentions are looked up by ID as each message names them, or a read's,
+   * whose mentions are the search's rule, whichever way the read goes.
+   */
+  const narrowOf = async (who: Who, filters: MentionFilters, rule: 'read' | 'feed'): Promise<Narrow> => ({
     by: await byOf(who, filters.by),
     source: await sourceOf(who, filters.from),
-    mentions: await mentionsOf(who, filters.mentions),
+    mentions: rule === 'feed' || filters.mentions === undefined ? await mentionsOf(who, filters.mentions) : await mentionsRead(await mentionOfRead(who, filters)),
   })
+  const mentionsRead = (match: MentionMatch | null): Mentioned => Object.assign(async (text: string) => match !== null && mentionsIn(text, match), { ahead: () => {} })
 
   /**
    * Whether a message matches a read's filters, `narrow` as `narrowOf` gives them for it. A label matches on the
@@ -2178,7 +2233,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     if (labels.length > SEARCH_LABELS_MAX) return notSupported('reading threads by text and more than 5 labels', `the team's search takes 5 labels at most: ${fewer}`)
     if (labels.some(([, values]) => (values?.length ?? 0) > SEARCH_LABEL_VALUES_MAX)) return notSupported('reading threads by text and a label of more than 10 values', `the team's search takes 10 values of a label at most: ${fewer}`)
     if (labels.some(([, values]) => values?.includes(''))) return notSupported('reading threads by text and an empty label value', "Vercel's API keeps no label with an empty value: pass the label's key alone for any value")
-    if (filters.re !== undefined && (locate(filters.re)?.sequence ?? 1) > 1) return notSupported('reading threads by text in one reply', "pass the thread's root as --re")
     return null
   }
 
@@ -2214,6 +2268,87 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     return ids.slice(0, 10).map((id) => `${id}/${key}`)
   }
 
+  /**
+   * What a read's filters ask the API's search, beside where it looks: its text, labels, mentions, authors and
+   * sources. Null for mentions that name nothing on any board, which nothing matches.
+   */
+  async function searchFilters(who: Who, query: Filters, labels: SearchLabel[]) {
+    const mentions = query.mentions === undefined ? undefined : await mentionOfRead(who, query)
+    if (mentions === null) return null
+    const by = query.by === undefined ? undefined : await searchBy(who, query.by)
+    const sources = query.from === undefined ? undefined : await searchSources(who, query.from)
+    return {
+      ...(query.text !== undefined ? { text: query.text } : {}),
+      ...(labels.length > 0 ? { labels } : {}),
+      ...(mentions ? { mentions: { ...(mentions.terms.length > 0 ? { terms: mentions.terms } : {}), ...(mentions.prefixes.length > 0 ? { prefixes: mentions.prefixes } : {}) } } : {}),
+      ...(by ? { by } : {}),
+      ...(sources ? { sources } : {}),
+    }
+  }
+  type SearchPage = { results: { message: ApiMessage; thread: ApiThread }[]; cursor: string | null }
+  /** A page of the API's search. */
+  const searchPage = (who: Who, path: string, body: Record<string, unknown>, signal: AbortSignal) => api<SearchPage>(who, 'POST', path, { body, signal, reads: true })
+  /** Whether the API answered a search 404 for the search itself, not for a board or channel it names: it has none. */
+  const unsearchedBy = (error: unknown) => error instanceof HttpError && error.status === 404 && error.code !== 'board_not_found' && error.code !== 'channel_not_found'
+  /** A search result's thread with its first and newest messages, which the API answers with it, so its summary shows what matched. */
+  function withEnds(thread: ApiThread): { thread: ApiThread; ends: [ApiMessage, ApiMessage | null] } {
+    const replied = thread.lastMessage !== undefined && thread.lastMessage.sequence > 1
+    if (!thread.rootMessage || (replied && !thread.latestMessage)) throw new HttpError(502, 'remote_error', "Vercel's API answered a search result without its thread's first and newest messages")
+    return { thread, ends: [thread.rootMessage, replied ? thread.latestMessage! : null] }
+  }
+
+  /** A channel's threads active after `t`, newest first, as the API lists them: 10 pages at most, of 100 threads each. */
+  async function activeSince(who: Who, channel: ChannelRef, t: number, signal: AbortSignal): Promise<ApiThread[]> {
+    const path = await onBoard(who, '/threads')
+    const out: ApiThread[] = []
+    let cursor: string | undefined
+    for (let page = 0; ; page++) {
+      if (page === AFTER_PAGES_MAX) throw notSupported('reading threads by text or mention after a cursor more than 1,000 threads back', 'pass a later --after, or read without it and page back with --before')
+      const found = await threadPage(who, path, { ...inChannel(channel), label: undefined, cursor, limit: THREAD_PAGE_MAX }, signal)
+      out.push(...found.threads)
+      cursor = found.cursor ?? undefined
+      if (!cursor || (out.at(-1)?.lastActivityAt ?? 0) <= t) return out
+    }
+  }
+
+  /**
+   * A read of one channel's threads by text or mentions after a cursor: the threads active since it, as the API lists
+   * them, asked of the search 100 at a time, oldest first, until `limit` match. Each search answers every thread it
+   * names that matches, in one page. Null where the API has no search.
+   */
+  async function searchedAfter(who: Who, query: Filters, labels: SearchLabel[], signal: AbortSignal): Promise<Protocol['threads']['output'] | null> {
+    const t = await timeOf(who, query.after!)
+    const limit = query.limit ?? 50
+    const name = query.channel!
+    const filters = await searchFilters(who, query, labels)
+    const read = await inNamed(who, name, async (channel) => ({ feed: await head(who, channel), listed: await activeSince(who, channel, t, signal), channel }))
+    if (!read) return { threads: [], cursor: cursorOf({ t: 0, feeds: {} }) }
+    const seen = new Set<string>()
+    const ordered = read.listed.filter(({ id, lastActivityAt }) => lastActivityAt > t && !seen.has(id) && (seen.add(id), true)).sort((a, b) => a.lastActivityAt - b.lastActivityAt)
+    const path = await onBoard(who, '/search')
+    const kept: ApiThread[] = []
+    for (let next = 0; filters !== null && next < ordered.length && kept.length < limit; next += 100) {
+      const slice = ordered.slice(next, next + 100)
+      let page: SearchPage
+      try {
+        page = await searchPage(who, path, { ...filters, ...inChannel(read.channel), threadIds: slice.map(({ id }) => id) }, signal)
+      } catch (error) {
+        if (unsearchedBy(error)) {
+          searches = false
+          return null
+        }
+        if (error instanceof HttpError && error.code === 'text_too_short') return null
+        throw error
+      }
+      const answered = new Set(page.results.map(({ thread }) => thread.id))
+      kept.push(...slice.filter(({ id }) => answered.has(id)))
+    }
+    const id = read.channel.id ?? read.listed[0]?.channelId ?? (await channelNamed(who, name))?.id
+    if (id !== undefined) learn(who, { id, name })
+    const threads = await summaries(who, kept.slice(0, limit).map((thread) => ({ thread, channel: { name } })), signal)
+    return { threads, cursor: cursorOf({ t: Math.max(t, ...read.listed.map(({ lastActivityAt }) => lastActivityAt)), feeds: id === undefined ? {} : { [id]: read.feed } }) }
+  }
+
   /** What a search's `older` that no search goes on from answers: one of another search, or of a channel that isn't there or the caller can't read. */
   const notThisSearch = () => new HttpError(400, 'invalid_cursor', "before isn't a page of this search: pass a page's older as it came, with the same filters and channel")
 
@@ -2228,8 +2363,13 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const tree = query.channel?.endsWith('/') ? query.channel.slice(0, -1) : undefined
     // One channel by its name; a subtree, or every channel, as the board's matches, whose channels are named by ID.
     const name = tree === undefined ? query.channel : undefined
-    const by = query.by === undefined ? undefined : await searchBy(who, query.by)
-    const sources = query.from === undefined ? undefined : await searchSources(who, query.from)
+    // One thread's search answers it whole, with no cursor: an older of a search goes on in none.
+    if (query.re !== undefined && query.before !== undefined) throw notThisSearch()
+    const filters = await searchFilters(who, query, labels)
+    if (filters === null) {
+      if (query.before !== undefined) throw notThisSearch()
+      return { threads: [], cursor: cursorOf({ t: 0, feeds: {} }), older: null }
+    }
     const path = await onBoard(who, '/search')
     // A 404 from the search itself, for no board or channel it names: the API has none.
     let unsearched = false
@@ -2238,17 +2378,14 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const feed = channel && (await head(who, channel))
       const cursor = query.before?.slice(SEARCH_OLDER.length)
       const body = {
-        text: query.text,
-        ...(labels.length > 0 ? { labels } : {}),
+        ...filters,
         ...(channel ? inChannel(channel) : tree !== undefined ? { tree } : {}),
-        ...(query.re !== undefined ? { threadId: locate(query.re)!.threadId } : {}),
-        ...(by ? { by } : {}),
-        ...(sources ? { sources } : {}),
-        ...(cursor !== undefined ? { cursor } : {}),
-        limit: Math.min(SEARCH_PAGE_MAX, query.limit ?? THREADS_LIMIT_DEFAULT),
+        ...(query.re !== undefined
+          ? { threadIds: [locate(query.re)!.threadId] }
+          : { ...(cursor !== undefined ? { cursor } : {}), limit: Math.min(SEARCH_PAGE_MAX, query.limit ?? THREADS_LIMIT_DEFAULT) }),
       }
-      const page = await api<{ results: { message: ApiMessage; thread: ApiThread }[]; cursor: string | null }>(who, 'POST', path, { body, signal, reads: true }).catch((error: unknown) => {
-        if (error instanceof HttpError && error.status === 404 && error.code !== 'board_not_found' && error.code !== 'channel_not_found') unsearched = true
+      const page = await searchPage(who, path, body, signal).catch((error: unknown) => {
+        if (unsearchedBy(error)) unsearched = true
         throw error
       })
       return { feed, id: channel?.id ?? page.results[0]?.thread.channelId, page }
@@ -2269,12 +2406,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     // A search goes on only in the channel it read.
     if (!read && query.before !== undefined) throw notThisSearch()
     if (!read) return { threads: [], cursor: cursorOf({ t: 0, feeds: {} }), older: null }
-    const found = read.page.results.map(({ thread }) => {
-      // Its summary is what the API answered with the match, so it shows the text that matched.
-      const replied = thread.lastMessage !== undefined && thread.lastMessage.sequence > 1
-      if (!thread.rootMessage || (replied && !thread.latestMessage)) throw new HttpError(502, 'remote_error', "Vercel's API answered a search result without its thread's first and newest messages")
-      return { thread, ends: [thread.rootMessage, replied ? thread.latestMessage! : null] as [ApiMessage, ApiMessage | null] }
-    })
+    const found = read.page.results.map(({ thread }) => withEnds(thread))
     if (name !== undefined && read.id !== undefined) learn(who, { id: read.id, name })
     // Matches across channels name their channels by ID: each is asked for once.
     const named = new Map(name === undefined ? await Promise.all([...new Set(found.map(({ thread }) => thread.channelId))].map(async (id) => [id, (await channelById(who, id)).name] as const)) : [])
@@ -2343,7 +2475,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * The messages of the thread `re` names, by any of its messages, that match a read's filters, oldest first, with its
    * channel's feed now. None for a thread that isn't here, or isn't in the channel the read names.
    */
-  async function threadMatching(who: Who, re: string, filters: Filters, signal: AbortSignal) {
+  async function threadMatching(who: Who, re: string, filters: Filters, signal: AbortSignal, narrow: Narrow = {}) {
     const none = { messages: [], feeds: {}, newest: 0 }
     const found = await messageIn(who, re, signal).catch((error: unknown) => {
       if (error instanceof HttpError && error.status === 404) return null
@@ -2359,9 +2491,42 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const messages: { message: ApiMessage; thread: ApiThread; channel: ApiChannel }[] = []
     for (const message of all) {
       newest = Math.max(newest, message.createdAt)
-      if (await matches({ ...filters, re }, message, labeled, {})) messages.push({ message, thread, channel })
+      if (await matches({ ...filters, re }, message, labeled, narrow)) messages.push({ message, thread, channel })
     }
     return { messages, feeds, newest }
+  }
+
+  /**
+   * A read of the one thread `--re` names by its messages, with any filter: a reply's ID matches that reply alone, read
+   * by itself; a root's, any message of the thread, read whole. The thread is listed by its latest activity.
+   */
+  async function oneThread(who: Who, query: Filters, signal: AbortSignal): Promise<Protocol['threads']['output']> {
+    const re = query.re!
+    const narrow = await narrowOf(who, query, 'read')
+    const after = query.after !== undefined ? await timeOf(who, query.after) : undefined
+    let found: { thread: ApiThread; channel: ApiChannel; ends?: [ApiMessage, ApiMessage | null] } | null = null
+    let feeds: Record<string, Feed> = {}
+    let newest = 0
+    if ((locate(re)?.sequence ?? 1) > 1) {
+      const reply = await messageIn(who, re, signal).catch((error: unknown) => {
+        if (error instanceof HttpError && error.status === 404) return null
+        throw error
+      })
+      if (reply && (query.channel === undefined || inPattern(reply.channel.name, query.channel))) {
+        feeds = await heads(who, [reply.channel])
+        const ends = await endsOf(who, reply.thread, signal)
+        newest = reply.thread.lastActivityAt
+        if (await matches({ ...query, re }, reply.message, labeledBy(reply.thread, ends[0]), narrow)) found = { thread: reply.thread, channel: reply.channel, ends }
+      }
+    } else {
+      const matched = await threadMatching(who, re, query, signal, narrow)
+      ;({ feeds, newest } = matched)
+      const first = matched.messages[0]
+      if (first) found = { thread: first.thread, channel: first.channel }
+    }
+    // The thread, by its latest activity, when one of its messages matches.
+    const listed = found && (after === undefined || newest > after) ? [{ thread: found.thread, channel: found.channel, ...(found.ends ? { ends: found.ends } : {}) }] : []
+    return { threads: await summaries(who, listed, signal), cursor: cursorOf({ t: newest, feeds }) }
   }
 
   /** A change in the API's feed as a board event, with the message as it is now. Null for what's neither a message's nor a task's. */
@@ -2454,7 +2619,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         return { channel, at: from?.at ?? null, next: page.cursor, events, behind: page.caughtUp === false && page.cursor !== from?.at }
       }),
     )
-    const narrow = await narrowOf(who, filters)
+    const narrow = await narrowOf(who, filters, 'feed')
     const threads = threadReader(who, signal)
     const running: Record<string, Feed> = { ...position.feeds }
     const merged = pages.flatMap((page) => page.events.map((event) => ({ ...event, page }))).sort((a, b) => a.change.createdAt - b.change.createdAt)
@@ -2588,7 +2753,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   async function channelEvents(who: Who, channel: ChannelRef, query: Protocol['events']['input'], signal: AbortSignal) {
     const path = await onBoard(who, '/changes')
     const thread = threadReader(who, signal)
-    const narrow = await narrowOf(who, query)
+    const narrow = await narrowOf(who, query, 'feed')
     const until = Date.now() + (query.wait ?? 0) * 1000
     let cursor = query.after
     for (;;) {
@@ -2651,7 +2816,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
 
   async function newestOf(who: Who, feed: ChannelRef, query: Protocol['events']['input'], signal: AbortSignal): Promise<Protocol['events']['output']> {
     const page = await reading<{ events: ApiChange[]; cursor: string }>(who, await onBoard(who, '/changes'), { query: { ...feedOf(feed), include: 'message', last: String(query.last) }, signal })
-    const narrow = await narrowOf(who, query)
+    const narrow = await narrowOf(who, query, 'feed')
     const threads = threadReader(who, signal)
     naming(who, page.events.flatMap((change) => [change.actor, ...(change.currentMessage ? [change.currentMessage.createdBy] : [])]))
     narrow.mentions?.ahead(page.events.flatMap((change) => (change.currentMessage ? [change.currentMessage.text] : [])))
@@ -2933,7 +3098,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       return null
     }
     const { channel } = found
-    const event = match.event.type === 'thread.synced' ? await syncedOf(who, match, found.message, channel.name) : await eventOf(who, match.event, channel.name, match.id, filters, await narrowOf(who, filters), found)
+    const event = match.event.type === 'thread.synced' ? await syncedOf(who, match, found.message, channel.name) : await eventOf(who, match.event, channel.name, match.id, filters, await narrowOf(who, filters, 'feed'), found)
     if (!event?.message) return null
     // Sync re-renders a copy only when a label change changes what it shows, so it gets the labels from before it too.
     const handed = match.watcher === '@sync' && event.type === 'labels.changed' ? { ...event, before: { ...event.message, labels: labelsBefore(event.message.labels, match.event.labels) } } : event
@@ -3516,12 +3681,12 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
     async threads(caller, query, signal) {
       const who = whoOf(caller)
-      // Text the API's search finds, with up to 5 labels, by who wrote it, where it came from, in a channel, a subtree,
-      // every channel, or one thread by its root. Where the team has no search, or for text too short for it, the read
-      // goes on as it does without it.
-      const searchable = searches && query.text !== undefined && query.text.length >= SEARCH_TEXT_MIN && query.mentions === undefined && query.after === undefined
+      // Text and mentions the API's search finds, with up to 5 labels, by who wrote it, where it came from, in a channel,
+      // a subtree, every channel, or one thread by its root. Where the team has no search, or for text too short for it,
+      // the read goes on as it does without it.
+      const searchable = searches && (query.text === undefined ? query.mentions !== undefined : query.text.length >= SEARCH_TEXT_MIN)
       const refused = searchable ? unsearchable(query) : null
-      const bySearch = searchable && refused === null && (query.re === undefined || locate(query.re)?.sequence === 1)
+      const bySearch = searchable && refused === null && query.after === undefined && (query.re === undefined || locate(query.re)?.sequence === 1)
       // A search's `older` goes on with that search, before anything else is chosen: no other read takes it.
       if (query.before?.startsWith(SEARCH_OLDER)) {
         const found = bySearch ? await searched(who, query, searchLabels(query), signal) : null
@@ -3529,8 +3694,22 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         return found
       }
       if (refused) throw refused
+      // One thread: its root's by the search where it can, and otherwise its reply alone, or the thread read whole.
+      if (query.re !== undefined) {
+        if (query.before !== undefined) throw new HttpError(400, 'invalid_request', "before: this board pages one channel's threads, with no filters")
+        if (bySearch) {
+          const found = await searched(who, query, searchLabels(query), signal)
+          if (found) return found
+        }
+        return oneThread(who, query, signal)
+      }
       if (bySearch && query.before === undefined) {
         const found = await searched(who, query, searchLabels(query), signal)
+        if (found) return found
+      }
+      // After a cursor, in one channel: the threads active since, asked of the search.
+      if (searchable && refused === null && query.after !== undefined && query.before === undefined && query.channel !== undefined && !query.channel.endsWith('/')) {
+        const found = await searchedAfter(who, query, searchLabels(query), signal)
         if (found) return found
       }
       // What the API keeps no index for: answering either would read every thread of every channel it names, a request each.
@@ -3545,10 +3724,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       // Mentions, and text the search didn't take, are looked for in the one page of threads a read of one channel
       // lists, each thread's first and newest message, which that list brings. Anything else would read on past that page.
       const looked = [query.mentions !== undefined && 'mention', query.text !== undefined && 'text'].filter((name) => name !== false)
-      if (looked.length > 0 && (query.re !== undefined || query.label?.length || query.after !== undefined))
+      if (looked.length > 0 && (query.label?.length || query.after !== undefined))
         throw notSupported(
-          `reading threads by ${looked.join(', ')} ${query.re !== undefined ? 'in one thread' : query.label?.length ? 'and a label' : 'after a cursor'}`,
-          "they look for these in one page of a channel's threads, or for text of 3 characters or more in the team's search, and page back with `before`. Read one thread whole, or wait for what's new",
+          `reading threads by ${looked.join(', ')} ${query.label?.length ? 'and a label' : 'after a cursor'}`,
+          "they look for these in one page of a channel's threads, or in the team's search for mentions and for text of 3 characters or more, and page back with `before`. Read one thread whole, or wait for what's new",
         )
       const after = query.after !== undefined ? await timeOf(who, query.after) : undefined
       const limit = query.limit ?? 50
@@ -3560,7 +3739,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       if (query.re === undefined && !query.label?.length && after === undefined) {
         const name = query.channel!
         // Who `me` is, before anything is read: what a page's mentions are matched against.
-        const narrow = looked.length > 0 ? await narrowOf(who, { mentions: query.mentions }) : undefined
+        const narrow = looked.length > 0 ? await narrowOf(who, query, 'read') : undefined
         const read = await inNamed(who, name, async (channel) => {
           // The head first: the cursor is then at or behind what the page saw, and a poll after it misses nothing.
           const feed = await head(who, channel)
@@ -3584,13 +3763,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         return { threads: await summaries(who, kept, signal), cursor, older: read.found.older, scanned: page.length }
       }
       if (query.before !== undefined) throw new HttpError(400, 'invalid_request', "before: this board pages one channel's threads, with no filters")
-      if (query.re !== undefined) {
-        const { messages, feeds, newest } = await threadMatching(who, query.re, query, signal)
-        // The thread, when a message of it matches, by the latest that does.
-        const latest = messages.at(-1)
-        const threads = latest ? await summaries(who, pick([{ thread: latest.thread, channel: latest.channel, at: Math.max(...messages.map(({ message }) => message.createdAt)) }]), signal) : []
-        return { threads, cursor: cursorOf({ t: newest, feeds }) }
-      }
       // Otherwise the threads say enough: a label is matched on the root, whose labels the API
       // keeps on its thread. A reply's own labels aren't indexed, so they don't find its thread here.
       const listed = await channelsFor(who, query.channel)

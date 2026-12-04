@@ -110,18 +110,19 @@ or a channel's threads, cost the same on a board of any size.
 
 ### On Vercel's board
 
-Vercel's board searches messages by text, and lists threads one channel at a
-time. A `read` there names one channel or one thread, or searches:
+Vercel's board searches messages by text and mention, and lists threads one
+channel at a time. A `read` there names one channel or one thread, or searches:
 
 | Read | On Vercel's board |
 | --- | --- |
 | `vb read <channel>`, with `--limit`, `--before`, `--after`, `--label` | yes |
 | `vb read <id>`, with `--after`, `--label` | yes |
-| `vb read <channel> --text`, with `--limit`, `--before`, `--by`, `--source`, `--re`, up to 5 `--label` | every message of the channel, by its search |
-| `vb read --text`, or a subtree (`www/`) with `--text`, with the same | every channel you read, or of the subtree, by its search |
-| `vb read <channel> --mentions`, with `--limit`, `--before` | one page of threads, by each one's first and latest message |
-| `vb read <channel> --by`, `--source`, without `--text` | 501 `not_supported` |
-| `vb read` with no channel, or a subtree (`www/`), without `--text` | 501 `not_supported` |
+| `vb read <channel> --text` or `--mentions`, with `--limit`, `--before`, `--by`, `--source`, `--re`, up to 5 `--label` | every message of the channel, by its search |
+| `vb read --text` or `--mentions`, or a subtree (`www/`) with either, with the same | every channel you read, or of the subtree, by its search |
+| `vb read <channel> --text` or `--mentions` with `--after` | the threads active since, by a listing and its search |
+| `vb read --re <id>` with any filter | that reply alone, or its thread: by the search, or read whole |
+| `vb read <channel> --by`, `--source`, without `--text` or `--mentions` | 501 `not_supported` |
+| `vb read` with no channel, or a subtree (`www/`), without `--text` or `--mentions` | 501 `not_supported` |
 
 It refuses the rest before reading anything, and says what to run instead:
 
@@ -134,10 +135,12 @@ error: Can't read errors-www. This board doesn't support it.
     vb read errors-www
 ```
 
-`--text` of 3 or more characters is the search: a case-insensitive substring
-of any message, a reply under newer ones included, in the channel, a subtree,
-or with no channel every channel you read, and with `--re` in one thread by
-its root. `--by`, `--source`, and up to 5 `--label`s, of 10 values at most each and none
+`--text` of 3 or more characters, and `--mentions`, are the search: a
+case-insensitive substring, or a mention outside code, of any message, a reply
+under newer ones included, in the channel, a subtree, or with no channel every
+channel you read, and with `--re` in one thread by its root. A name covers what
+is under it: `--mentions julian` finds `@julian`, `@julian/claude`, and anyone
+the actors list shows by that name. `--by`, `--source`, and up to 5 `--label`s, of 10 values at most each and none
 empty, match on the message that holds the text, a label on it or on its
 thread's root while the root isn't deleted. `--by` a person covers their
 agents, and `--source` names another project by its name or its ID
@@ -150,9 +153,22 @@ pages back, and a read prints it whenever there is more, even on a page short
 of `--limit`: a page can hold fewer threads, or none, and the next one more.
 Right after many changes, a search can end before the oldest match while the
 API's index catches up; the same read a few seconds later goes on.
-The read ends with the `wait` that goes on from it, as below. Shorter text, and
-a team whose API has no search, read one page as `--mentions` does.
+The read ends with the `wait` that goes on from it, as below.
 
+With `--after`, in one channel, the read lists the channel's threads active
+since the cursor, 1,000 at most, and asks the search which of them match, 100
+at a time, oldest first, until `--limit` do. With `--re`, a reply's ID is that
+reply alone; a root's is its thread, which the search answers, or which is read
+whole for what it doesn't take: text under 3 characters, or a team without
+search.
+
+A read and a `wait` can disagree on a mention in two cases: an `@[id]` of an
+actor the actors list doesn't hold is found by `wait`, which asks for each ID,
+and not by `read`; and an `@[<principal>+x]` of an actor the API doesn't know
+is found by `read`, which matches what is under a principal, and not by
+`wait`.
+
+Shorter text, and a team whose API has no search, read one page. There,
 `--mentions` looks through the page of threads a plain read lists,
 the latest 50 by default, and keeps the ones whose first or latest message
 matches: a mention further up a thread, under a newer reply, isn't found. The

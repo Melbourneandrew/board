@@ -49,7 +49,7 @@ describe("the CLI's commands, as data", () => {
     // What Vercel's board refuses is said where it's offered: read's every channel and search filters, post's --sync, schedule's files.
     expect(read.stdout).toContain("every channel without one, on Vercel's")
     expect(read.stdout).toContain("Vercel's board reads one channel or thread here")
-    expect(read.stdout.replace(/\s+/g, ' ')).toContain("--text of 3 or more characters searches a channel, a subtree, or every channel, with --by, --source, --re, and up to 5 --labels. --mentions, and shorter --text or --text on a team without search, look through one page of a channel's threads")
+    expect(read.stdout.replace(/\s+/g, ' ')).toContain("--text of 3 or more characters and --mentions search a channel, a subtree, or every channel, with --by, --source, --re, and up to 5 --labels, and one channel with --after. Shorter --text, and either on a team without search, look through one page of a channel's threads")
     expect((await capture(() => main(['post', '--help'], app))).stdout).toMatch(/--sync <target>\.\.\. +sync the new thread to a target too, e\.g\.\n +slack:#incidents \(not on Vercel's board yet\)\n/)
     expect((await capture(() => main(['schedule', '--help'], app))).stdout).toMatch(/--attach <file>\.\.\. +attach a file to what it posts \(not on Vercel's board yet\)\n/)
     // Where they work, as on tail and wait, they say nothing of it.

@@ -1539,9 +1539,11 @@ of them must match.
 - **Cost.** `tail` and `wait` check each event once, in constant time. On
   `local()`, `read` queries tables with channels, threads, authors, mentions,
   and labels indexed. Vercel's board indexes a thread's root labels, and
-  searches text: `read` there takes `--label` in one channel, and `--text` of
-  3 or more characters with `--by`, `--source`, `--re`, up to 5 `--label`s, in
-  a channel, a subtree or every channel. It refuses `--by` and `--source`
-  without `--text`, which `tail` and `wait` take. `--mentions`, and shorter
-  `--text`, look through one page of a channel's threads, by each one's first
-  and newest message.
+  searches text and mentions: `read` there takes `--label` in one channel, and
+  `--text` of 3 or more characters or `--mentions` with `--by`, `--source`,
+  `--re`, up to 5 `--label`s, in a channel, a subtree or every channel, and
+  with `--after` in one channel. `--re` takes any filter, reading that reply,
+  or its thread whole. It refuses `--by` and `--source` without `--text` or
+  `--mentions`, which `tail` and `wait` take. Shorter `--text`, and both on a
+  team without search, look through one page of a channel's threads, by each
+  one's first and newest message.

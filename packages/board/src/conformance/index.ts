@@ -867,6 +867,63 @@ const CHECKS: Check[] = [
   },
   {
     group: 'search',
+    name: 'finds threads by a mention in any message of theirs, a name covering what is under it, with and without text',
+    run: async (ctx) => {
+      // No one goes by the word, so a mention of it stays as typed on every board.
+      const word = `pqm${ctx.labels.conformance}`
+      const a = await post(ctx, 'conformance: mention A')
+      await reply(ctx, a.id, `conformance: @${word}/agent please look`)
+      await reply(ctx, a.id, 'conformance: never mind')
+      const b = await post(ctx, `conformance: @${word} hello`)
+      await post(ctx, `conformance: \`@${word}\` in code`)
+      const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads({ channel: ctx.channel, ...filters })).threads.map((t) => t.message.id).sort()
+      const both = [a.id, b.id].sort()
+      alike(await found({ mentions: word }), both, `the threads that mention ${word} or what is under it`)
+      alike(await found({ mentions: `${word}/agent` }), [a.id], `the threads that mention ${word}/agent`)
+      alike(await found({ mentions: `${word}x` }), [], `the threads that mention ${word}x`)
+      alike(await found({ mentions: word, text: 'please look' }), [a.id], `the threads that mention ${word} and say "please look"`)
+      alike(await found({ mentions: word, text: 'hello' }), [b.id], `the threads that mention ${word} and say "hello"`)
+      alike(await found({ channel: `${ctx.channel}/`, mentions: word }), both, `the threads under ${ctx.channel}/ that mention ${word}`)
+    },
+  },
+  {
+    group: 'search',
+    name: 'finds threads by text active after a message, oldest first, by any message of theirs',
+    run: async (ctx) => {
+      const word = `pqf${ctx.labels.conformance}`
+      const apart = () => new Promise((resolve) => setTimeout(resolve, 5))
+      await post(ctx, `conformance: ${word} before`)
+      await apart()
+      const a = await post(ctx, `conformance: ${word} in A`)
+      await apart()
+      const b = await post(ctx, `conformance: ${word} in B`)
+      await apart()
+      await reply(ctx, a.id, 'conformance: unrelated')
+      await apart()
+      await post(ctx, 'conformance: nothing here')
+      const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads({ channel: ctx.channel, after: a.id, ...filters })).threads.map((t) => t.message.id)
+      // Both boards list threads after a cursor by their latest activity, oldest first.
+      alike(await found({ text: word }), [b.id, a.id], `the threads ${word} finds active after ${a.id}`)
+      alike(await found({ text: word, limit: 1 }), [b.id], `the first thread ${word} finds active after ${a.id}`)
+      alike(await found({ text: `${word}zz` }), [], `the threads ${word}zz finds active after ${a.id}`)
+    },
+  },
+  {
+    group: 'search',
+    name: 'finds threads by text in the one reply --re names, and by text of any length in one thread',
+    run: async (ctx) => {
+      const word = `pqr${ctx.labels.conformance}`
+      const root = await post(ctx, `conformance: ${word} root`)
+      const x = await reply(ctx, root.id, `conformance: ${word} in X`)
+      const y = await reply(ctx, root.id, 'conformance: other')
+      const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads(filters)).threads.map((t) => t.message.id)
+      alike(await found({ re: x.id, text: word }), [root.id], `the threads ${word} finds in ${x.id}`)
+      alike(await found({ re: y.id, text: word }), [], `the threads ${word} finds in ${y.id}, which doesn't say it`)
+      alike(await found({ re: root.id, text: word.slice(0, 2) }), [root.id], `the threads ${word.slice(0, 2)} finds in ${root.id}'s thread`)
+    },
+  },
+  {
+    group: 'search',
     name: 'lists the threads of every channel under a pattern at once',
     run: async (ctx) => {
       const { root } = needRoot(ctx)

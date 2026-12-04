@@ -769,21 +769,25 @@ first `limit` threads active after that cursor.
 | `from` | a sync key (`'slack'`), or `'board'`. On Vercel's board, another project's key is `'www/slack'`, by its name or its ID |
 | `text` | a case-insensitive substring. On Vercel's board, 3 or more characters are its search |
 
-A team board in Vercel's API searches messages by text, and lists threads one
-channel at a time: `by` and `from` there are 501 `not_supported`, and so is a
-read with no `channel` or with a subtree, unless `re` names one thread or
-`text` searches. It reads nothing before it refuses, and its message says what
-to do instead. `text` of 3 or more characters is the API's search, with `by`,
-`from`, `re` (a root's ID), and up to 5 `label`s, each on the message that
-holds the text: any message of the channel, a subtree, or with no `channel` of
-every channel you read, each thread once by its newest match, unless one of its
-messages changes while you page or the API's index is more than 30 seconds
-behind. A label matches a reply by its root's while the root isn't deleted. A
-page can hold fewer than `limit` threads, or none, with an `older` all the
-same: read on while it isn't `null`. `mentions`,
-shorter `text`, and `text` where the team's API has no search look through one
-page of the channel's threads, by each one's first and newest message, and the
-page says how many as `scanned`. `older` pages back either way. [`events`](#events) and [`wait`](#wait) take every
+A team board in Vercel's API searches messages by text and mention, and lists
+threads one channel at a time: `by` and `from` there are 501 `not_supported`,
+and so is a read with no `channel` or with a subtree, unless `re` names one
+thread or `text` or `mentions` searches. It reads nothing before it refuses,
+and its message says what to do instead. `text` of 3 or more characters, and
+`mentions`, are the API's search, with `by`, `from`, `re` (a root's ID), and up
+to 5 `label`s, each on the message that holds the text or the mention: any
+message of the channel, a subtree, or with no `channel` of every channel you
+read, each thread once by its newest match, unless one of its messages changes
+while you page or the API's index is more than 30 seconds behind. A label
+matches a reply by its root's while the root isn't deleted. A page can hold
+fewer than `limit` threads, or none, with an `older` all the same: read on
+while it isn't `null`. With `after`, in one channel, it lists the threads
+active since (1,000 at most) and asks the search which match, oldest first.
+`re` takes any filter: a reply's ID is that reply alone, and a root's thread is
+read whole for what the search doesn't take. Shorter `text`, and `text` or
+`mentions` where the team's API has no search, look through one page of the
+channel's threads, by each one's first and newest message, and the page says
+how many as `scanned`. `older` pages back either way. [`events`](#events) and [`wait`](#wait) take every
 filter there.
 
 `older` is the `before` for the threads last active before the page's, or

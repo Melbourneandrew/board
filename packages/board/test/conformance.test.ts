@@ -891,7 +891,7 @@ describe('the conformance kit', () => {
     const report = await conformance(await clientOf(unindexed))
     expect(report.ok).toBe(true)
     const search = report.checks.filter((check) => check.group === 'search')
-    expect(search.map((check) => [check.status, check.detail])).toEqual(Array(5).fill(['skipped', "not kept here: this board doesn't find threads that way"]))
+    expect(search.map((check) => [check.status, check.detail])).toEqual(Array(8).fill(['skipped', "not kept here: this board doesn't find threads that way"]))
     expect(asked.length).toBeGreaterThan(0)
   })
 
@@ -924,6 +924,24 @@ describe('the conformance kit', () => {
         status: 'failed',
         detail: expect.stringContaining('should end within 10 pages'),
       },
+      {
+        group: 'search',
+        name: 'finds threads by a mention in any message of theirs, a name covering what is under it, with and without text',
+        status: 'failed',
+        detail: expect.stringMatching(/^the threads that mention pqm\w+ and say "please look": expected/),
+      },
+      {
+        group: 'search',
+        name: 'finds threads by text active after a message, oldest first, by any message of theirs',
+        status: 'failed',
+        detail: expect.stringMatching(/^the threads pqf\w+ finds active after \d+: expected/),
+      },
+      {
+        group: 'search',
+        name: 'finds threads by text in the one reply --re names, and by text of any length in one thread',
+        status: 'failed',
+        detail: expect.stringMatching(/^the threads pqr\w+ finds in \d+, which doesn't say it: expected/),
+      },
     ])
   })
 
@@ -942,6 +960,7 @@ describe('the conformance kit', () => {
     const report = await conformance(await clientOf(unlimited))
     expect(report.checks.filter((check) => check.status === 'failed').map((check) => [check.name, check.detail])).toEqual([
       ['lists each thread once across the pages of a read by text, by its newest match', expect.stringMatching(/should hold 1 thread at most, got 3$/)],
+      ['finds threads by text active after a message, oldest first, by any message of theirs', expect.stringMatching(/^the first thread pqf\w+ finds active after \d+: expected/)],
     ])
   })
 
