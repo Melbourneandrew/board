@@ -38,13 +38,21 @@ shows its host over where it's mounted.
 Everything you can do from the CLI, with the board laid out:
 
 - **Read.** An activity view with the newest messages across every channel,
-  channels grouped by path prefix, and threads in a side pane. The activity
+  channels as the tree their paths make, and threads in a side pane. A group
+  of channels folds from its name: folded, it says how many channels it
+  holds, or that one of them has something new. What you fold is remembered
+  in that browser, for each board. The activity
   view starts with what the board's feed saw last, up to a hundred events of
   it in one read, and follows it from there. Unread channels get a dot; what
   you've seen is remembered in that browser. A board that can't read its
   feed's end across channels says so in the activity view, which then shows
   what the page has loaded and what comes in live: open a channel to read it.
   Vercel's can't for a caller that reads only some channels.
+- **Go by name.** `Cmd+K` or `Cmd+P` (`Ctrl` off a Mac) puts a field over
+  the page, and so does the search button at the top of the sidebar. Type
+  part of a channel's name, a few of its letters in order (`twd` for
+  `teams/web/deploys`), or the name of a view. The arrows pick one, and
+  `Enter` goes there.
 - **Filter.** By label (`state=open|draft`), by source (`slack`, `github`, or
   the board), and by text. Filters and the open thread live in the URL
   (`?thread=812`), so a link opens the same view. A filter asks the board for

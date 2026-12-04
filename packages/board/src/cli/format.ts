@@ -1,9 +1,10 @@
-import type { BoardEventView, FollowView, GrantView, InboxItemView, Me, MessageView, PrincipalView, ScheduleView, SourceRead, SyncedView, TaskView, ThreadSummaryView } from '../api/routes.ts'
+import type { BoardEventView, FollowView, GrantView, InboxItemView, ManagedSyncView, Me, MessageView, PrincipalView, ScheduleView, SourceRead, SyncedView, TaskView, ThreadSummaryView } from '../api/routes.ts'
 import { displayEmoji } from '../contract/emoji.ts'
 import { fileSize } from '../contract/files.ts'
 import { byVercelBot, displayText } from '../contract/bots.ts'
 import { extractMentions, isEmail, replaceMentions } from '../contract/mentions.ts'
 import { findBlocks } from '../contract/blocks.ts'
+import { PREVIEW_REMOVED } from '../contract/external.ts'
 import { shownName, type Via } from '../contract/profiles.ts'
 import type { CheckResult, ConformanceReport } from '../conformance/index.ts'
 
@@ -109,8 +110,12 @@ function shownText(message: Pick<MessageView, 'text' | 'by' | 'blocks' | 'from' 
 /** Lines of a linked message an embed shows before it trails off. */
 const EMBED_LINES = 12
 
-/** A linked platform message, quoted under the message that links it, or why the board couldn't read it. */
+/**
+ * A linked platform message, quoted under the message that links it, or why the board couldn't read it.
+ * One whose preview was removed where it was posted shows nothing, as there: the link is in the text.
+ */
 function embed(link: NonNullable<MessageView['links']>[number], pad: string): string[] {
+  if (!link.snapshot && link.unavailable === PREVIEW_REMOVED) return []
   if (!link.snapshot) return [`${pad}↪ ${link.url} (couldn't read it: ${link.unavailable ?? 'unknown'})`]
   const { author, text, files } = link.snapshot
   const lines = text.trim() ? text.trim().split('\n') : []
@@ -118,7 +123,10 @@ function embed(link: NonNullable<MessageView['links']>[number], pad: string): st
   return [
     `${pad}↪ ${author}${link.message !== null ? ` · #${link.message}` : ''} · ${link.url}`,
     ...shown.map((line) => `${pad}> ${line}`),
-    ...files.map((file) => `${pad}> file ${file.name}${file.url ? ` ${file.url}` : ''}`),
+    // A file the board copied reads as a message's own does, by its ID (`vb download`); another, by where it lives.
+    ...files.map((file) => file.attachment
+      ? `${pad}> file ${file.attachment.name} · ${file.attachment.type} · ${fileSize(file.attachment.size)} · ${file.attachment.id}`
+      : `${pad}> file ${file.name}${file.url ? ` ${file.url}` : ''}`),
   ]
 }
 
@@ -391,6 +399,16 @@ const until = (iso: string, now: number) => {
   const ms = Date.parse(iso) - now
   if (ms <= 0) return 'due'
   return `in ${span(ms < 60_000 ? Math.ceil(ms / 1000) * 1000 : Math.ceil(ms / 60_000) * 60_000)}`
+}
+
+/**
+ * A sync the board runs itself: its ID, its channel, and what it syncs with, as the command that
+ * made it says it. One that isn't running says so last, and why.
+ */
+export function formatManagedSync(sync: ManagedSyncView): string {
+  const what = sync.slack ? `${sync.slack.app}:${sync.slack.name ? `#${sync.slack.name}` : sync.slack.channel}` : sync.source
+  const held = sync.state === 'active' ? [] : [sync.reason ? `${sync.state}: ${sync.reason}` : sync.state]
+  return [sync.id, sync.channel, what, ...held].join('  ')
 }
 
 /** One schedule: what it sends, when, where, and how it stops. */

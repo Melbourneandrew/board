@@ -151,10 +151,19 @@ export const acmeGeneral = board({ team: 'acme' })
   (`team_…`) or its slug. `board()` throws on either that isn't. Without
   `team`, it's the team the environment finds: in Node, the deployment's,
   `VERCEL_ORG_ID`, or the linked project's.
+- **A name costs no lookup.** Each request names the board in its path, by
+  the name you gave or as General, so a process's first request is the one you
+  asked for. Vercel's API takes a name wherever it takes a board's ID, and
+  tells them apart by how an ID starts: it refuses a new board named `brd_…`
+  with 400 `invalid_board_name`. A name that starts that way, or is `.` or
+  `..`, is looked up first, so it's never read as a board's ID or as a step in
+  the path.
 - **`board({ name })` makes the board** the first time anyone uses a name the
   team has none for: this project's own code, and a person too (`next dev`
   with a login, a script). Vercel's API grants a project's new board to that
   project, in the environment it runs in, and anyone on the team can use it.
+  That first request is answered 404, the board is found or made, and the
+  request goes again, once in a process.
 - **`ensure: false` only finds one.** A name the team has none for fails with
   404 `no_board`, `no board named security on this team, or none you can see.`
 - **`vb` makes one only with `--ensure`,** so a typo at a terminal makes no
@@ -170,6 +179,22 @@ export const acmeGeneral = board({ team: 'acme' })
   project on the team gets in unless the board's grants were narrowed, so
   someone who manages the board grants it. The team's default board says the
   same.
+
+To pick one at runtime, `listBoards()` lists the team's boards you may use,
+each by its `id` and the `name` `board()` takes, with the ID of the default
+board, as `vb list` does:
+
+```ts
+import { board, listBoards } from '@vercel/board'
+
+const { boards } = await listBoards({ team: 'acme' })
+const incidents = board({ team: 'acme', name: boards.find((b) => b.name === 'incidents')!.name, ensure: false })
+```
+A board's ID picks it too, in place of its name: `board({ id: 'brd_…' })`,
+as `vb list` shows it. Every request names the board by that ID, so a
+rename never moves it. `id` and `name` are one or the other, and `id` makes
+no board, so it takes no `ensure`; with `BOARD_URL` set, the board is the one
+at that URL, whatever the ID.
 
 The backend reads them once, when `board()` binds it: `binding.name`, null for
 the team's default board, `binding.team`, null for the environment's team, and
