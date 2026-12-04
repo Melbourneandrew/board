@@ -30,6 +30,26 @@ async function handle(stall: Stall = { on: false, seen: [] }, served = testBoard
 const failure = (ran: { stderr: string }) => JSON.parse(ran.stderr) as { reason: string }
 
 describe('vb()', () => {
+  it("ends a read by mention on a board of its own mounted at a path like Vercel's API's with the read that goes on from it, and asks nothing more for --json", async () => {
+    const at = 'https://board.example/v1/messageboard/boards/my-board'
+    const served = testBoard({ url: at })
+    const token = await personToken('u_ada', at)
+    const asked: string[] = []
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      request.headers.set('authorization', `Bearer ${token}`)
+      asked.push(new URL(request.url).pathname)
+      return served.fetch(request)
+    }) as typeof globalThis.fetch
+    const team = board({ backend: http(at, { fetch }) }).as(null)
+    await vb(team, ['post', 'dev', 'hello @ada', '--no-sync'])
+    const read = await vb(team, ['read', 'dev', '--mentions'])
+    expect(read.stdout).toMatch(/\nnew since then: \S+ read dev --mentions --after \S+\n$/)
+    asked.length = 0
+    await vb(team, ['read', 'dev', '--mentions', '--json'])
+    expect(asked.filter((path) => path.replace(/\/$/, '') === new URL(at).pathname)).toEqual([])
+  })
+
   it("tells whether a read by text left threads out by a thread more, on a board that answers no older", async () => {
     const served = testBoard()
     const team = await handle(undefined, { fetch: async (request: Request) => {

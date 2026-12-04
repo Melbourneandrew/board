@@ -928,7 +928,7 @@ describe('the conformance kit', () => {
         group: 'search',
         name: 'finds threads by a mention in any message of theirs, a name covering what is under it, with and without text',
         status: 'failed',
-        detail: expect.stringMatching(/^the threads that mention pqm\w+ and say "please look": expected/),
+        detail: expect.stringMatching(/^the threads that mention pqm\w+ and say pqk\w+ in the same message: expected/),
       },
       {
         group: 'search',
@@ -942,6 +942,15 @@ describe('the conformance kit', () => {
         status: 'failed',
         detail: expect.stringMatching(/^the threads pqr\w+ finds in \d+, which doesn't say it: expected/),
       },
+    ])
+  })
+
+  it('fails a board whose read by text ignores the mention it also names', async () => {
+    const board = testBoard({ scheduler: fakeQueue().scheduler })
+    const textOnly = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/threads') && url.searchParams.has('text') && url.searchParams.delete('mentions')) })
+    const report = await conformance(await clientOf(textOnly))
+    expect(report.checks.filter((check) => check.status === 'failed').map((check) => [check.name, check.detail])).toEqual([
+      ['finds threads by a mention in any message of theirs, a name covering what is under it, with and without text', expect.stringMatching(/^the threads that mention pqm\w+ and say pqk\w+ in the same message: expected/)],
     ])
   })
 

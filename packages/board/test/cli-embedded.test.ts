@@ -871,7 +871,8 @@ describe('the embedded CLI', () => {
 
   it("ends a read by text on a handle of Vercel's board it's handed with the wait that goes on from it", async () => {
     const api = fakeMessageboard({ inlineThreadMessages: true })
-    const team = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
+    // Its discovery names Vercel's API, as a team's board's does.
+    const team = board({ backend: vercel({ team: 'team_test', api: 'https://api.vercel.com', fetch: as(api, 'user:u_val') }) })
     await team.post('dev', { text: 'cache miss in prod' })
     const read = await vb(team, ['read', 'dev', '--text', 'cache miss'])
     expect(read).toMatchObject({ code: 0, stderr: '' })

@@ -1265,12 +1265,7 @@ async function teamBoard(): Promise<boolean> {
   const known = onTeamBoard()
   if (known !== undefined) return known
   const discovery = await client().discovery().catch(() => null)
-  if (!discovery) return false
-  try {
-    return /^\/v1\/messageboard\/boards\/[^/]+\/?$/.test(new URL(discovery.url).pathname)
-  } catch {
-    return false
-  }
+  return discovery !== null && vercelBoard(discovery.url) !== null
 }
 
 /**
@@ -1688,7 +1683,8 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // its limit, or empty, with more after it.
       const keys = Object.keys(filters())
       const content = flags.text !== undefined ? [...flags.text].length >= 3 : keys.includes('mentions')
-      const searched = content && !keys.includes('after') && (await teamBoard())
+      // The page as answered (--json) doesn't depend on it, so it isn't asked then.
+      const searched = !flags.json && content && !keys.includes('after') && (await teamBoard())
       const paged = searched || (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text'))
       // Otherwise one thread more than asked for, where a read lists that many, tells whether the page is all of
       // them. Not for --json, which is the board's page as it answered.

@@ -1264,13 +1264,94 @@ describe('vercel()', () => {
         const api = fakeMessageboard({ search })
         const team = handleOn(api)
         const ada = handleOn(api, 'user:u_ada')
-        const root = await ada.post('dev', { text: 'deploy failed' })
-        await ada.reply(root.id, { text: 'cc @julian, can you look?' })
+        // What it looks for is only in the reply between the root and the newest one.
+        const root = await ada.post('dev', { text: 'deploy is red' })
+        await ada.reply(root.id, { text: 'cc @julian, it failed' })
         await ada.reply(root.id, { text: 'never mind' })
         for (const filter of [{ text: 'fa' }, { mentions: 'me' }, { by: 'ada' }, { from: 'board' }, { text: 'failed' }])
           expect(ids(await team.threads({ re: root.id, ...filter })), `${JSON.stringify(filter)}, search ${search}`).toEqual([root.id])
         expect(ids(await team.threads({ re: root.id, by: 'julian' })), `search ${search}`).toEqual([])
       }
+    })
+
+    it("reads on from a read after a cursor that stopped at its limit, to the threads it didn't list", async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true })
+      const team = handleOn(api)
+      const start = await team.post('dev', { text: 'the cursor' })
+      await pause()
+      const first = await team.post('dev', { text: 'build one failed' })
+      await pause()
+      const second = await team.post('dev', { text: 'build two failed' })
+      const page = await team.threads({ channel: 'dev', text: 'failed', after: start.id, limit: 1 })
+      expect(ids(page)).toEqual([first.id])
+      const next = await team.threads({ channel: 'dev', text: 'failed', after: page.cursor, limit: 1 })
+      expect(ids(next)).toEqual([second.id])
+      expect(ids(await team.threads({ channel: 'dev', text: 'failed', after: next.cursor, limit: 1 }))).toEqual([])
+    })
+
+    it("answers a channel's search that finds nothing with a cursor at the channel's activity, which a read after it goes on from", async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true })
+      const team = handleOn(api)
+      for (let n = 0; n < 1001; n += 50) await Promise.all(Array.from({ length: Math.min(50, 1001 - n) }, (_, i) => team.post('dev', { text: `quiet ${n + i}` })))
+      await pause()
+      const { cursor } = await team.threads({ channel: 'dev', text: 'needle' })
+      await pause()
+      const found = await team.post('dev', { text: 'a needle at last' })
+      expect(ids(await team.threads({ channel: 'dev', text: 'needle', after: cursor }))).toEqual([found.id])
+    }, 60_000)
+
+    it('searches one thread by --re after a cursor when it is active since, and asks nothing more when it is not', async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true })
+      const team = handleOn(api)
+      const root = await team.post('dev', { text: 'a long thread' })
+      const before = await team.reply(root.id, { text: 'the cursor' })
+      await pause()
+      for (let n = 0; n < 105; n += 35) await Promise.all(Array.from({ length: 35 }, (_, i) => team.reply(root.id, { text: n + i === 50 ? 'a needle' : `reply ${n + i}` })))
+      const last = await team.reply(root.id, { text: 'the end' })
+      api.requests.length = 0
+      expect(ids(await team.threads({ re: root.id, text: 'needle', after: before.id }))).toEqual([root.id])
+      expect(searches(api)).toBe(1)
+      expect(api.requests.filter((request) => /\/threads\/[^/]+\/messages/.test(request))).toEqual([])
+      api.requests.length = 0
+      expect(ids(await team.threads({ re: root.id, text: 'needle', after: last.id }))).toEqual([])
+      expect(searches(api)).toBe(0)
+    })
+
+    it("names the threads a read after a cursor lists by the first and newest messages the search answered with", async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      const start = await team.post('dev', { text: 'the cursor' })
+      await pause()
+      for (let n = 0; n < 10; n++) {
+        const root = await team.post('dev', { text: `build ${n} failed` })
+        await team.reply(root.id, { text: 'retried' })
+      }
+      await team.threads({ channel: 'dev' })
+      api.requests.length = 0
+      expect(ids(await team.threads({ channel: 'dev', text: 'failed', after: start.id }))).toHaveLength(10)
+      // The one message read is the cursor's, for its time.
+      expect(api.requests.filter((request) => /^GET .*\/messages\/[^/]+$/.test(request)).filter((request) => !request.includes(start.id))).toEqual([])
+    })
+
+    it('takes any number of labels in one thread, which it matches itself', async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true })
+      const team = handleOn(api)
+      const six = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`k${n}`, 'v']))
+      const root = await team.post('dev', { text: 'osprey nests', labels: six })
+      const reply = await team.reply(root.id, { text: 'osprey seen' })
+      for (const re of [reply.id, root.id]) expect(ids(await team.threads({ re, text: 'osprey', label: six })), re).toEqual([root.id])
+    })
+
+    it("keeps a task thread's labels in one thread after its root is deleted, as the search does", async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true })
+      const team = handleOn(api)
+      const { task } = await team.tasks.create('dev', { text: 'ship it' })
+      const reply = await team.reply(task.id, { text: 'a needle here' })
+      await team.delete(task.id)
+      const canceled = { 'board.task': 'canceled' }
+      expect(ids(await team.threads({ re: task.id, text: 'needle', label: canceled }))).toEqual([task.id])
+      expect(ids(await team.threads({ re: task.id, text: 'ne', label: canceled }))).toEqual([task.id])
+      expect(ids(await team.threads({ re: reply.id, text: 'needle', label: canceled }))).toEqual([task.id])
     })
 
     it('lists a thread read by --re after a cursor by its latest activity, not its newest match', async () => {
@@ -1380,6 +1461,30 @@ describe('vercel()', () => {
       expect(ids(await team.threads({ channel: 'dev', mentions: 'me', label: { kind: 'bug' } }))).toEqual([bug.id])
       expect(ids(await team.threads({ channel: 'dev', mentions: 'me', by: 'ada' }))).toEqual([bug.id])
       expect(searches(api)).toBe(3)
+    })
+
+    it("expands a name by the handle the board shows: an import its API names alike is someone else", async () => {
+      const api = fakeMessageboard({ platformHandles: true })
+      const team = handleOn(api)
+      const pong = handleOn(api, 'project:prj_pong:production')
+      await pong.register({ url: null, watch: {}, sync: [{ key: 'slack', platform: 'slack' }] })
+      const author = { id: 'slack:user:U9', handle: 'julian', name: 'Julian on Slack', avatar: null, isBot: false }
+      await pong.syncImport({ op: 'post', author, from: 'slack', channel: 'dev', text: 'hi from slack' })
+      const imported = (await team.actors()).find((actor) => actor.id.endsWith('+slack:user:U9'))!
+      expect(imported.handle).toBe('pong/julian')
+      await team.post('dev', { text: `cc @[${imported.id}]` })
+      const typed = await team.post('dev', { text: 'cc @julian' })
+      expect(ids(await team.threads({ channel: 'dev', mentions: 'julian' }))).toEqual([typed.id])
+    })
+
+    it('answers a mention of nothing, or of more than the search takes once written as it sends it, without a request', async () => {
+      const api = fakeMessageboard()
+      const team = handleOn(api)
+      await team.post('dev', { text: 'hello' })
+      api.requests.length = 0
+      expect(ids(await team.threads({ channel: 'dev', mentions: '' }))).toEqual([])
+      await expect(team.threads({ channel: 'dev', mentions: 'a'.repeat(600) })).rejects.toMatchObject({ status: 501, message: expect.stringContaining('more than 600 characters') })
+      expect(searches(api)).toBe(0)
     })
 
     it('reads one page of the channel for a mention where the team has no search, or with text under 3 characters', async () => {

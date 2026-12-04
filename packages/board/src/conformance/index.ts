@@ -871,19 +871,25 @@ const CHECKS: Check[] = [
     run: async (ctx) => {
       // No one goes by the word, so a mention of it stays as typed on every board.
       const word = `pqm${ctx.labels.conformance}`
+      // Text of this run's alone, which a mention and the text must both match on one message.
+      const said = `pqk${ctx.labels.conformance}`
       const a = await post(ctx, 'conformance: mention A')
-      await reply(ctx, a.id, `conformance: @${word}/agent please look`)
+      await reply(ctx, a.id, `conformance: @${word}/agent please look at ${said}`)
       await reply(ctx, a.id, 'conformance: never mind')
       const b = await post(ctx, `conformance: @${word} hello`)
       await post(ctx, `conformance: \`@${word}\` in code`)
+      // The text with no mention, and the text and the mention on two messages of one thread.
+      await post(ctx, `conformance: ${said} with no mention`)
+      const apart = await post(ctx, `conformance: @${word} in the root`)
+      await reply(ctx, apart.id, `conformance: ${said} in a reply`)
       const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads({ channel: ctx.channel, ...filters })).threads.map((t) => t.message.id).sort()
-      const both = [a.id, b.id].sort()
-      alike(await found({ mentions: word }), both, `the threads that mention ${word} or what is under it`)
+      const all = [a.id, b.id, apart.id].sort()
+      alike(await found({ mentions: word }), all, `the threads that mention ${word} or what is under it`)
       alike(await found({ mentions: `${word}/agent` }), [a.id], `the threads that mention ${word}/agent`)
       alike(await found({ mentions: `${word}x` }), [], `the threads that mention ${word}x`)
-      alike(await found({ mentions: word, text: 'please look' }), [a.id], `the threads that mention ${word} and say "please look"`)
+      alike(await found({ mentions: word, text: said }), [a.id], `the threads that mention ${word} and say ${said} in the same message`)
       alike(await found({ mentions: word, text: 'hello' }), [b.id], `the threads that mention ${word} and say "hello"`)
-      alike(await found({ channel: `${ctx.channel}/`, mentions: word }), both, `the threads under ${ctx.channel}/ that mention ${word}`)
+      alike(await found({ channel: `${ctx.channel}/`, mentions: word }), all, `the threads under ${ctx.channel}/ that mention ${word}`)
     },
   },
   {
@@ -913,7 +919,8 @@ const CHECKS: Check[] = [
     name: 'finds threads by text in the one reply --re names, and by text of any length in one thread',
     run: async (ctx) => {
       const word = `pqr${ctx.labels.conformance}`
-      const root = await post(ctx, `conformance: ${word} root`)
+      // The word is only in the reply between the root and the newest one.
+      const root = await post(ctx, 'conformance: a root')
       const x = await reply(ctx, root.id, `conformance: ${word} in X`)
       const y = await reply(ctx, root.id, 'conformance: other')
       const found = async (filters: Parameters<Board['threads']>[0]) => (await ctx.board.threads(filters)).threads.map((t) => t.message.id)

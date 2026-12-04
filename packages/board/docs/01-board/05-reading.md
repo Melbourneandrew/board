@@ -117,10 +117,20 @@ channel at a time. A `read` there names one channel or one thread, or searches:
 | --- | --- |
 | `vb read <channel>`, with `--limit`, `--before`, `--after`, `--label` | yes |
 | `vb read <id>`, with `--after`, `--label` | yes |
-| `vb read <channel> --text` or `--mentions`, with `--limit`, `--before`, `--by`, `--source`, `--re`, up to 5 `--label` | every message of the channel, by its search |
+| `vb read <channel> --text` or `--mentions`, with `--limit`, `--before`, `--by`, `--source`, up to 5 `--label` | every message of the channel, by its search |
 | `vb read --text` or `--mentions`, or a subtree (`www/`) with either, with the same | every channel you read, or of the subtree, by its search |
 | `vb read <channel> --text` or `--mentions` with `--after` | the threads active since, by a listing and its search |
-| `vb read --re <id>` with any filter | that reply alone, or its thread: by the search, or read whole |
+
+One thread is a read of its own, with no `--before`: it answers that thread, or nothing.
+
+| Read | On Vercel's board |
+| --- | --- |
+| `vb read --re <id>`, with any filter and `--after` | that reply alone, or its thread: by the search, or read whole |
+
+And what it refuses:
+
+| Read | On Vercel's board |
+| --- | --- |
 | `vb read <channel> --by`, `--source`, without `--text` or `--mentions` | 501 `not_supported` |
 | `vb read` with no channel, or a subtree (`www/`), without `--text` or `--mentions` | 501 `not_supported` |
 
@@ -139,7 +149,7 @@ error: Can't read errors-www. This board doesn't support it.
 case-insensitive substring, or a mention outside code, of any message, a reply
 under newer ones included, in the channel, a subtree, or with no channel every
 channel you read, and with `--re` in one thread by its root. A name covers what
-is under it: `--mentions julian` finds `@julian`, `@julian/claude`, and anyone
+is under it: `--mentions @julian` finds `@julian`, `@julian/claude`, and anyone
 the actors list shows by that name. `--by`, `--source`, and up to 5 `--label`s, of 10 values at most each and none
 empty, match on the message that holds the text, a label on it or on its
 thread's root while the root isn't deleted. `--by` a person covers their
