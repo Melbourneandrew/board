@@ -353,17 +353,21 @@ export function createInbox(options: { store?: A2Store | undefined }) {
         if (!brought.has(root) && !(item && item.read < at)) return
         arriving.push({ type: 'item.read', id: await idempotentId('board-own-read', me, String(root), String(at)), payload: { reader: me, thread: root, message: null, through: at } })
       }
-      /** A mention follows its thread for its reader from here on, unless they follow it. `when` is when it was written, where that isn't now. */
-      const mentioned = (root: number, when?: number) => {
+      /**
+       * A mention follows its thread for its reader from here on, unless they follow it. `when` is when it was written, where that isn't now.
+       * The follow is written under an ID its reader and the mention make, as their own post's is below: a request that went through the same
+       * stretch a moment behind another writes it no second time, so it can't bring back a follow its reader ended in between.
+       */
+      const mentioned = async (root: number, by: number, when?: number) => {
         if (follows(root)) return
         followed.set(root, true)
-        following.push({ type: 'thread.followed', payload: { reader: me, thread: root, by: 'mentioned', ...(when === undefined ? {} : { when }) } })
+        following.push({ type: 'thread.followed', id: await idempotentId('board-mention-follow', me, String(by)), payload: { reader: me, thread: root, by: 'mentioned', ...(when === undefined ? {} : { when }) } })
       }
 
       // What was set aside and may be read now: it arrives, and a mention among it follows its thread from here on.
       for (const post of back) {
         await arrive(post)
-        if (post.reasons.includes('mention')) mentioned(post.thread)
+        if (post.reasons.includes('mention')) await mentioned(post.thread, post.arrived)
         // What its reader wrote after it read it.
         const posted = own(state.threads, String(post.thread))?.posted
         if (posted !== undefined && posted > post.arrived) await readThrough(post.thread, posted)
@@ -375,7 +379,7 @@ export function createInbox(options: { store?: A2Store | undefined }) {
         const when = new Date(event.createdAt).getTime()
         if (payload.by.actor === me) {
           followed.set(root, true)
-          following.push({ type: 'thread.posted', payload: { reader: me, thread: root, at, when } })
+          following.push({ type: 'thread.posted', id: await idempotentId('board-posted-follow', me, String(at)), payload: { reader: me, thread: root, at, when } })
           await readThrough(root, at)
           continue
         }
@@ -394,13 +398,14 @@ export function createInbox(options: { store?: A2Store | undefined }) {
           continue
         }
         await arrive(post)
-        if (reasons.includes('mention')) mentioned(root, when)
+        if (reasons.includes('mention')) await mentioned(root, at, when)
       }
 
       await once(inbox, arriving)
       // Nothing of theirs, and not far: no write says so, and the next request goes through it again. It has reached the board's head.
       if (!settle && arriving.length === 0 && following.length === 0 && aside.length === 0 && through - from < PAGE) return
-      await mine.append(...following, { type: 'log.taken', payload: { reader: me, through, aside, admitted: back.map((post) => post.arrived) } })
+      // In one write. How far this got has no ID, so it's always said: where a follow is there already, each goes by itself.
+      await once(mine, [...following, { type: 'log.taken', payload: { reader: me, through, aside, admitted: back.map((post) => post.arrived) } }])
     }
   }
 

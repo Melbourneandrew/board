@@ -4602,6 +4602,10 @@ tests check.
 - What's set aside for a reader who's never let in stays, a record each.
 - A deleted message still counts as unread until its item is read.
 - An edit that adds a mention reaches no one: only a post arrives.
+- A first request looks for where to start in messages as they read then, not
+  as they were posted: a mention edited out or deleted before the one it named
+  ever asked, with nothing of theirs before it, isn't taken in. Any later
+  request takes a mention in as it was posted.
 - An item keeps at most 1,000 unread messages, and says 1,000 for more.
 - Whether a deployment's inbox reaches it as a tail of its watchers
   (`--inbox`), since nothing holds a stream there.
