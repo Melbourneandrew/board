@@ -1510,14 +1510,18 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     }
     return keepActors(who, read)
   }
-  /** Keeps the actors an answer came with (`with=actors`), as if each one it names had been asked for by ID, one the API left out as one it doesn't have. */
+  /**
+   * Keeps the actors an answer came with (`with=actors`), as if each one it names had been asked for by ID, one the
+   * API left out as one it doesn't have. And whoever else it sent a view of: an API that names who the messages
+   * mention sends theirs, so showing a mention by name asks for no actor apart.
+   */
   function keepActors<T extends Named>(who: Who, answer: T): T {
     if (!answer.actors) return answer
     const views = new Map(answer.actors.map((view) => [view.id, view] as const))
     const { asked } = namesOf(who)
     const at = Date.now()
     if (asked.size >= 10_000) asked.clear()
-    for (const { id } of namedIn(answer)) {
+    for (const id of new Set([...namedIn(answer).map((actor) => actor.id), ...views.keys()])) {
       const view = views.get(id)
       // Someone the API left out this time keeps a name read a moment ago.
       if (view || !asked.has(id) || at - asked.get(id)!.at > NAMES_FRESH_MS) asked.set(id, { at, view: Promise.resolve(view) })

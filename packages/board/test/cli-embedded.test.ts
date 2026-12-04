@@ -838,6 +838,38 @@ describe('the embedded CLI', () => {
     }
   })
 
+  it('asks for no actor apart where the API names who a text mentions with the read', async () => {
+    const home = await isolated()
+    const api = fakeMessageboard({ slug: 'acme', inlineActors: true, inlineThreadMessages: true, mentionNames: true })
+    const on = (principal: string) => board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, principal) }) })
+    // Val is on the board, but wrote nothing in general.
+    await on('user:u_val').post('dev', { text: 'elsewhere' })
+    const root = await on('user:u_ada').post('general', { text: 'can @[vercel:user:u_val] look?' })
+    const lists: string[][] = []
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/actors')) lists.push(url.searchParams.getAll('id'))
+      return api.fetch(input, init)
+    })
+    const cwd = process.cwd()
+    process.chdir(home)
+    try {
+      vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+      for (const target of ['general', root.id]) {
+        // A process that has read nothing, as each run of the CLI is.
+        const app = createApp({ appName: 'vercel board' })
+        lists.length = 0
+        const read = await capture(() => app.run(['read', target, '--scope', 'acme']))
+        expect(read).toMatchObject({ code: 0, stdout: expect.stringContaining('can @u_val look?') })
+        expect(lists).toEqual([])
+      }
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it('shows a deployment by its project, with its environment outside production, or by its ID where the API names it by that', async () => {
     for (const [projectIdHandles, production, preview] of [
       [false, 'www', 'www (preview)'],
