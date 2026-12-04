@@ -97,6 +97,10 @@
       "types": "./dist/sync-connect.d.mts",
       "default": "./dist/sync-connect.mjs"
     },
+    "./sync-jira": {
+      "types": "./dist/sync-jira.d.mts",
+      "default": "./dist/sync-jira.mjs"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

@@ -53,7 +53,7 @@ const TARGET_MAX = 300
 /** A connector's name is its events' author's on the board, and a board keeps a name of up to 128 characters. */
 const CONNECTOR_MAX = 128
 
-async function hashOf(text: string): Promise<string> {
+export async function hashOf(text: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
@@ -72,7 +72,7 @@ const slug = (value: string) => value.toLowerCase().replace(/[^a-z0-9._-]+/g, '-
  * environment, or another connector is refused, and so is every request where this deployment
  * can't tell its own project and environment.
  */
-async function forwardedBy(request: Request, connector: string): Promise<{ service: string }> {
+export async function forwardedBy(request: Request, connector: string): Promise<{ service: string }> {
   const token = request.headers.get('authorization')?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim()
   if (!token) throw unauthorized('no token: Vercel Connect forwards a trigger with one')
   const claims = await vercelClaims(token)
