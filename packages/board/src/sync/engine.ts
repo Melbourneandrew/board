@@ -740,6 +740,8 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
           op: 'post',
           from: key,
           source: from,
+          // Text the provider wrote itself carries its blocks: a platform's own never does.
+          ...(platform.boardText ? { boardText: true as const } : {}),
           ...input,
           ...(links ? { links: sentLinks(links) } : {}),
           origin: input.origin ?? null,

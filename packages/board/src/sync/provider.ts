@@ -87,6 +87,13 @@ export type ProviderOptions = {
   uploadsFiles?: boolean
   /** Whether a new thread's root can carry its files in the same message as its text. */
   startsThreadsWithFiles?: boolean
+  /**
+   * Whether the provider writes its events' text itself, from data its platform vouched for, where
+   * a platform's text is what people wrote there. Its messages then carry the blocks in their
+   * text, as a message written on the board does. Never for a platform people write on: anyone
+   * there could post a block no one checked.
+   */
+  boardText?: boolean
 }
 
 export const ReceivedEvent = z.object({ event: ExternalEvent, raw: z.unknown(), dedupe: z.string().min(1) })
@@ -105,6 +112,7 @@ export abstract class SyncProvider<E extends ProviderEvent = ProviderEvent> {
   readonly startsThreadsWithFiles: boolean
   /** Which person on the board one of its users is, when this sync says: `ProviderOptions.person`. */
   readonly person: PersonOf | null
+  readonly boardText: boolean
   // A method's parameter is checked both ways, so a SlackProvider is still a SyncProvider.
   private readonly fn: { run(sync: Sync<E>): unknown }
   protected readonly options: ProviderOptions
@@ -121,6 +129,7 @@ export abstract class SyncProvider<E extends ProviderEvent = ProviderEvent> {
     this.uploadsFiles = options.uploadsFiles ?? false
     this.startsThreadsWithFiles = this.uploadsFiles && (options.startsThreadsWithFiles ?? false)
     this.person = options.person ?? null
+    this.boardText = options.boardText ?? false
   }
 
   abstract receive(key: string, request: Request, emit: Receive): Promise<Response>

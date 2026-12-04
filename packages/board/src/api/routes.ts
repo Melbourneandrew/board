@@ -694,6 +694,11 @@ export const SyncImportBody = z.discriminatedUnion('op', [
     text: z.string().max(MESSAGE_TEXT_MAX).default(''),
     labels: NewLabels.optional(),
     noSync: z.boolean().optional(),
+    /**
+     * Its provider wrote the text itself, from data its platform vouched for, where a platform's
+     * text is what people wrote there: the message carries the blocks in it. They aren't checked.
+     */
+    boardText: z.literal(true).optional(),
     attachments: z.array(AttachmentId).max(ATTACHMENTS_PER_MESSAGE_MAX).optional(),
     links: z.array(ImportLink).max(LINKS_PER_MESSAGE_MAX).optional(),
     mentioned: Mentioned,
@@ -989,7 +994,7 @@ export type TaskClaim = { epoch: number; token: string; until: string }
  */
 export type ActorView = Pick<Actor, 'kind' | 'handle' | 'name' | 'avatar' | 'via' | 'platform' | 'person'> & { verified?: true }
 /** A message as clients see it: its IDs are refs, and `version` says which of two views of it is newer. */
-export type MessageView = Omit<Message, 'id' | 're' | 'replyTo' | 'links' | 'schedule' | 'task' | 'version' | 'revision' | 'platformText'> & {
+export type MessageView = Omit<Message, 'id' | 're' | 'replyTo' | 'links' | 'schedule' | 'task' | 'version' | 'revision' | 'platformText' | 'boardText'> & {
   id: string
   /** The thread's root, or null for a root. */
   re: string | null

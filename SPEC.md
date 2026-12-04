@@ -1526,7 +1526,10 @@ message.blocks   // [{ schema: 'sandbox', version: 1, data: { id: 'sbx-123', act
   blocks go out to platforms, and none come in. The same goes for an edit a
   sync brings in to a message written on the board: its text is the
   platform's from then on, and it carries no blocks until it's edited on the
-  board again. What a sync writes on the board itself (an import with `from:
+  board again. The one exception is a provider that writes its events' text
+  itself, from data its platform vouched for (`boardText`): its import says
+  so, and the message carries the blocks in its text, unchecked. What a sync
+  writes on the board itself (an import with `from:
   null`, a sync callback's client's or a sync elsewhere's) is written on the
   board, and checked as any write, before the middleware and after. A block's
   fence is code to whatever reads or rewrites mentions, so its data stays as

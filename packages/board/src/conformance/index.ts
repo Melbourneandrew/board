@@ -2256,6 +2256,16 @@ const CHECKS: Check[] = [
         check(message.author?.via !== undefined, `the import's author should say who it's via, got ${show(message.author)}`)
         same(message.from, key, "the import's from")
         same(message.origin?.thread, thread, "the import's origin")
+        // A platform's text carries no blocks, whatever it says: anyone there could have written it.
+        // Text its provider wrote itself carries them, unchecked, as the import says.
+        const data = { run: ctx.labels.conformance }
+        const fenced = `conformance: an event\n\n${block('conformance-event@1', data)}`
+        const reply = async (at: string, extra: { boardText?: true } = {}) => {
+          const made = await ctx.board.syncImport({ op: 'post', author, from: key, re: id!, text: fenced, noSync: true, origin: { thread, subthread: null, message: at, context: null }, ...extra })
+          return (await ctx.board.thread(id!)).replies.find((found) => found.id === made.message)
+        }
+        same(canonical((await reply('4'))?.blocks), '[]', "the blocks of an import of a platform's text")
+        same(canonical((await reply('5', { boardText: true }))?.blocks), canonical([{ schema: 'conformance-event', version: 1, data }]), 'the blocks of an import whose provider wrote its text')
         const found = await ctx.board.syncFind({ thread, message: '1' })
         same(found.message, id, 'the message found by its platform IDs')
         check(found.thread !== null, 'the thread found by its platform thread')
@@ -2279,7 +2289,8 @@ const CHECKS: Check[] = [
         check(targets.some((row) => row.target === external.thread && row.message === external.message), `where the thread is synced should show the copy its receipt recorded, got ${show(targets)}`)
         await rejects(ctx.board.linked(`https://conformance.invalid/${ctx.labels.conformance}`), 404, 'message_not_found', 'a link no sync here knows')
       } finally {
-        // Its author is the platform user: only an import can take it down.
+        // Its author is the platform user: only an import can take it down, its replies first.
+        for (const message of ['4', '5']) await ctx.board.syncImport({ op: 'delete', author, from: key, origin: { thread, message } }).catch(() => {})
         await ctx.board.syncImport({ op: 'delete', author, from: key, origin }).catch(() => {})
         // And a second root, on a board that took one.
         await ctx.board.syncImport({ op: 'delete', author, from: key, origin: { thread, message: '3' } }).catch(() => {})

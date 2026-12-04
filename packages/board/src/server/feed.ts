@@ -129,7 +129,7 @@ export function taskView(task: Task): TaskView {
 /** A message as `reader` sees it. Every view names its reader, so none shows a link's snapshot by default. */
 export function view(message: Message, actors: ActorsState, reader: Reader): MessageView {
   // A message folded before mentions were text alone keeps the actor IDs they resolved to.
-  const { blind, version, revision, schedule, task, platformText, mentions: _mentions, ...shown } = message as Message & { mentions?: unknown }
+  const { blind, version, revision, schedule, task, platformText, boardText, mentions: _mentions, ...shown } = message as Message & { mentions?: unknown }
   return {
     ...shown,
     ...(task ? { task: taskView(task) } : {}),
@@ -149,8 +149,8 @@ export function view(message: Message, actors: ActorsState, reader: Reader): Mes
     ),
     author: actorView(actors, message.by.actor),
     // Written on the board, so checked when it was: what a sync brought in, a whole message or an
-    // edit of one, is a platform's text.
-    blocks: message.from === null && !platformText ? blocksIn(message.text) : [],
+    // edit of one, is a platform's text, unless its provider wrote that text itself.
+    blocks: (message.from === null ? !platformText : boardText === true) ? blocksIn(message.text) : [],
   }
 }
 

@@ -115,6 +115,8 @@ type ApiMessage = {
   /** The sync key an import came through, its importer's (`createdBy`), and where it is on its platform. */
   from?: string
   origin?: { channel?: string; thread: string; subthread?: string | null; message: string; context?: string | null }
+  /** On an import whose provider wrote its text itself: it carries the blocks in it. */
+  boardText?: boolean
   noSync?: boolean
   links?: { url: string; message?: string | null; snapshot?: Link['snapshot']; unavailable?: string | null }[]
   attachments?: Attachment[]
@@ -1734,7 +1736,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       ...(message.schedule ? { schedule: { id: message.schedule.id, n: message.schedule.n } } : {}),
       ...(root && message.task ? { task: taskView(message.task) } : {}),
       // The API keeps text alone: its blocks are read out of it here, for what was written on the board.
-      blocks: (message.from ?? null) === null && message.deletedAt === undefined ? blocksIn(message.text) : [],
+      blocks: ((message.from ?? null) === null || message.boardText === true) && message.deletedAt === undefined ? blocksIn(message.text) : [],
     }
   }
 
@@ -3027,6 +3029,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         text: await asNamed(who, body),
         ...(body.labels && Object.keys(body.labels).length ? { labels: body.labels } : {}),
         ...(body.noSync ? { noSync: true } : {}),
+        ...(body.boardText ? { boardText: true } : {}),
         ...(body.attachments?.length ? { attachments: body.attachments } : {}),
         ...(body.links?.length ? { links: body.links } : {}),
         ...mentioned(body),

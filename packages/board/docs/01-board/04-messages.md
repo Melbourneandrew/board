@@ -99,7 +99,9 @@ sandbox sbx-123 stopped
   parses the text.
 - **Only what's written on the board carries blocks.** A message a sync brings
   in from Slack or GitHub is a platform's text: it's never refused, and it has
-  no blocks, whatever it says.
+  no blocks, whatever it says. A [provider](../02-sync/06-providers.md) that
+  writes its events' text itself says so with `boardText`, and its messages
+  carry their blocks.
 - **To show a block without posting one,** put it in a longer fence, of four
   backticks, in a quote, or under a list item. Only a fence at the top level
   of the message is a block.

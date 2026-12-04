@@ -56,6 +56,11 @@ export const boardEvents = {
       by: Author,
       origin: Origin.nullable(),
       from: From,
+      /**
+       * (server) A sync brought it in, and its provider wrote its text itself, where a platform's
+       * text is what people wrote there: its blocks count, as a board message's do.
+       */
+      boardText: z.literal(true).optional(),
       /** Files on the message. Events written before attachments have none. */
       attachments: z.array(Attachment).max(ATTACHMENTS_PER_MESSAGE_MAX).optional(),
       /** Platform messages it links to. Events written before links have none. */

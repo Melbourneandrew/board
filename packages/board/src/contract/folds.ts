@@ -75,6 +75,11 @@ export type Message = {
    * sync brought in, which the board can't refuse or check. An edit made on the board clears it.
    */
   platformText?: true
+  /**
+   * Set on a message a sync brought in whose text its provider wrote itself, from data its
+   * platform vouched for: it carries blocks, as a message written on the board does.
+   */
+  boardText?: true
   /** The index of the last event that changed it. Folds from before it existed leave it out. */
   version?: number
   /** The index of its post, or of its last edit or delete. Folds from before it existed leave it out. */
@@ -128,6 +133,7 @@ function foldMessage(state: MessagesState, event: BoardEvent): Message | undefin
         links: payload.links ?? [],
         ...(payload.schedule ? { schedule: { ...payload.schedule } } : {}),
         ...(payload.blind ? { blind: true as const } : {}),
+        ...(payload.boardText ? { boardText: true as const } : {}),
       }
       state.byId[event.index] = message
       if (payload.re !== null) (state.replies[payload.re] ??= []).push(event.index)

@@ -53,6 +53,7 @@ type Message = {
   schedule?: { id: string; n: number }
   /** An import's sync key, and where it is on its platform. */
   from?: string
+  boardText?: boolean
   origin?: Record<string, unknown>
   noSync?: boolean
   links?: { url: string; message?: string | null; snapshot?: unknown; unavailable?: string | null }[]
@@ -547,6 +548,7 @@ function fakeBoard(shared: Shared, boardId: string) {
     ...(m.from !== undefined ? { from: m.from } : {}),
     ...(m.origin ? { origin: m.origin } : {}),
     ...(m.noSync ? { noSync: true } : {}),
+    ...(m.boardText ? { boardText: true } : {}),
     ...(m.links?.length ? { links: m.links } : {}),
     ...(taskOn(m) ? { task: showTask(taskOn(m)!) } : {}),
   })
@@ -1978,6 +1980,8 @@ function fakeBoard(shared: Shared, boardId: string) {
         if (body.from !== undefined && body.from !== null) message.from = body.from
         if (origin) message.origin = origin
         if (body.noSync) message.noSync = true
+        if (body.boardText !== undefined && body.boardText !== true) throw new Refused(400, 'invalid_import')
+        if (body.boardText) message.boardText = true
         if (body.links?.length) keepLinks(message, body.links, actor)
         if (origin) {
           // A platform root binds its thread to its platform thread, which announces nothing.

@@ -206,6 +206,8 @@ export type PostInput = WriteOrigin & {
   id?: string | undefined
   origin?: Origin | null
   from?: string | null
+  /** An import whose provider wrote its text itself: it carries the blocks in it. */
+  boardText?: true | undefined
   /** Files the board stored, as it recorded them. */
   attachments?: Attachment[]
   /** Platform messages it links to. */
@@ -341,6 +343,7 @@ async function commitPost(
         by: identity.author,
         origin: input.origin ?? null,
         from: input.from ?? null,
+        ...(input.boardText ? { boardText: true as const } : {}),
         ...(input.attachments?.length ? { attachments: input.attachments } : {}),
         ...(input.links?.length ? { links: input.links } : {}),
         ...(input.schedule ? { schedule: input.schedule } : {}),
