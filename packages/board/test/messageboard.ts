@@ -17,6 +17,11 @@ type Principal =
   | { type: 'github'; repositoryId: string; repository: string }
   | { type: 'oidc'; issuer: string; subject: string }
   | { type: 'external'; id: string; syncKey: string }
+
+/** Who the sync Vercel runs for a board itself is: a project of Vercel's own, on every board. */
+const OWN_SYNC = { type: 'project', projectId: 'board-sync', environment: 'production' } as const satisfies Principal
+/** That sync, as a test's caller: what it writes is what Vercel's API finds a link's message in. */
+export const VERCELS_SYNC = 'project:board-sync:production'
 type Actor = {
   id: string
   principal: Principal
@@ -125,10 +130,14 @@ type ActorView = {
   avatar?: string
   via?: { name: string | null; environment: string }
   platform?: string
+  /** The person a platform user is, as the sync that imported them said at their last import. */
+  person?: string
   lastSeenAt: number
 }
 
 const EMOJI = /^[a-z0-9_+-]{1,64}$/
+/** A person, by the actor ID the API gives one of Vercel's users. */
+const PERSON = /^vercel:user:[A-Za-z0-9_-]{1,128}$/
 const CHANNEL = /^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/
 const MESSAGE_ID = /^msg_([0-9a-f-]{36})_(\d+)$/
 
@@ -1930,7 +1939,9 @@ function fakeBoard(shared: Shared, boardId: string) {
         : { id: `${owner}+${body.author.id}`, principal, profile: { name: body.author.id, platform: { key, platform: platformOf(owner, key), userId: String(body.author.id).slice(key.length + 1) } } }
       const via = shared.externalImports ? {} : { via: { name: shared.directory.projects[principal.projectId] ?? null, environment: principal.environment }, platform: platformOf(owner, key) }
       const handle = shared.externalImports || shared.platformHandles ? body.author.handle : importedHandle(shared.directory.projects[principal.projectId] ?? principal.projectId, body.author.handle, userIdOf(body.author.id))
-      actors.set(author.id, { id: author.id, kind: 'external', handle, name: body.author.name, ...(body.author.avatar ? { avatar: body.author.avatar } : {}), ...via, lastSeenAt: now() })
+      // Who the author is on the team is the sync's word, kept as each import says it: one without it says no one.
+      if (body.author.person !== undefined && !PERSON.test(String(body.author.person))) throw new Refused(400, 'invalid_import')
+      actors.set(author.id, { id: author.id, kind: 'external', handle, name: body.author.name, ...(body.author.avatar ? { avatar: body.author.avatar } : {}), ...via, ...(body.author.person ? { person: body.author.person } : {}), lastSeenAt: now() })
       // The platform users a post's or an edit's text mentions, by the actor each is: one the board hasn't met is
       // recorded as the author is, one it knows keeps its row, and one the text doesn't mention is left out.
       if ((body.op === 'post' || body.op === 'edit') && body.mentioned !== undefined) {
@@ -2133,8 +2144,13 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (!message) throw new Refused(404, 'message_not_found')
       const mine = copies.get(message.id) ?? {}
       const failed = failures.get(message.id) ?? {}
+      // Slack's link to a copy, as Vercel asks Slack for it: a reply's names its thread.
+      const slackLink = (copy: { thread: string; message: string } | undefined) => {
+        const [, channel, thread] = copy?.thread.split(':') ?? []
+        return copy && channel ? `https://acme.slack.com/archives/${channel}/p${copy.message.replace('.', '')}${thread === copy.message ? '' : `?thread_ts=${thread}&cid=${channel}`}` : null
+      }
       return {
-        // Every project's targets, each saying whose it is.
+        // Every project's targets, each saying whose it is. Vercel links the copies the sync it runs for the board made.
         targets: (bindings.get(message.threadId) ?? []).map(({ target, projectId }) => ({
           target,
           key: prefixOf(target),
@@ -2142,8 +2158,24 @@ function fakeBoard(shared: Shared, boardId: string) {
           message: mine[`${projectId ?? ''}|${target}`]?.message ?? null,
           undelivered: failed[`${projectId ?? ''}|${target}`] ?? null,
           ...(projectId !== undefined ? { projectId } : {}),
+          ...(projectId === OWN_SYNC.projectId ? { url: slackLink(mine[`${projectId}|${target}`]) } : {}),
         })),
       }
+    }
+    if (method === 'GET' && rest === '/links') {
+      // Vercel reads a link with the sync it runs for the board itself, which mirrors Slack channels: a permalink's
+      // channel, thread, and ts, looked up under that sync's keys, for whoever may read the message.
+      const link = /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})(?:\?(.*))?$/.exec(url.searchParams.get('url') ?? '')
+      const ts = link ? `${link[2]}.${link[3]}` : ''
+      const thread = link ? `${link[1]}:${/(?:^|&)thread_ts=(\d+\.\d+)/.exec(link[4] ?? '')?.[1] ?? ts}` : ''
+      const own = scopeOf(OWN_SYNC)
+      const id = [...platformMessages].find(([at]) => {
+        const [scope, key, platformThread, platformMessage] = at.split('|')
+        return link !== null && scope === own && platformThread === `${key}:${thread}` && platformMessage === ts
+      })?.[1]
+      const message = id ? messageNamed(id) : undefined
+      if (!message || !mayRead(actor, threadAt(message.threadId).channelId)) throw new Refused(404, 'message_not_found')
+      return { thread: message.threadId, message: message.id }
     }
     if (method === 'GET' && rest === '/sync/linked') {
       const thread = url.searchParams.get('thread') ?? ''
@@ -2353,7 +2385,7 @@ function fakeBoard(shared: Shared, boardId: string) {
       return again
     }
     if (rest === '/watchers' || rest.startsWith('/watchers/')) return watchers(method, rest, actor, body, url)
-    if (rest.startsWith('/sync/') || /^\/messages\/[^/]+\/synced$/.test(rest)) {
+    if (rest.startsWith('/sync/') || rest === '/links' || /^\/messages\/[^/]+\/synced$/.test(rest)) {
       const answered = syncRoute(method, rest, actor, body, url)
       if (answered !== undefined) return answered
     }

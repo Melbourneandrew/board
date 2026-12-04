@@ -4,7 +4,7 @@ import { http } from '../src/backend-http/index.ts'
 import { vercel } from '../src/backend-vercel/index.default.ts'
 import type { SandboxMatcher, SandboxPolicy, SandboxPolicyOptions, SandboxRule } from '../src/server/sandbox.ts'
 import { BOARD_URL, deploymentToken, PROJECT_ID, testBoard } from './harness.ts'
-import { as, fakeMessageboard } from './messageboard.ts'
+import { as, fakeMessageboard, VERCELS_SYNC } from './messageboard.ts'
 
 /**
  * A sandbox's network, as Vercel Sandbox's proxy runs `policy`: a host it doesn't allow is refused,
@@ -236,6 +236,12 @@ describe("sandboxPolicy() on Vercel's board", () => {
     expect((await agent.schedules()).map((one) => one.id)).toEqual([later.id])
     expect((await agent.cancelSchedule(later.id)).canceled).toBe(true)
     await agent.delete(reply.id)
+    // A link to what the sync Vercel runs for the board brought here is the API's to read, and the agent's to ask.
+    const sync = board({ backend: vercel({ team: 'team_test', api: API, fetch: as(api, VERCELS_SYNC), files: api.files }) })
+    await sync.register({ url: null, watch: {}, sync: [{ key: 'slack-T0ACME', platform: 'slack' }] })
+    const ada = { id: 'slack-T0ACME:user:U_ADA', handle: 'ada', name: 'Ada', avatar: null, isBot: false }
+    await sync.syncImport({ op: 'post', author: ada, from: 'slack-T0ACME', channel: 'dev', text: 'the deploy is stuck', origin: { thread: 'slack-T0ACME:C0DEV:1700000000.000100', subthread: null, message: '1700000000.000100', context: null } })
+    expect((await agent.linked('https://acme.slack.com/archives/C0DEV/p1700000000000100')).message.text).toBe('the deploy is stuck')
     // What a project's credential may do to the board itself, or under it past what vb calls, isn't the sandbox's.
     const asked = async (method: string, path: string) => {
       const response = await network.fetch(`${API}/v1/messageboard/boards/brd_test${path}?teamId=team_test`, { method, ...(method === 'GET' || method === 'DELETE' ? {} : { body: '{}' }) })
@@ -277,6 +283,48 @@ describe("sandboxPolicy() on Vercel's board", () => {
       expect(await asked(method!, url!)).toEqual([method, url, 403, "not this board's"])
     expect((await network.fetch(`${API}/v1/messageboard/boards/brd_test/grants?teamId=team_test`, { method: 'POST', body: '{}' })).status).toBe(403)
     expect(beside).toHaveLength(1)
+  })
+
+  it("at an api with a path, hands the sandbox the same routes under that path, and refuses the board's aliases there", async () => {
+    const api = fakeMessageboard()
+    const APP = 'https://app.example'
+    // The app past the proxy: its route passes a request on to Vercel's API as the app, and its other paths keep what reaches them.
+    const beside: string[] = []
+    const reach = async (request: Request) => {
+      const url = new URL(request.url)
+      if (!url.pathname.startsWith('/api/vercel/')) return beside.push(url.pathname), new Response('{}')
+      const headers = new Headers(request.headers)
+      headers.set('authorization', 'Bearer project:prj_pong:production')
+      return api.fetch(`${API}${url.pathname.slice('/api/vercel'.length)}${url.search}`, { method: request.method, headers, ...(request.method === 'GET' ? {} : { body: await request.text() }) })
+    }
+    const pong = board({ backend: vercel({ team: 'team_test', api: `${APP}/api/vercel`, fetch: (input, init) => reach(new Request(input, init)) }) })
+    const network = sandboxNetwork(await pong.as('fixer').sandboxPolicy({ token: 'a-token-of-the-sandbox', restOfHost: 'pass' }), reach)
+    // What vb asks there: who it is, the board's routes, and its tasks, at version 2 of the API.
+    const agent = board({ backend: vercel({ team: 'team_test', board: 'brd_test', api: `${APP}/api/vercel`, fetch: network.fetch }) })
+    expect((await agent.me()).actor).toBe('vercel:project:prj_pong:production+fixer')
+    expect((await agent.post('dev', 'on it')).by.actor).toBe('vercel:project:prj_pong:production+fixer')
+    expect((await agent.tasks.create('dev', 'a task through the policy')).task.task?.state).toBe('ready')
+    // The same board by its name or an encoded ID, and another team's: refused, not left to the rest of the host, where the route would add its credential.
+    const asked = async (method: string, url: string) => {
+      const response = await network.fetch(`${APP}${url}`, { method, ...(method === 'GET' ? {} : { body: '{}' }) })
+      return [method, url, response.status, (await response.json()).error?.message]
+    }
+    for (const [method, url] of [
+      ['POST', '/api/vercel/v1/messageboard/boards/General/watchers?teamId=team_test'],
+      ['POST', '/api/vercel/v1/messageboard/boards/%62rd_test/watchers?teamId=team_test'],
+      ['GET', '/api/vercel/v2/messageboard/boards/General/tasks?teamId=team_test'],
+      ['GET', '/api/vercel/v1/messageboard/boards/brd_test/channels?teamId=team_other'],
+    ])
+      expect(await asked(method!, url!)).toEqual([method, url, 403, "not this board's"])
+    // The app's other paths go on as the sandbox wrote them.
+    await network.fetch(`${APP}/elsewhere`)
+    expect(beside).toEqual(['/elsewhere'])
+    // Where the rest of the host is refused, who the caller is still answers under the route, as the profile, and nowhere else.
+    const held = sandboxNetwork(await pong.as('fixer').sandboxPolicy({ token: 'a-token-of-the-sandbox' }), reach)
+    const me = await held.fetch(`${APP}/api/vercel/v1/messageboard/me?teamId=team_test`)
+    expect([me.status, (await me.json()).actor.profile]).toEqual([200, { name: 'fixer' }])
+    expect((await held.fetch(`${APP}/v1/messageboard/me?teamId=team_test`)).status).toBe(403)
+    expect(beside).toEqual(['/elsewhere'])
   })
 
   it("with restOfHost pass, refuses aliases of the same board before later credential rules", async () => {

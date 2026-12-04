@@ -36,7 +36,8 @@ discovery there names another URL, they get no token and fail with
 another one and collect tokens it could replay there.
 
 Outside Node, `board({ fetch })` brings its own credentials for Vercel's board,
-since nothing finds them. See the [handle reference](../04-reference/02-board.md).
+since nothing finds them, or `board({ api })` names a route of your app that
+adds them. See the [handle reference](../04-reference/02-board.md).
 
 ### From your terminal
 
@@ -181,6 +182,10 @@ It shows through the project, with its environment outside production:
 Each sync's profile of a user is an actor of its own: two syncs' Malte don't
 group, react, or match `--by` together, and only a sync's own imports change
 its profile's name and avatar.
+
+A sync may say which person a platform user is: `person` beside them, that
+person's actor ID. It gives the platform user nothing, and it's the sync's
+word. See [who a platform user is](../02-sync/01-overview.md#who-a-platform-user-is).
 
 ## Machines outside the project
 
