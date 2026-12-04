@@ -5,7 +5,7 @@ import { sha256 } from '../client/ids.ts'
 import { IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, RemoteWatcherId, TASK_LABEL, type Attachment, type Author, type Labels, type TaskState } from '../contract/schemas.ts'
 import type { ExternalAuthor, Link, Origin } from '../contract/external.ts'
 import { blocksIn } from '../contract/blocks.ts'
-import { mentionsIn, mentionTerm, mentionTerms, meTerms, replaceMentions, type MentionMatch } from '../contract/mentions.ts'
+import { mentionsIn, mentionTerm, meTerms, replaceMentions, type MentionMatch } from '../contract/mentions.ts'
 import { actorParts, importedHandle, platformProfile, underPrincipal, type Via } from '../contract/profiles.ts'
 import { VERSION } from '../version.ts'
 import { compileAccess, parseCan, parsePattern, PERMISSIONS, type AccessSummary, type Permission } from './access.ts'
@@ -618,8 +618,6 @@ function principalFrom(actor: string): ApiPrincipal | null {
   return null
 }
 
-/** Whether an actor ID names someone the API names: one `principalFrom` reads, or a workflow (`github:repo:<id>`, `oidc:<issuer>:<sub>`). */
-const namedByApi = (actor: string) => principalFrom(actor) !== null || /^(github:repo|oidc):/.test(actorParts(actor).principal)
 
 /**
  * Who an actor with a profile acts through, as board shows it: a project by its name (`project`, as the
@@ -1939,71 +1937,38 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     }
   }
 
+  /** Whether a message's text mentions who a read, a tail or a wait asks about, by `mentionMatchOf`'s rule. */
+  type Mentioned = (text: string) => boolean
   /**
-   * Whether a message's text mentions who a read asks about, and `ahead`, to name together everyone a batch of texts
-   * mentions by ID before any is checked, so a page's mentions cost one request for actors.
+   * The handle an actor ID goes by as the board shows it, which is what a typed `@handle` settles from: the API's own
+   * (`pong/claude`), a deployment by its project's name. Null for an ID the API names no one by. A read of the actors
+   * that fails fails this, so a wait reads the same change again rather than going on past a mention it couldn't check.
    */
-  type Mentioned = { (text: string): Promise<boolean>; ahead(texts: Iterable<string>): void }
-  /**
-   * What `--mentions` matches, in a message's text, as on any board: `me` is the caller's handle and
-   * actor ID, as the API names them. Anyone else is the name as written and what's under it: a
-   * person's agents (`@julian/claude`), a project's imports. A mention board() settled to an actor's
-   * ID (`@[vercel:user:u_jb+claude]`) matches by that actor's handle, as the API names them, asked
-   * for by ID; one the API doesn't name matches by its ID alone. This is `tail` and `wait`'s rule: it reads
-   * mentions from the text of each change they check. A read takes `mentionMatchOf`'s.
-   */
-  async function mentionsOf(who: Who, value: string | undefined): Promise<Mentioned | undefined> {
-    if (value === undefined) return undefined
-    let terms: string[]
-    let prefixes: string[] = []
-    if (value === 'me') {
-      const found = await api<ApiMe>(who, 'GET', await onBoard(who, '/me'))
-      terms = meTerms({ id: found.actor.id, handle: found.view?.handle })
-    } else {
-      terms = [mentionTerm(value)]
-      prefixes = [value.includes(':') ? `${value}+` : `${mentionTerm(value)}/`]
-    }
-    const named = (term: string) => terms.includes(term) || prefixes.some((prefix) => term.startsWith(prefix))
-    // `me` names the caller's own ID, which is what a mention of them settles to; an ID names no handle.
-    const ids = (text: string) => (value === 'me' || value.includes(':') ? [] : mentionTerms(text).filter(namedByApi))
-    /**
-     * The handle an ID goes by as the actors list shows it, which is what a `@handle` settles from: the API's own
-     * (`pong/claude`), a deployment by its project's name. None for an ID the API names no one by: a handle made up
-     * from it (an agent by its profile alone) would name another's. A read of the actors that fails fails this, so
-     * a wait reads the same change again rather than going on past a mention it couldn't check.
-     */
-    const handleOf = async (id: string): Promise<string | null> => {
-      const view = namesById ? await byId(who, id, true) : null
-      const found = view === null ? await listed(who, id) : view
-      return found ? shownHandle(id, found, projectNamesOf([[id, found]])) : null
-    }
-    const mentioned = async (text: string) => {
-      const found = mentionTerms(text)
-      if (found.some(named)) return true
-      const handles = await Promise.all(ids(text).map(handleOf))
-      return handles.some((handle) => handle !== null && named(mentionTerm(handle)))
-    }
-    return Object.assign(mentioned, {
-      ahead: (texts: Iterable<string>) => {
-        if (namesById) for (const text of texts) for (const id of ids(text)) void byId(who, id)
-      },
-    })
+  async function shownHandleOf(who: Who, id: string): Promise<string | null> {
+    const view = namesById ? await byId(who, id, true) : null
+    const found = view === null ? await listed(who, id) : view
+    return found ? shownHandle(id, found, projectNamesOf([[id, found]])) : null
   }
 
   /**
-   * What `--mentions` matches on a read, as the API's search takes it, once for the read: `me` as the caller's ID and
-   * handle; an actor ID and what is under it (`<id>+`); a name as written and what is under it (`<name>/`), with each
-   * actor the actors list shows by it (their ID, and under it) and the person of each agent under it (their principal,
-   * and under it). A caller the API lists no actors to gets the name alone. Null for a value that mentions nothing on
-   * any board (white space or `]`); 501 for one the search can't take.
+   * What `--mentions` matches, for a read, a tail and a wait alike, once for each: `me` as the caller's ID and handle;
+   * an actor ID, what is under it (`<id>+`), and the handle it goes by with what is under that (`<handle>/`); a name as
+   * written and what is under it (`<name>/`), with each actor the actors list shows by it (their ID, and under it) and
+   * the person of each agent under it (their principal, and under it). A caller the API lists no actors to gets the
+   * name alone. Null for a value that mentions nothing on any board (white space or `]`).
    */
   async function mentionMatchOf(who: Who, value: string): Promise<MentionMatch | null> {
     if (value === '' || /[\s\]]/.test(value)) return null
     if (value === 'me') {
       const found = await api<ApiMe>(who, 'GET', await onBoard(who, '/me'))
-      return mentionSearched({ terms: meTerms({ id: found.actor.id, handle: found.view?.handle }), prefixes: [] })
+      return { terms: meTerms({ id: found.actor.id, handle: found.view?.handle }), prefixes: [] }
     }
-    if (value.includes(':')) return mentionSearched({ terms: [value], prefixes: [`${value}+`] })
+    if (value.includes(':')) {
+      // An actor ID covers the handle it goes by, and what's under that, as on a board of one's own.
+      const handle = await shownHandleOf(who, value)
+      const own = handle === null ? null : mentionTerm(handle)
+      return { terms: [value, ...(own !== null && own !== value ? [own] : [])], prefixes: [`${value}+`, ...(own !== null ? [`${own}/`] : [])] }
+    }
     const v = mentionTerm(value)
     // An actor by the handle the board shows them by: an import goes by its project's name before its own.
     const listed = await lookUp(who, v, (views, names) =>
@@ -2017,10 +1982,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       throw error
     })
     const ids = [...new Set(listed)]
-    return mentionSearched({ terms: [v, ...ids.filter((id) => id !== v)], prefixes: [...new Set([`${v}/`, ...ids.map((id) => `${id}+`)])] })
+    return { terms: [v, ...ids.filter((id) => id !== v)], prefixes: [...new Set([`${v}/`, ...ids.map((id) => `${id}+`)])] }
   }
   /** A mention's terms and prefixes as the search takes them, written as they are sent: 501 for more, or longer, than it takes. */
-  function mentionSearched(match: { terms: string[]; prefixes: string[] }): MentionMatch {
+  function mentionSearched(match: MentionMatch): MentionMatch {
     if (match.terms.length > SEARCH_MENTIONS_MAX || match.prefixes.length > SEARCH_MENTIONS_MAX) throw notSupported('reading threads by a mention of more than 50 actors', 'name one of them')
     if ([...match.terms, ...match.prefixes].some((term) => term.length > SEARCH_MENTION_MAX)) throw notSupported('reading threads by a mention of more than 600 characters', 'name one of them')
     return match
@@ -2036,16 +2001,13 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   }
 
   type Narrow = { by?: By | undefined; source?: Source | undefined; mentions?: Mentioned | undefined }
-  /**
-   * A feed's filters (`tail` and `wait`), whose mentions are looked up by ID as each message names them, or a read's,
-   * whose mentions are the search's rule, whichever way the read goes.
-   */
-  const narrowOf = async (who: Who, filters: MentionFilters, rule: 'read' | 'feed'): Promise<Narrow> => ({
+  /** A read's filters, or a tail's or a wait's, whose mentions are `mentionMatchOf`'s rule whichever way it goes. */
+  const narrowOf = async (who: Who, filters: MentionFilters): Promise<Narrow> => ({
     by: await byOf(who, filters.by),
     source: await sourceOf(who, filters.from),
-    mentions: rule === 'feed' || filters.mentions === undefined ? await mentionsOf(who, filters.mentions) : await mentionsRead(await mentionOfRead(who, filters)),
+    mentions: filters.mentions === undefined ? undefined : mentionsRead(await mentionOfRead(who, filters)),
   })
-  const mentionsRead = (match: MentionMatch | null): Mentioned => Object.assign(async (text: string) => match !== null && mentionsIn(text, match), { ahead: () => {} })
+  const mentionsRead = (match: MentionMatch | null): Mentioned => (text) => match !== null && mentionsIn(text, match)
 
   /**
    * Whether a message matches a read's filters, `narrow` as `narrowOf` gives them for it. A label matches on the
@@ -2055,7 +2017,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     if (filters.re !== undefined && filters.re !== message.id && filters.re !== idAt(thread.id, 1)) return false
     if (narrow.by && !narrow.by(message.createdBy)) return false
     // A filter `narrowOf` wasn't given (a watcher's, which the API matches) matches nothing here.
-    if (filters.mentions !== undefined && !(await narrow.mentions?.(message.text))) return false
+    if (filters.mentions !== undefined && !narrow.mentions?.(message.text)) return false
     if (filters.from !== undefined && !(await narrow.source?.(message))) return false
     // Text as the API's search folds it, so a read by text and a wait for it match the same messages.
     if (filters.text !== undefined && !matchesText(message.text, filters.text)) return false
@@ -2279,8 +2241,10 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * sources. Null for mentions that name nothing on any board, which nothing matches.
    */
   async function searchFilters(who: Who, query: Filters, labels: SearchLabel[]) {
-    const mentions = query.mentions === undefined ? undefined : await mentionOfRead(who, query)
-    if (mentions === null) return null
+    const match = query.mentions === undefined ? undefined : await mentionOfRead(who, query)
+    if (match === null) return null
+    // The search takes 50 terms and 50 prefixes at most, of 600 characters: past that, 501 for a read through it alone.
+    const mentions = match === undefined ? undefined : mentionSearched(match)
     const by = query.by === undefined ? undefined : await searchBy(who, query.by)
     const sources = query.from === undefined ? undefined : await searchSources(who, query.from)
     return {
@@ -2531,7 +2495,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    */
   async function oneThread(who: Who, query: Filters, signal: AbortSignal): Promise<Protocol['threads']['output']> {
     const re = query.re!
-    const narrow = await narrowOf(who, query, 'read')
+    const narrow = await narrowOf(who, query)
     const after = query.after !== undefined ? await timeOf(who, query.after) : undefined
     let found: { thread: ApiThread; channel: ApiChannel; ends?: [ApiMessage, ApiMessage | null] } | null = null
     let feeds: Record<string, Feed> = {}
@@ -2648,13 +2612,12 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         return { channel, at: from?.at ?? null, next: page.cursor, events, behind: page.caughtUp === false && page.cursor !== from?.at }
       }),
     )
-    const narrow = await narrowOf(who, filters, 'feed')
+    const narrow = await narrowOf(who, filters)
     const threads = threadReader(who, signal)
     const running: Record<string, Feed> = { ...position.feeds }
     const merged = pages.flatMap((page) => page.events.map((event) => ({ ...event, page }))).sort((a, b) => a.change.createdAt - b.change.createdAt)
     const events: BoardEventView[] = []
     naming(who, merged.flatMap(({ change }) => [change.actor, ...(change.currentMessage ? [change.currentMessage.createdBy] : [])]))
-    narrow.mentions?.ahead(merged.flatMap(({ change }) => (change.currentMessage ? [change.currentMessage.text] : [])))
     // Where the read started stays with every position it hands out: a feed that hasn't caught up to it yet reads on from one.
     const start = { ...(position.past !== undefined ? { past: position.past } : {}), ...(position.floor !== undefined ? { floor: position.floor } : {}) }
     for (const { change, i, page } of merged) {
@@ -2782,7 +2745,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   async function channelEvents(who: Who, channel: ChannelRef, query: Protocol['events']['input'], signal: AbortSignal) {
     const path = await onBoard(who, '/changes')
     const thread = threadReader(who, signal)
-    const narrow = await narrowOf(who, query, 'feed')
+    const narrow = await narrowOf(who, query)
     const until = Date.now() + (query.wait ?? 0) * 1000
     let cursor = query.after
     for (;;) {
@@ -2794,7 +2757,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       cursor = page.cursor
       const events: BoardEventView[] = []
       naming(who, page.events.flatMap((change) => [change.actor, ...(change.currentMessage ? [change.currentMessage.createdBy] : [])]))
-      narrow.mentions?.ahead(page.events.flatMap((change) => (change.currentMessage ? [change.currentMessage.text] : [])))
       for (const change of page.events) {
         const message = change.currentMessage
         const found = message && change.threadId ? { message, thread: query.label?.length ? await thread(change.threadId) : ({ id: change.threadId } as ApiThread) } : null
@@ -2845,10 +2807,9 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
 
   async function newestOf(who: Who, feed: ChannelRef, query: Protocol['events']['input'], signal: AbortSignal): Promise<Protocol['events']['output']> {
     const page = await reading<{ events: ApiChange[]; cursor: string }>(who, await onBoard(who, '/changes'), { query: { ...feedOf(feed), include: 'message', last: String(query.last) }, signal })
-    const narrow = await narrowOf(who, query, 'feed')
+    const narrow = await narrowOf(who, query)
     const threads = threadReader(who, signal)
     naming(who, page.events.flatMap((change) => [change.actor, ...(change.currentMessage ? [change.currentMessage.createdBy] : [])]))
-    narrow.mentions?.ahead(page.events.flatMap((change) => (change.currentMessage ? [change.currentMessage.text] : [])))
     const one = feed.id !== ACROSS
     const events: BoardEventView[] = []
     for (const change of page.events) {
@@ -3127,7 +3088,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       return null
     }
     const { channel } = found
-    const event = match.event.type === 'thread.synced' ? await syncedOf(who, match, found.message, channel.name) : await eventOf(who, match.event, channel.name, match.id, filters, await narrowOf(who, filters, 'feed'), found)
+    const event = match.event.type === 'thread.synced' ? await syncedOf(who, match, found.message, channel.name) : await eventOf(who, match.event, channel.name, match.id, filters, await narrowOf(who, filters), found)
     if (!event?.message) return null
     // Sync re-renders a copy only when a label change changes what it shows, so it gets the labels from before it too.
     const handed = match.watcher === '@sync' && event.type === 'labels.changed' ? { ...event, before: { ...event.message, labels: labelsBefore(event.message.labels, match.event.labels) } } : event
@@ -3770,7 +3731,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       if (query.re === undefined && !query.label?.length && after === undefined) {
         const name = query.channel!
         // Who `me` is, before anything is read: what a page's mentions are matched against.
-        const narrow = looked.length > 0 ? await narrowOf(who, query, 'read') : undefined
+        const narrow = looked.length > 0 ? await narrowOf(who, query) : undefined
         const read = await inNamed(who, name, async (channel) => {
           // The head first: the cursor is then at or behind what the page saw, and a poll after it misses nothing.
           const feed = await head(who, channel)
@@ -3787,7 +3748,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         if (!narrow) return { threads: await summaries(who, page, signal), cursor, older: read.found.older }
         // The threads of the page whose first or newest message matches, as the list brought them: no thread is read for it.
         const ends = await Promise.all(page.map(({ thread }) => endsOf(who, thread, signal)))
-        narrow.mentions?.ahead(ends.flatMap(([root, last]) => [root.text, ...(last ? [last.text] : [])]))
         const filters = { mentions: query.mentions, text: query.text }
         const matched = await Promise.all(page.map(async ({ thread }, i) => (await Promise.all(ends[i]!.filter((end) => end !== null).map((end) => matches(filters, end, thread, narrow)))).some(Boolean)))
         const kept = page.flatMap((shown, i) => (matched[i] ? [{ ...shown, ends: ends[i]! }] : []))

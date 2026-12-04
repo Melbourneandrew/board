@@ -602,7 +602,7 @@ describe('vercel()', () => {
     expect((await waiting).events.map((event) => event.message?.text)).toEqual([`@${me.handle} this one`])
   }, 15_000)
 
-  it('finds a mention board() settled to an actor ID by the handle it was written as, in the feed, naming the mentioned in one request', async () => {
+  it('finds a mention board() settled to an actor ID by the handle it was written as, in the feed, from the actors list once a process', async () => {
     const api = fakeMessageboard({ inlineThreadMessages: true, inlineActors: true })
     const julian = handleOn(api)
     // Two actors who wrote somewhere else, so nothing a read of dev answers names them.
@@ -636,7 +636,8 @@ describe('vercel()', () => {
     const fresh = () => board({ backend: vercel({ team: 'team_test', api: API, fetch }) })
     // By the handle as written, by the person it's under, and by its ID: the same message.
     expect(await mentioning('julian/claude')).toEqual([asking.text])
-    expect(asked).toEqual([['vercel:project:prj_pong:production+claude', 'vercel:user:u_ada', 'vercel:user:u_jb+claude', 'vercel:user:u_zed+claude']])
+    // No mentioned actor is asked for by ID.
+    expect(asked.flat().filter((id) => ['vercel:project:prj_pong:production+claude', 'vercel:user:u_ada', 'vercel:user:u_jb+claude', 'vercel:user:u_zed+claude'].includes(id))).toEqual([])
     expect(await mentioning('julian')).toEqual([asking.text])
     expect(await mentioning('vercel:user:u_jb+claude')).toEqual([asking.text])
     expect(await mentioning('ada', undefined)).toEqual(['and @[vercel:user:u_ada], can you?'])
@@ -646,18 +647,23 @@ describe('vercel()', () => {
     expect(await mentioning('pong/claude')).toEqual([pinging.text])
     expect(await mentioning('pong')).toEqual([pinging.text])
     expect(await mentioning('claude')).toEqual([])
-    // An ID asks for no one: it matches as written.
+    // An ID asks for that actor alone, for the handle it goes by.
     asked.length = 0
     expect(await mentioning('vercel:user:u_jb+claude')).toEqual([asking.text])
-    expect(asked).toEqual([])
+    expect(asked.flat()).toContain('vercel:user:u_jb+claude')
     // A wait for a mention wakes on one settled to an ID.
     const waiting = fresh().poll({ channel: 'dev', mentions: 'julian/claude', wait: 5 })
     await new Promise((resolve) => setTimeout(resolve, 100))
     await val.post('dev', { text: '@ada not this one' })
     await val.post('dev', { text: '@julian/claude this one' })
     expect((await waiting).events.map((event) => event.message?.text)).toEqual(['@[vercel:user:u_jb+claude] this one'])
-    // Never the whole list: the mentioned are asked for by ID.
-    expect(lists).toEqual([])
+    // A name reads the actors list once a process: each poll above is a process of its own, and an ID reads none.
+    expect(lists).toHaveLength(8)
+    const one = fresh()
+    await one.poll({ channel: 'dev', mentions: 'julian', after: start })
+    const read = lists.length
+    await one.poll({ channel: 'dev', mentions: 'julian', after: start })
+    expect(lists.length).toBe(read)
     // A read of the actors that fails fails the poll, which reads the same change again and finds the mention.
     const { cursor } = await fresh().poll({ channel: 'dev' })
     await val.post('dev', { text: '@pong/claude again' })
@@ -1426,7 +1432,7 @@ describe('vercel()', () => {
       expect(api.requests.filter((request) => /^GET .*\/threads$/.test(request))).toEqual([])
     })
 
-    it('sends a mention as the API\'s search takes it: you by ID and handle, a name with who goes by it and what is under it, an ID with what is under it', async () => {
+    it('sends a mention as the API\'s search takes it: you by ID and handle, a name with who goes by it and what is under it, an ID with what is under it and the handle it goes by', async () => {
       const api = fakeMessageboard()
       const bodies: Record<string, unknown>[] = []
       const plain = as(api, 'user:u_jb')
@@ -1446,7 +1452,7 @@ describe('vercel()', () => {
       const julian = await sent('julian')
       expect(julian.terms).toEqual(expect.arrayContaining(['julian', 'vercel:user:u_jb']))
       expect(julian.prefixes).toEqual(expect.arrayContaining(['julian/', 'vercel:user:u_jb+']))
-      expect(await sent('vercel:user:u_jb')).toEqual({ terms: ['vercel:user:u_jb'], prefixes: ['vercel:user:u_jb+'] })
+      expect(await sent('vercel:user:u_jb')).toEqual({ terms: ['vercel:user:u_jb', 'julian'], prefixes: ['vercel:user:u_jb+', 'julian/'] })
     })
 
     it('finds threads by a mention with text, labels, an author and after a cursor', async () => {
@@ -1497,6 +1503,37 @@ describe('vercel()', () => {
       api.requests.length = 0
       expect((await team.threads({ channel: 'dev', mentions: 'me', text: 'de' })).scanned).toBe(1)
       expect(searches(api)).toBe(0)
+    })
+
+    it("matches a mention in a read, a tail and a wait by the same terms: an agent the API doesn't know, under a person it does", async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true, inlineActors: true })
+      await handleOn(api).as('claude').post('other', { text: 'hi' })
+      const val = handleOn(api, 'user:u_val')
+      const { cursor: start } = await val.channel('dev').messages()
+      const ghost = await val.post('dev', { text: '@[vercel:user:u_jb+ghost] look' })
+      const asking = await val.post('dev', { text: '@julian/claude look' })
+      await val.post('dev', { text: 'nobody' })
+      const both = async (mentions: string) => {
+        const read = ids(await handleOn(api).threads({ channel: 'dev', mentions })).sort()
+        const waited = (await handleOn(api).poll({ channel: 'dev', mentions, after: start })).events.flatMap((event) => (event.message ? [event.message.id] : [])).sort()
+        expect(waited, mentions).toEqual(read)
+        return read
+      }
+      expect(await both('julian')).toEqual([ghost.id, asking.id].sort())
+      expect(await both('vercel:user:u_jb')).toEqual([ghost.id, asking.id].sort())
+      expect(await both('julian/claude')).toEqual([asking.id])
+    })
+
+    it('finds a handle left as typed by the actor ID that goes by it, in a read and a wait', async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true, inlineActors: true })
+      await handleOn(api).post('other', { text: 'hi' })
+      const val = handleOn(api, 'user:u_val')
+      const { cursor: start } = await val.channel('dev').messages()
+      // Settling it to an ID would pass 10,000 characters, so it stays as typed.
+      const long = await val.post('dev', { text: '@julian ' + 'x'.repeat(10_000 - 8) })
+      expect(long.text.startsWith('@julian ')).toBe(true)
+      expect(ids(await handleOn(api).threads({ channel: 'dev', mentions: 'vercel:user:u_jb' }))).toEqual([long.id])
+      expect((await handleOn(api).poll({ channel: 'dev', mentions: 'vercel:user:u_jb', after: start })).events.map((event) => event.message?.id)).toEqual([long.id])
     })
   })
 
