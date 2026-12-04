@@ -12,8 +12,8 @@ import { boardUrl, connect, environmentProfile, handFetch, handLogin, handToken,
 import { http } from '../backend-http/index.ts'
 import { credentialed, credentialSource, handProgram, handTeam, vercel } from '../backend-vercel/index.ts'
 import { board as boardAt, type Board } from '../server/index.ts'
-import { isBoardName } from '../server/board.ts'
-import { apiThreadRoot, isApiMessageId } from '../server/backend-vercel.ts'
+import { isBoardName, readsAfterInParts } from '../server/board.ts'
+import { apiThreadRoot, isApiMessageId, searchesFor } from '../server/backend-vercel.ts'
 import { normalizeEmoji } from '../contract/emoji.ts'
 import { typeOf } from '../contract/files.ts'
 import { ATTACHMENTS_PER_MESSAGE_MAX, DIRECT_UPLOAD_BYTES_MAX, MESSAGE_TEXT_MAX, type Attachment, AttachmentId } from '../contract/schemas.ts'
@@ -1685,7 +1685,11 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       const content = flags.text !== undefined ? [...flags.text].length >= 3 : keys.includes('mentions')
       // The page as answered (--json) doesn't depend on it, so it isn't asked then.
       const searched = !flags.json && content && !keys.includes('after') && (await teamBoard())
-      const paged = searched || (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text'))
+      // After a cursor, Vercel's board reads its feed a part at a time and says itself when there's more, a full page
+      // included: it's asked for the page as shown, and that page's cursor goes on. Which board it is is known with no
+      // request: a handle by its backend, any other by this run's flags and environment. What it searches, as it counts.
+      const forward = !flags.json && keys.includes('after') && !keys.includes('re') && searchesFor(filters()) && (io.board ? readsAfterInParts(io.board) === true : onTeamBoard() === true)
+      const paged = searched || forward || (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text'))
       // Otherwise one thread more than asked for, where a read lists that many, tells whether the page is all of
       // them. Not for --json, which is the board's page as it answered.
       const peek = !paged && !flags.json && flags.before === undefined && Number.isInteger(limit) && limit >= 1 && limit < THREADS_LIMIT_MAX
@@ -1701,7 +1705,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // as shown says itself whether there are more, by its `older`. One asked for a thread more doesn't: its `older`
       // is past the thread it left out.
       const older = !peek && typeof listed.older === 'string' ? listed.older : undefined
-      const more = peek ? listed.threads.length > limit : listed.older === null ? false : older !== undefined || listed.threads.length === limit
+      const more = peek ? listed.threads.length > limit : forward ? false : listed.older === null ? false : older !== undefined || listed.threads.length === limit
       const page = listed.threads.length > limit ? { ...listed, threads: flags.after !== undefined ? listed.threads.slice(0, limit) : listed.threads.slice(-limit) } : listed
       // A board that looked through threads to find none says by that the channel has some.
       const scanned = typeof listed.scanned === 'number' ? listed.scanned : undefined

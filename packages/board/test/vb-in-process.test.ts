@@ -445,4 +445,30 @@ describe('vb()', () => {
     // A token any backend takes: 32 bytes in base64url.
     expect(failure(await vb(first, ['tasks', 'claim', ready, '--json'], { claimToken: 'run-7f3a9c' }))).toMatchObject({ reason: 'invalid_arguments' })
   })
+
+  it('adds no request to a read by text or mention after a cursor on a board of its own, and asks for a thread more than it shows', async () => {
+    const at = 'https://board.example/api/board'
+    const served = testBoard({ url: at })
+    const token = await personToken('u_ada', at)
+    const asked: string[] = []
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init)
+      request.headers.set('authorization', `Bearer ${token}`)
+      const url = new URL(request.url)
+      asked.push(`${request.method} ${url.pathname}${url.pathname.endsWith('/threads') ? `?limit=${url.searchParams.get('limit')}` : ''}`)
+      return served.fetch(request)
+    }) as typeof globalThis.fetch
+    const team = board({ backend: http(at, { fetch }) }).as(null)
+    const start = (await vb(team, ['post', 'dev', 'the start', '--no-sync'])).stdout.trim()
+    for (const text of ['a needle for @ada', 'another needle for @ada']) await vb(team, ['post', 'dev', text, '--no-sync'])
+    const root = new URL(at).pathname
+    for (const filter of [['--text', 'needle'], ['--mentions', 'ada']]) {
+      asked.length = 0
+      const read = await vb(team, ['read', 'dev', ...filter, '--after', start, '--limit', '1'])
+      expect(read.code, filter.join(' ')).toBe(0)
+      // No discovery: what it asks is the read it asked before.
+      expect(asked.filter((line) => line.replace(/\/$/, '') === `GET ${root}`), filter.join(' ')).toEqual([])
+      expect(asked.filter((line) => line.includes('/threads')), filter.join(' ')).toEqual([`GET ${root}/threads?limit=2`])
+    }
+  })
 })
