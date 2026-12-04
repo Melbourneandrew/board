@@ -91,7 +91,8 @@ describe('vb inbox', () => {
     expect(said(await vb(['inbox', 'unsnooze', root]))).toBe(`unsnoozed ${root}`)
     expect((await items()).map((item) => item.thread)).toEqual([root])
     expect(said(await vb(['inbox', 'remove', root]))).toBe(`removed ${root}`)
-    expect(said(await vb(['inbox', 'remove', root]))).toBe(`${root} wasn't in your inbox`)
+    // `rm` is `remove`, as for every command that removes.
+    expect(said(await vb(['inbox', 'rm', root]))).toBe(`${root} wasn't in your inbox`)
     expect(JSON.parse((await vb(['inbox', 'remove', root, '--json'])).stdout)).toEqual({ removed: false, outcome: 'unchanged' })
   })
 

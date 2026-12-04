@@ -250,6 +250,7 @@ export const commands: readonly (CliCommand & { readonly group: (typeof groups)[
       },
       {
         name: 'remove',
+        aliases: ['rm'],
         description: 'take an item out of your inbox',
         arguments: [id('any message of its thread, or the message added by itself')],
         options: [],
