@@ -526,6 +526,38 @@ describe('what a request takes in', () => {
     expect(await julian.inbox.poll({ after: first!.cursor })).toEqual({ events: [], cursor: first!.cursor })
   })
 
+  it('keeps a thread unfollowed, though a request that saw its mention a moment before the unfollow says what it found after it', async () => {
+    const tally = tallying()
+    const { julian, ada } = await people(testBoard({ store: tally.store }))
+    const root = await ada.post('dev', `one, for @[${JULIAN}]`)
+    // A request has taken the mention in and is about to say what it follows by it, when another takes it in too and he leaves the thread.
+    tally.before(
+      (types) => types.includes('thread.followed'),
+      async () => {
+        expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: root.id, by: 'mentioned' }])
+        expect(await julian.inbox.unfollow({ thread: root.id })).toBe(true)
+      },
+    )
+    await julian.inbox.items()
+    expect((await julian.inbox.follows()).follows).toEqual([])
+    await ada.reply(root.id, 'for nobody now')
+    expect(await glance(julian)).toEqual([{ thread: root.id, message: null, reasons: ['mention'], unread: 1 }])
+    // The same for a thread he posted in and left.
+    const own = await ada.post('dev', 'who owns this?')
+    await julian.reply(own.id, 'me')
+    tally.before(
+      (types) => types.includes('thread.posted'),
+      async () => {
+        expect((await julian.inbox.follows()).follows).toMatchObject([{ thread: own.id, by: 'posted' }])
+        expect(await julian.inbox.unfollow({ thread: own.id })).toBe(true)
+      },
+    )
+    await julian.inbox.items()
+    expect((await julian.inbox.follows()).follows).toEqual([])
+    await ada.reply(own.id, 'thanks')
+    expect((await glance(julian)).map((item) => item.thread)).toEqual([root.id])
+  })
+
   it('answers two requests of one reader at once, one that took in less than the other among them', async () => {
     const tally = tallying()
     const { julian, ada } = await people(testBoard({ store: tally.store }))
