@@ -2,7 +2,7 @@ import { generateKeyPair, SignJWT } from 'jose'
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
 import { vercel } from '../src/backend-vercel/index.default.ts'
 import { board as createBoard } from '../src/server/index.ts'
-import { connector, type ConnectEvent, type ConnectOptions } from '../src/sync/connect.ts'
+import { connector, ConnectProvider, type ConnectEvent, type ConnectOptions } from '../src/sync/connect.ts'
 import { into, type SyncFn } from '../src/sync/fn.ts'
 import { BOARD_URL, caller, personToken, PROJECT_ID, TEAM_ID, testBoard, testKeys, triggerToken, VERCEL_ISS } from './harness.ts'
 import { as, fakeMessageboard } from './messageboard.ts'
@@ -92,6 +92,20 @@ it('refuses a request Connect did not forward for this connector, this project, 
   // One Connect did forward gets through, and it is the only message there.
   expect((await forward(created, { id: 'evt_real', type: 'jira:issue_created' })).status).toBe(200)
   await vi.waitFor(async () => expect((await read()).map((message) => message.text)).toEqual(['jira:issue_created']))
+})
+
+it("takes an event its host vouches for, with no token of Connect's", async () => {
+  // A host that gets Connect's events another way, and checked each before handing it over.
+  class Hosted extends ConnectProvider {
+    protected override async forwarded() {
+      return { service: 'jira' }
+    }
+  }
+  const board = testBoard({ sync: { jira: new Hosted('jira/acme', into('issues')) } })
+  const call = caller(board.fetch, await personToken())
+  const sent = await board.fetch(new Request(`${BOARD_URL}/webhooks/jira`, { method: 'POST', body: created, headers: { 'content-type': 'application/json', 'x-trigger-event-id': 'evt_1', 'x-trigger-event-type': 'jira:issue_created' } }))
+  expect(sent.status).toBe(200)
+  await vi.waitFor(async () => expect(((await call('GET', '/messages?channel=issues')).body.messages as Message[]).map((message) => [message.text, message.author?.name])).toEqual([['jira:issue_created', 'jira/acme']]))
 })
 
 it('takes a connector by the name its project knows it by', async () => {

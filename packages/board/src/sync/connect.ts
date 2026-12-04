@@ -115,7 +115,7 @@ export class ConnectProvider extends SyncProvider<ConnectEvent> {
     // Nothing of the body is read before Connect's token is verified.
     let service: string
     try {
-      ;({ service } = await forwardedBy(request, this.connector))
+      ;({ service } = await this.forwarded(request))
     } catch (error) {
       if (error instanceof HttpError && error.status === 401) return new Response(error.message, { status: 401 })
       throw error
@@ -149,6 +149,15 @@ export class ConnectProvider extends SyncProvider<ConnectEvent> {
       },
     })
     return new Response(null, { status: 200 })
+  }
+
+  /**
+   * Who vouches for a request, and the service the connector is for. Here it is Connect, by its
+   * destination project's token. A host that takes Connect's events another way, and checked
+   * them before they got here, says so in its place.
+   */
+  protected forwarded(request: Request): Promise<{ service: string }> {
+    return forwardedBy(request, this.connector)
   }
 
   /** Who a connector's events are by: the connector itself, since only its service knows who did what. */
