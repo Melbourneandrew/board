@@ -171,7 +171,9 @@ The read ends with the `wait` that goes on from it, as below.
 With `--after`, the read follows the feed from the cursor, 480 events at most,
 and asks the search which of the threads posted in since match, oldest first,
 until `--limit` do; when the read stopped before the feed's end, a full page
-included, the page says so and its last line reads on from its cursor. A thread
+included, the page says so and its last line reads on from its cursor. Its
+summaries may read up to `--limit` more messages, for threads whose newest
+message the read did not see. A thread
 comes on the page of the read that sees a post of it that matches, and can come
 again on a later page that sees a later post of it. After a message ID or a
 time, one channel is read from its thread list (1,000 threads at most), and a
@@ -179,7 +181,9 @@ subtree or every channel from the newest 100 events of its feed, right after the
 message's own post where they hold it; a time, or a message that is not among
 the newest 100 events of the feed, older than all of them is refused with what
 to do: read without `--after` and page back with `--before`, or go on from a
-cursor a read or a wait gave. With
+cursor a read or a wait gave. A page read from the feed goes on exactly from its
+cursor; one channel's page from its thread list that `--limit` cut goes on from
+its last thread's time. With
 `--re`, a reply's ID is that
 reply alone; a root's is its thread, which the search answers, or which is read
 whole for what it doesn't take: text under 3 characters, or a team without

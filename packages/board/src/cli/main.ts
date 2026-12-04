@@ -1709,8 +1709,9 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       const page = listed.threads.length > limit ? { ...listed, threads: flags.after !== undefined ? listed.threads.slice(0, limit) : listed.threads.slice(-limit) } : listed
       // A board that looked through threads to find none says by that the channel has some.
       const scanned = typeof listed.scanned === 'number' ? listed.scanned : undefined
-      // Nothing in a channel that doesn't exist is a typo, not an empty channel.
-      if (!page.threads.length && target && !scanned) {
+      // Nothing in a channel that doesn't exist is a typo, not an empty channel. A page that says there's more after a
+      // cursor read only part of what came since: it's no typo.
+      if (!page.threads.length && target && !scanned && listed.more !== true) {
         // Every channel, a page at a time: a name close to the one typed could be any of them.
         const channels = (await everyChannel(board)).map((c) => c.path)
         if (!channels.some((path) => path === target || path.startsWith(target.replace(/\/?$/, '/')))) {

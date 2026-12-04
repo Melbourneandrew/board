@@ -884,6 +884,35 @@ describe('the embedded CLI', () => {
     }
   })
 
+  it("prints the read that goes on from an empty page that says more after a cursor, under a pattern of a channel with none under it", async () => {
+    const home = await isolated()
+    const cwd = process.cwd()
+    process.chdir(home)
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({ slug: 'acme', boardFeed: true, feedLast: true })
+    const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
+    await val.post('dev', { text: 'warm up' })
+    const { cursor: start } = await val.threads({ channel: 'dev/', text: 'failed' })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    // More than a read's 480 events, none of them a match, in dev alone.
+    for (let n = 0; n < 500; n += 50) await Promise.all(Array.from({ length: 50 }, (_, i) => val.post('dev', { text: `quiet ${n + i}` })))
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const app = createApp({ appName: 'vercel board' })
+    try {
+      const read = await capture(() => app.run(['read', 'dev/', '--text', 'failed', '--after', start, '--scope', 'acme']))
+      expect(read).toMatchObject({ code: 0, stderr: '' })
+      const cursor = / · cursor (\S+)/.exec(read.stdout)![1]!
+      expect(/\nmore since then: vercel board read dev\/ --text failed .*--after (\S+)\n$/.exec(read.stdout)?.[1]).toBe(cursor)
+      const json = await capture(() => app.run(['read', 'dev/', '--text', 'failed', '--after', start, '--scope', 'acme', '--json']))
+      expect(json).toMatchObject({ code: 0 })
+      expect(JSON.parse(json.stdout)).toMatchObject({ threads: [], more: true, cursor: expect.any(String) })
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   it("reads by text on Vercel's board with its search, and where the team has none, in one page of the channel's threads", async () => {
     const home = await isolated()
     const cwd = process.cwd()

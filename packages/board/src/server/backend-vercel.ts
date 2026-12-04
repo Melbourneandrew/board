@@ -941,6 +941,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     }
   }
 
+  /** The failures of a list's page after its first: the list was read in part, which no caller takes for its answer. */
+  const partRead = new WeakSet<HttpError>()
   /** Every page of a list, in order. A cursor the API says expired (410 `cursor_expired`) starts the list again, once. */
   async function all<T>(who: Who, path: string, key: string, query: Record<string, string | undefined> = {}, signal?: AbortSignal): Promise<T[]> {
     for (let again = false; ; again = true) {
@@ -954,6 +956,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         } while (cursor)
         return out
       } catch (error) {
+        if (cursor !== undefined && error instanceof HttpError) partRead.add(error)
         if (again || cursor === undefined || !(error instanceof HttpError && error.status === 410 && error.code === 'cursor_expired')) throw error
       }
     }
@@ -1437,8 +1440,11 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
   const NAMES_FRESH_MS = 5 * 60_000
   /** An answer that says no to the request itself, and not that the API couldn't serve it now. */
   const refusal = (error: unknown): error is HttpError => error instanceof HttpError && error.status >= 400 && error.status < 500 && error.status !== 429
-  /** The API's answer that this caller may not read the actors list at all (403): "no actors". Any other failure is one, which a read is tried again for. */
-  const noAccess = (error: unknown): error is HttpError => error instanceof HttpError && error.status === 403
+  /**
+   * The API's answer that this caller may not read the actors list at all (403 for its first page): "no actors". Any
+   * other failure is one, a later page's 403 included, which a read is tried again for.
+   */
+  const noAccess = (error: unknown): error is HttpError => error instanceof HttpError && error.status === 403 && !partRead.has(error)
   /** Reads the list, kept as the current one; a read that fails isn't kept, so the next name tries again, unless the API refused it. */
   const readNames = (who: Who) => {
     const names = namesOf(who)
@@ -2514,6 +2520,19 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const answered = new Map<string, { thread: ApiThread; ends: [ApiMessage, ApiMessage | null] }>()
     let searchesLeft = FEED_SEARCHES_PER_READ
     let readsLeft = FEED_MESSAGES_PER_READ
+    /** Each message this read read by ID, with its thread's row: null where it's gone. None is read twice in a read. */
+    const bodies = new Map<string, { thread: ApiThread; message: ApiMessage } | null>()
+    const readById = async (id: string) => {
+      if (!bodies.has(id))
+        bodies.set(
+          id,
+          await messageById(who, id, signal).catch((error: unknown) => {
+            if (error instanceof HttpError && error.status === 404) return null
+            throw error
+          }),
+        )
+      return bodies.get(id)!
+    }
     /** Asks the search about the pending threads, in one search; false where the API has no search. */
     const ask = async (): Promise<boolean> => {
       const named = [...pending]
@@ -2549,17 +2568,15 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
      * post that passes the whole filter. Null where none does, or where the thread is gone.
      */
     const rowOf = async (id: string): Promise<Found | null> => {
-      const found = await messageById(who, idAt(id, 1), signal).catch((error: unknown) => {
-        if (error instanceof HttpError && error.status === 404) return null
-        throw error
-      })
+      const found = await readById(idAt(id, 1))
       if (!found) return null
       const { thread, message: root } = found
       const post = (await passing(matched.get(id)!, readLabeledBy(thread, root))).at(-1)
       if (!post) return null
       const replied = thread.lastMessage !== undefined && thread.lastMessage.sequence > 1
-      const latest = replied ? newestSeen(thread)?.message : null
-      // Its newest message as this read saw it posted; one it didn't see, its summary reads by ID.
+      const seenNewest = replied ? newestSeen(thread) : undefined
+      const latest = !replied ? null : seenNewest !== undefined ? seenNewest.message : bodies.get(thread.lastMessage!.id)?.message
+      // Its newest message as this read saw it posted, or read by ID; one it has neither of, its summary reads by ID.
       return latest === undefined ? { thread: { ...thread, rootMessage: root }, post } : { thread, post, ends: [root, latest] }
     }
     /** Read from a time: an event at or before it, or a post of a message made by then, came before the cursor. */
@@ -2580,20 +2597,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       // gone (404) is still a post of its thread, and matches nothing.
       const unshown = page.events.filter((change, i) => i >= skip && isPost(change) && change.currentMessage === undefined && !early(change.createdAt)).slice(0, readsLeft)
       readsLeft -= unshown.length
-      const fetched = new Map(
-        await Promise.all(
-          unshown.map(async ({ messageId }) => {
-            const message = await messageById(who, messageId!, signal).then(
-              (found) => found.message,
-              (error: unknown) => {
-                if (error instanceof HttpError && error.status === 404) return null
-                throw error
-              },
-            )
-            return [messageId!, message] as const
-          }),
-        ),
-      )
+      await Promise.all(unshown.map(({ messageId }) => readById(messageId!)))
       for (const [i, change] of page.events.entries()) {
         if (change.cursor === undefined) throw new HttpError(502, 'remote_error', "Vercel's API answered a feed's event without the cursor after it")
         // A place inside a page of the board's feed: the events before it were read.
@@ -2601,7 +2605,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         // The place right before it is the one right after the event ahead of it, or where the page was read from.
         const before = i === 0 ? from : page.events[i - 1]!.cursor!
         const posted = isPost(change) && !early(change.createdAt)
-        const message = posted ? (change.currentMessage ?? fetched.get(change.messageId!)) : undefined
+        const body = posted ? bodies.get(change.messageId!) : undefined
+        const message = posted ? (change.currentMessage ?? (body === undefined ? undefined : (body?.message ?? null))) : undefined
         // Past the messages a read reads by ID, it stops right before this post, and the next read reads it.
         if (posted && message === undefined) {
           stopped = { at: before, t }
@@ -2663,16 +2668,17 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const cut = decided.length > limit
     // A thread's channel is its post's, which the board's feed names; one that moved since is asked for by ID.
     const named = await Promise.all(shown.map(async ({ thread, post }) => (thread.channelId === post.channelId ? post.channel : (await channelById(who, thread.channelId)).name)))
-    if (one && shown[0]) learn(who, { id: shown[0].thread.channelId, name: feed.name })
-    // A page shows its threads by the latest post of theirs this read saw, oldest first.
-    const activity = (found: Found) => Math.max(found.post.order, newestSeen(found.thread)?.order ?? -1)
+    // One channel's ID is its feed's, as a post read from it names it: a shown thread's row may say where it moved since.
+    if (one && shown[0]) learn(who, { id: shown[0].post.channelId, name: feed.name })
+    // A page shows its threads by the newest post of theirs this read saw, oldest first.
+    const activity = (found: Found) => newest.get(found.thread.id)?.order ?? found.post.order
     const page = shown.map((found, i) => ({ found, channel: named[i]! })).sort((a, b) => activity(a.found) - activity(b.found))
     const threads = await summaries(who, page.map(({ found: { thread, ends }, channel }) => ({ thread, channel: { name: channel }, ...(ends ? { ends } : {}) })), signal)
     const last = shown.at(-1)?.post
     // Cut at `limit`: right after the last shown thread's post. Short of it at a thread it didn't read: right before
     // that thread's first post that passes the filter. Otherwise where the read got to.
     const place = cut ? { at: last!.cursor, t: Math.max(last!.prior, last!.createdAt) } : undecided ? { at: undecided.key.before, t: undecided.key.prior } : (stopped ?? { at, t })
-    const cursor = feedCursorOf(place.t || Date.now(), place.at, one ? { id: feed.id ?? shown[0]?.thread.channelId } : 'across')
+    const cursor = feedCursorOf(place.t || Date.now(), place.at, one ? { id: feed.id ?? shown[0]?.post.channelId } : 'across')
     // `more` whenever the read stopped before the feed's end, a full page included.
     return { threads, cursor, ...(cut || undecided !== undefined || !caughtUp ? { more: true as const } : {}) }
   }
@@ -3204,11 +3210,15 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     // And it's a tree's or every channel's, never one exact name's: a channel that isn't there yet has no events, as before.
     const one = (query.channel === undefined || query.channel.endsWith('/')) && query.re === undefined && !(from && Object.keys(from.feeds).some((key) => key !== ACROSS)) && (await acrossFeed(who))
     const listed = one ? [across(query.channel)] : query.re === undefined ? await channelsFor(who, query.channel) : await channelOfThread(who, query.re, query.channel, signal)
+    // A channel's place (`y1.`) in one thread goes on from exactly there in the thread's channel: another channel's,
+    // the API refuses, as any other feed's cursor.
+    const own = query.re !== undefined && query.after !== undefined ? CHANNEL_CURSOR.exec(query.after) : null
+    const start: Position | undefined = own && listed[0] ? { t: parseInt(own[1]!, 36), feeds: { [listed[0].id]: { at: own[2]!, skip: 0 } } } : from
     try {
-      return await followed(who, listed, from, query, signal)
+      return await followed(who, listed, start, query, signal)
     } catch (error) {
       // A place in a feed whose events expired goes on from the time it carries, as a wait from a time does.
-      if (from !== undefined && Object.keys(from.feeds).length > 0 && expiredCursor(error)) return followed(who, listed, { t: from.t, feeds: {}, floor: from.t }, query, signal)
+      if (start !== undefined && Object.keys(start.feeds).length > 0 && expiredCursor(error)) return followed(who, listed, { t: start.t, feeds: {}, floor: start.t }, query, signal)
       // The caller reads fewer channels than when it was asked: it follows the ones it reads, from the same time.
       if (!one || !readsSome(error)) throw error
       acrossFeeds.set(who.can ?? '', Promise.resolve(false))

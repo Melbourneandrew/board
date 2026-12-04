@@ -1620,6 +1620,95 @@ describe('vercel()', () => {
       await expect(handleOn(api).threads({ channel: 'dev/', text: 'failed', after: old })).rejects.toMatchObject({ status: 501 })
     })
 
+    it('reads a message the feed left out once in a read: for its match, its row and its summary', async () => {
+      const api = feedApi()
+      const team = handleOn(api)
+      const { cursor } = await team.threads({ channel: 'dev/', text: 'failed' })
+      await pause()
+      const z = await team.post('dev/web', { text: 'build Z failed' })
+      api.unindexed.add(z.id)
+      for (let n = 0; n < 21; n++) {
+        const p = await team.post('dev/web', { text: `build ${n} failed` })
+        api.unindexed.add(p.id)
+        api.unshown.add(p.id)
+      }
+      await team.reply(z.id, { text: 'unrelated' })
+      for (let at = cursor, reads = 0; reads < 3; reads++) {
+        api.requests.length = 0
+        const page = await handleOn(api).threads({ channel: 'dev/', text: 'failed', after: at, limit: 100 })
+        const read = rootReads(api)
+        expect(read, `read ${reads}`).toEqual([...new Set(read)])
+        if (!page.more) break
+        at = page.cursor
+      }
+    })
+
+    it("learns one channel's ID from the feed it read, not from a shown thread's row that names another", async () => {
+      const api = feedApi()
+      const team = handleOn(api)
+      const o = await team.post('ops', { text: 'elsewhere' })
+      await team.post('dev', { text: 'warm up' })
+      const { cursor } = await handleOn(api).threads({ channel: 'dev', text: 'failed' })
+      await pause()
+      const a = await team.post('dev', { text: 'build A failed' })
+      api.unindexed.add(a.id)
+      const plain = as(api, 'user:u_jb')
+      const ops = ((await (await plain(`${API}/v1/messageboard/boards/General/messages/${o.id}`)).json()) as { thread: { channelId: string } }).thread.channelId
+      // The thread's row says it moved to ops since its post.
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const response = await plain(input, init)
+        if (!new URL(String(input instanceof Request ? input.url : input)).pathname.endsWith(`/messages/${a.id}`)) return response
+        const found = (await response.json()) as { thread: { channelId: string } }
+        return Response.json({ ...found, thread: { ...found.thread, channelId: ops } })
+      }
+      const moved = board({ backend: vercel({ team: 'team_test', api: API, fetch }) })
+      const page = await moved.threads({ channel: 'dev', text: 'failed', after: cursor })
+      expect(page.threads.map((thread) => [thread.message.id, thread.message.channel])).toEqual([[a.id, 'ops']])
+      const later = await team.post('dev', { text: 'later' })
+      expect((await moved.poll({ channel: 'dev', after: page.cursor })).events.map((event) => event.message?.id)).toEqual([later.id])
+    })
+
+    it('shows a page by the newest post of each thread this read saw, not by a newer one past it', async () => {
+      const api = feedApi()
+      const team = handleOn(api)
+      await team.post('dev', { text: 'warm up' })
+      const { cursor } = await handleOn(api).threads({ channel: 'dev', text: 'failed' })
+      await pause()
+      const a = await team.post('dev', { text: 'build A failed' })
+      const b = await team.post('dev', { text: 'build B failed' })
+      await team.reply(a.id, { text: 'unrelated' })
+      for (let n = 0; n < 500; n += 50) await Promise.all(Array.from({ length: 50 }, (_, i) => team.post('dev', { text: `quiet ${n + i}` })))
+      // Past the read's 480 events: its row's newest message is one the read didn't see.
+      await team.reply(a.id, { text: 'unrelated again' })
+      const page = await handleOn(api).threads({ channel: 'dev', text: 'failed', after: cursor })
+      expect(page.more).toBe(true)
+      expect(ids(page)).toEqual([b.id, a.id])
+    }, 60_000)
+
+    it("goes on from a search's own channel place in a wait in one thread, past a reply posted before the search's head", async () => {
+      const api = feedApi()
+      const team = handleOn(api)
+      const root = await team.post('dev', { text: 'build failed' })
+      await pause()
+      const plain = as(api, 'user:u_jb')
+      let early: { id: string } | undefined
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        // Right before the search's head is read: after the search's time, and before its cursor.
+        if (early === undefined && url.pathname.endsWith('/changes') && url.searchParams.get('from') === 'latest') {
+          await pause()
+          early = await team.reply(root.id, { text: 'posted before the head' })
+        }
+        return plain(input, init)
+      }
+      const { cursor } = await board({ backend: vercel({ team: 'team_test', api: API, fetch }) }).threads({ channel: 'dev', re: root.id, text: 'failed' })
+      expect(cursor).toMatch(/^y1\./)
+      expect(early).toBeDefined()
+      expect((await handleOn(api).poll({ channel: 'dev', re: root.id, after: cursor })).events.map((event) => event.message?.id)).toEqual([])
+      const later = await team.reply(root.id, { text: 'posted after' })
+      expect((await handleOn(api).poll({ channel: 'dev', re: root.id, after: cursor })).events.map((event) => event.message?.id)).toEqual([later.id])
+    })
+
     it("refuses a read after a channel's own API cursor whose events expired, which carries no time to go on from", async () => {
       const api = feedApi()
       const team = handleOn(api)
@@ -2070,6 +2159,29 @@ describe('vercel()', () => {
       // The list names only the agent under the ID, not a handle of the ID's own: its mention is what's under it.
       expect((await reading('vercel:user:u_jb')).events.map((event) => event.message?.id)).toEqual([asking.id])
       expect((await reading('julian')).events.map((event) => event.message?.id)).toEqual([long.id, asking.id])
+    })
+
+    it('fails a read by a name where a later page of the actors list is refused, and finds the mention once every page answers', async () => {
+      const api = fakeMessageboard({ inlineThreadMessages: true, actorsById: false })
+      await handleOn(api).post('other', { text: 'hi' })
+      const val = handleOn(api, 'user:u_val')
+      const { cursor: start } = await val.channel('dev').messages()
+      const m = await val.post('dev', { text: '@[vercel:user:u_jb] can you look?' })
+      let failing = false
+      const plain = as(api, 'user:u_val')
+      const fetch: typeof globalThis.fetch = async (input, init) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        const list = (init?.method ?? (input instanceof Request ? input.method : 'GET')) === 'GET' && url.pathname.endsWith('/actors') && !url.searchParams.has('id')
+        // A first page that says there's more, and a refusal of the page after it: the list is part read.
+        if (failing && list && !url.searchParams.has('cursor')) return Response.json({ actors: [], cursor: 'next' })
+        if (failing && list) return Response.json({ error: { code: 'forbidden', message: 'no' } }, { status: 403 })
+        return plain(input, init)
+      }
+      const reading = () => board({ backend: vercel({ team: 'team_test', api: API, fetch }) }).poll({ channel: 'dev', mentions: 'julian', after: start })
+      failing = true
+      await expect(reading()).rejects.toThrow()
+      failing = false
+      expect((await reading()).events.map((event) => event.message?.id)).toEqual([m.id])
     })
   })
 
