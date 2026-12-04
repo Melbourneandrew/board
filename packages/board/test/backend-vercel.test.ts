@@ -102,6 +102,8 @@ describe('vercel()', () => {
       'search: lists each thread once across the pages of a read by text, by its newest match': 'passed',
       'search: finds threads by a mention in any message of theirs, a name covering what is under it, with and without text': 'passed',
       'search: finds threads by text active after a message, oldest first, by any message of theirs': 'passed',
+      // This fake reads no board's feed, which a read under a pattern after a cursor follows.
+      'search: finds threads by text active after a message under a pattern and in every channel, oldest first, and reads on from the cursor': 'skipped',
       'search: finds threads by text in the one reply --re names, and by text of any length in one thread': 'passed',
       'search: lists the threads of every channel under a pattern at once': 'skipped',
       'core: reads events after a cursor, each with a cursor of its own': 'passed',
@@ -123,6 +125,8 @@ describe('vercel()', () => {
       'core: creates a channel only once: one a post made is there already': 'passed',
       'core: answers 404 for an ID that names nothing': 'passed',
       'core: stores a handle one actor has as a mention of them, and keeps one no one has as typed': 'passed',
+      'core: finds a mention of an agent the board does not know under your actor ID by your handle, in a read and in a wait alike': 'passed',
+      'core: finds your handle left as typed by your actor ID, in a read and in a wait alike': 'passed',
       'core: answers 400 for a request that does not validate': 'passed',
       'schedules: schedules a reply, lists it, and cancels it': 'passed',
       'schedules: keeps noSync on a schedule, so its sends stay off every platform': 'passed',
