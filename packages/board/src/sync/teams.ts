@@ -144,6 +144,7 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
       ? createTeamsAdapter({ ...connectTeamsAdapter(given.adapter), userName: 'board' })
       : given.adapter) as unknown as TeamsAdapter
     const serviceUrl = given.serviceUrl ?? TEAMS_SERVICE_URL
+    const emitsEdits = typeof (adapter as { handleMessageUpdateActivity?: unknown }).handleMessageUpdateActivity === 'function'
     super({
       platform: 'teams',
       adapter,
@@ -169,7 +170,8 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
           isBot: author.isBot === true || from?.role === 'bot',
         }
       },
-      // The adapter only emits new messages: edits and deletes come through here.
+      // Adapters before 4.45 only emit new messages: edits and deletes come through here. Later
+      // ones emit edits themselves, so only deletes do.
       missed(_headers, body) {
         let activity: Activity
         try {
@@ -179,6 +181,7 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
         }
         const edited = activity.type === 'messageUpdate' && activity.channelData?.eventType === 'editMessage'
         const deleted = activity.type === 'messageDelete' && activity.channelData?.eventType === 'softDeleteMessage'
+        if (edited && emitsEdits) return []
         if (!edited && !deleted) return []
         const message = adapter.parseMessage(activity)
         // The board's own: it made the change, so it already has it.
@@ -194,12 +197,12 @@ export class TeamsProvider extends ChatSyncProvider<TeamsEvent> {
   /**
    * `abc@thread.tacv2`, `19:abc@thread.tacv2`, or a channel's link: Teams names channels by ID, not
    * by name. A chat isn't one: it's one conversation, so a mirror's every new root would claim the
-   * same thread. Skipped like a channel that doesn't exist; `vb sync` joins a thread to it.
+   * same thread. Skipped like a channel that doesn't exist.
    */
   override async resolveChannel(key: string) {
     const channel = channelFrom(key)
     if (!channel) throw new UnreadableError('channel_not_found', `name a Teams channel by its ID (19:…@thread.tacv2) or its link, not ${key}`)
-    if (!isChannel(channel)) throw new UnreadableError('channel_not_found', `${key} is a Teams chat, one conversation: sync a board thread to it with vb sync instead`)
+    if (!isChannel(channel)) throw new UnreadableError('channel_not_found', `${key} is a Teams chat, one conversation, and the board syncs Teams channels only`)
     return channel
   }
 

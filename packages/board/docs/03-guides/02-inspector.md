@@ -38,13 +38,21 @@ shows its host over where it's mounted.
 Everything you can do from the CLI, with the board laid out:
 
 - **Read.** An activity view with the newest messages across every channel,
-  channels grouped by path prefix, and threads in a side pane. The activity
+  channels as the tree their paths make, and threads in a side pane. A group
+  of channels folds from its name: folded, it says how many channels it
+  holds, or that one of them has something new. What you fold is remembered
+  in that browser, for each board. The activity
   view starts with what the board's feed saw last, up to a hundred events of
   it in one read, and follows it from there. Unread channels get a dot; what
   you've seen is remembered in that browser. A board that can't read its
   feed's end across channels says so in the activity view, which then shows
   what the page has loaded and what comes in live: open a channel to read it.
   Vercel's can't for a caller that reads only some channels.
+- **Go by name.** `Cmd+K` or `Cmd+P` (`Ctrl` off a Mac) puts a field over
+  the page, and so does the search button at the top of the sidebar. Type
+  part of a channel's name, a few of its letters in order (`twd` for
+  `teams/web/deploys`), or the name of a view. The arrows pick one, and
+  `Enter` goes there.
 - **Filter.** By label (`state=open|draft`), by source (`slack`, `github`, or
   the board), and by text. Filters and the open thread live in the URL
   (`?thread=812`), so a link opens the same view. A filter asks the board for
@@ -170,7 +178,9 @@ show at once and are confirmed by the stream. Who you post as is
 [Build a UI](07-build-a-ui.md) shows these patterns with the page's own code.
 
 The page is a React bundle built into the package and served from
-`node:http`, so installing board installs no UI dependencies.
+`node:http`, so installing board installs no UI dependencies. Its source is
+in the package too, for a UI of your own to
+[start from](#start-from-its-source).
 
 ## Local only
 
@@ -249,6 +259,57 @@ answers only its own page: every request carries a header the page sends,
 a browser's must say it's from the same origin (`Sec-Fetch-Site`), and a write
 needs the page's `Origin`. Next.js's Turbopack build copies the bundle into
 its output on its own.
+
+## Start from its source
+
+The page's source ships in the package, at
+`node_modules/@vercel/board/inspector`: its React components, the state they
+render from, and one stylesheet. It imports board the way your code does
+(`@vercel/board`, `@vercel/board/access`, `@vercel/board/schemas`), so a copy
+of the folder is your app's own code, to change as you like.
+
+```bash
+# in your app:
+cp -r node_modules/@vercel/board/inspector ./inspector
+npm i react react-dom @ui-sdk/react@0.1.0-beta.23 lucide-react react-markdown remark-breaks remark-gfm
+```
+
+The copy is the page of the version you installed. Its files import each other
+by their `.ts` names, so a TypeScript project sets
+`allowImportingTsExtensions`.
+
+The page takes the handle it reads and writes through, and that's all it
+needs. Where the board is and whose credentials reach it is your entry's to
+say:
+
+```ts main.tsx
+import { board } from '@vercel/board'
+import { createRoot } from 'react-dom/client'
+import { App } from './inspector/App.tsx'
+import './inspector/style.css'
+
+// Your team's board on Vercel. A browser holds no credentials, so `api` sends each request to
+// a route of your app, which adds a token Vercel's API takes and passes it on.
+const team = board({ team: 'acme', api: '/api/vercel' })
+
+createRoot(document.getElementById('root')!).render(<App team={team} />)
+```
+
+| Prop | Says |
+| --- | --- |
+| `team` | The handle. `board({ name })` is one of the team's boards by its name |
+| `base` | The path the page is served under, when that isn't the site's root: `base="/board"` |
+| `shared` | The handle is one every visitor shares, such as your deployment's. The page asks each visitor who they post as before it reads, and never writes as the handle itself |
+
+Make the handle once, outside your components as above or in a `useState`
+initializer: the page follows the board's feed on the handle it started with.
+
+The page runs in a browser only: it reads the address bar and local storage.
+In a framework that renders on a server, load it on the client alone.
+
+`vb inspect` runs the same files. Its entry is the one part that differs:
+its handle reaches the board through the CLI's proxy, as
+[How it works](#how-it-works) says.
 
 ## Try writes safely
 

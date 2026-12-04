@@ -80,7 +80,11 @@ describe('vb tasks', () => {
     // A channel that's there with nothing in what's asked for is an empty list, as itself and as its subtree, which has no channel under it.
     expect(await ok(['tasks', 'queue', '--state', 'failed'])).toBe('no failed tasks in queue\n')
     expect(await ok(['tasks', 'queue/', '--state', 'failed'])).toBe('no failed tasks in queue/\n')
-    expect(failure(await vb(['tasks', 'no-such-queue/', '--json']))).toMatchObject({ reason: 'channel_not_found', message: "Couldn't find channel no-such-queue/." })
+    expect(failure(await vb(['tasks', 'no-such-queue/', '--json']))).toMatchObject({
+      reason: 'channel_not_found',
+      message: "Couldn't find channel no-such-queue/.",
+      next: [{ argv: ['vb', 'tasks'] }, { argv: ['vb', 'channels'] }],
+    })
     // A word that's nearly a command is a command mistyped, not a channel.
     expect(failure(await vb(['tasks', 'clam', '--json']))).toMatchObject({ reason: 'unknown_command', message: 'Unknown command clam for vb tasks. Did you mean claim?' })
     expect(failure(await vb(['tasks', 'finish', ids[0]!, '--json']))).toMatchObject({ reason: 'unknown_command', message: 'Unknown command finish for vb tasks.' })
@@ -95,6 +99,10 @@ describe('vb tasks', () => {
     expect(refused).toMatchObject({ code: 2, stdout: '' })
     expect(refused.stderr).toBe(`error: #${issue} becomes a task as it is: text is for a new thread.\n\n  Make it a task as it is:\n    vb tasks create ${issue}\n`)
     expect((await vb(['tasks', 'create', issue, '--label', 'step=fix'])).code).toBe(2)
+    // Every flag only a new thread takes, named at once, so one retry is enough.
+    expect((await vb(['tasks', 'create', issue, '--no-sync', '--idempotency-key', 'k1'])).stderr).toMatch(new RegExp(`^error: #${issue} becomes a task as it is: --no-sync and --idempotency-key are for a new thread\\.\n`))
+    expect((await vb(['tasks', 'create', issue, 'mine now', '--label', 'step=fix', '--no-sync'])).stderr).toMatch(new RegExp(`^error: #${issue} becomes a task as it is: text, --label and --no-sync are for a new thread\\.\n`))
+    expect(await ok(['tasks', 'create', '--help'])).toMatch(/--no-sync +for a new thread, not one that is there/)
 
     // --for is one of your own profiles, and --needs the tasks it waits for.
     const waiting = JSON.parse(await ok(['tasks', 'create', 'made', 'review it', '--needs', `#${issue}`, '--for', 'Reviewer', '--json'])) as { task: MessageView; outcome: string }

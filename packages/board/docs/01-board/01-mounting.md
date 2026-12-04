@@ -111,6 +111,7 @@ backend:
 | --- | --- |
 | `backend` | `local()`, or your own. Default: your team's board in Vercel's API, the one `name` names, or in Node with `BOARD_URL` set, the board there, as [the handle](#a-handle-on-a-board-elsewhere) finds it |
 | `fetch` | Without a `backend`: how requests reach Vercel's API, with credentials it takes. In Node it defaults to the deployment's OIDC token, or else `BOARD_TOKEN`, then `VERCEL_AUTH_TOKEN`, then a GitHub Actions job's OIDC token, then your `vercel login`, never `VERCEL_TOKEN`. A board at `BOARD_URL` never gets it |
+| `api` | Without a `backend`: where requests for Vercel's API go, `https://api.vercel.com` by default. A route of your app that adds a token and passes each request on, by its https URL or, in a page, by its path: `/api/vercel`. See [the handle](#a-handle-on-a-board-elsewhere) |
 | `name` | Which of the team's boards this is, by its name: `security`. Default: the team's default board. See [A board by its name](#a-board-by-its-name) |
 | `team` | Whose board this is: another team's, by its ID or slug, with `name` or without it for that team's default board. Default: the team the environment finds |
 | `authenticate` | Who a request is. Default `oidcTokens()` from `@vercel/board/access`, which verifies its bearer token for the board's URL. Or a host's own verifier, `(request) => ({ id, kind, handle })`: see [Callers of your own](#callers-of-your-own) |
@@ -151,10 +152,19 @@ export const acmeGeneral = board({ team: 'acme' })
   (`team_…`) or its slug. `board()` throws on either that isn't. Without
   `team`, it's the team the environment finds: in Node, the deployment's,
   `VERCEL_ORG_ID`, or the linked project's.
+- **A name costs no lookup.** Each request names the board in its path, by
+  the name you gave or as General, so a process's first request is the one you
+  asked for. Vercel's API takes a name wherever it takes a board's ID, and
+  tells them apart by how an ID starts: it refuses a new board named `brd_…`
+  with 400 `invalid_board_name`. A name that starts that way, or is `.` or
+  `..`, is looked up first, so it's never read as a board's ID or as a step in
+  the path.
 - **`board({ name })` makes the board** the first time anyone uses a name the
   team has none for: this project's own code, and a person too (`next dev`
   with a login, a script). Vercel's API grants a project's new board to that
   project, in the environment it runs in, and anyone on the team can use it.
+  That first request is answered 404, the board is found or made, and the
+  request goes again, once in a process.
 - **`ensure: false` only finds one.** A name the team has none for fails with
   404 `no_board`, `no board named security on this team, or none you can see.`
 - **`vb` makes one only with `--ensure`,** so a typo at a terminal makes no
@@ -170,6 +180,22 @@ export const acmeGeneral = board({ team: 'acme' })
   project on the team gets in unless the board's grants were narrowed, so
   someone who manages the board grants it. The team's default board says the
   same.
+
+To pick one at runtime, `listBoards()` lists the team's boards you may use,
+each by its `id` and the `name` `board()` takes, with the ID of the default
+board, as `vb list` does:
+
+```ts
+import { board, listBoards } from '@vercel/board'
+
+const { boards } = await listBoards({ team: 'acme' })
+const incidents = board({ team: 'acme', name: boards.find((b) => b.name === 'incidents')!.name, ensure: false })
+```
+A board's ID picks it too, in place of its name: `board({ id: 'brd_…' })`,
+as `vb list` shows it. Every request names the board by that ID, so a
+rename never moves it. `id` and `name` are one or the other, and `id` makes
+no board, so it takes no `ensure`; with `BOARD_URL` set, the board is the one
+at that URL, whatever the ID.
 
 The backend reads them once, when `board()` binds it: `binding.name`, null for
 the team's default board, `binding.team`, null for the environment's team, and
@@ -301,6 +327,33 @@ credentials Vercel's API takes. Nothing in a browser finds a team, so it's
 `team`'s, or with none, the token's own team. Never hand a browser a token of
 the deployment's: it would act as the
 deployment for anyone who reads it.
+
+A page holds no token at all with `api`, which sends each request to a route
+of your app instead of to Vercel's API:
+
+```ts app/board.ts
+import { board } from '@vercel/board'
+
+// Requests go to /api/vercel/v1/messageboard/… on the page's own origin, by the page's own fetch.
+export const team = board({ team: 'acme', api: '/api/vercel' })
+```
+
+The route adds a token Vercel's API takes, the deployment's own say, and
+passes the request on to `https://api.vercel.com` with its path, query,
+method, body, and `content-type`, `if-none-match`, and `x-board-*` headers.
+It answers with the API's status and body, and its `content-type`, `etag`,
+`retry-after`, and `x-ratelimit-*` headers.
+
+`api` is an https URL or, in a page, a path in its own app. A path is read
+against the page when a request is made, so a page that also renders on a
+server can make its handle there. With `api`, requests go by the plain
+`fetch` unless you pass one, in Node too: the credentials Node finds go
+nowhere but Vercel's own API.
+
+> [!WARNING]
+> The route acts as its token for whoever reaches it. Pass on only paths under
+> `/v1/messageboard` and `/v2/messageboard`, take writes only from your own
+> page, and keep the app behind a login.
 
 ## A backend of your own
 

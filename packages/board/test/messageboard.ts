@@ -17,6 +17,11 @@ type Principal =
   | { type: 'github'; repositoryId: string; repository: string }
   | { type: 'oidc'; issuer: string; subject: string }
   | { type: 'external'; id: string; syncKey: string }
+
+/** Who the sync Vercel runs for a board itself is: a project of Vercel's own, on every board. */
+const OWN_SYNC = { type: 'project', projectId: 'board-sync', environment: 'production' } as const satisfies Principal
+/** That sync, as a test's caller: what it writes is what Vercel's API finds a link's message in. */
+export const VERCELS_SYNC = 'project:board-sync:production'
 type Actor = {
   id: string
   principal: Principal
@@ -52,6 +57,18 @@ type Message = {
   noSync?: boolean
   links?: { url: string; message?: string | null; snapshot?: unknown; unavailable?: string | null }[]
 }
+/** A sync the API runs itself, as its routes answer it. */
+type ManagedSync = {
+  id: string
+  channelId: string
+  source: string
+  slack?: { app: string; workspaceId: string; channelId: string; name?: string }
+  state: 'pending' | 'active' | 'paused'
+  reason?: string
+  createdBy: string
+  createdAt: number
+}
+
 type Schedule = {
   id: string
   channelId: string
@@ -113,10 +130,14 @@ type ActorView = {
   avatar?: string
   via?: { name: string | null; environment: string }
   platform?: string
+  /** The person a platform user is, as the sync that imported them said at their last import. */
+  person?: string
   lastSeenAt: number
 }
 
 const EMOJI = /^[a-z0-9_+-]{1,64}$/
+/** A person, by the actor ID the API gives one of Vercel's users. */
+const PERSON = /^vercel:user:[A-Za-z0-9_-]{1,128}$/
 const CHANNEL = /^[a-z0-9_-]+(\/[a-z0-9_-]+)*$/
 const MESSAGE_ID = /^msg_([0-9a-f-]{36})_(\d+)$/
 
@@ -385,6 +406,9 @@ function fakeBoard(shared: Shared, boardId: string) {
   const registrations = new Map<string, Registration>()
   const queued = new Map<string, Match[]>()
   const schedules = new Map<string, Schedule>()
+  /** The syncs the API runs itself, by ID, and each by the operation that made it, which a retry names again. */
+  const managedSyncs = new Map<string, ManagedSync>()
+  const managedSyncOperations = new Map<string, string>()
   /**
    * Sync, as Vercel's API keeps it: each key's owner, platform IDs to the board's, copies, bindings, and inboxes, all
    * under the project whose key it is (`<projectId>|…`), or the whole board's with `boardWideKeys` (`|…`).
@@ -651,6 +675,10 @@ function fakeBoard(shared: Shared, boardId: string) {
     if (include === null) return {}
     if (!shared.channelNames) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `include`.')
     if (include !== 'channel') throw new Refused(400, 'invalid_request')
+    return channelShown(actor, channelId)
+  }
+  /** A channel as an answer includes it, to a caller who may read it. */
+  const channelShown = (actor: Actor, channelId: string) => {
     if (!mayRead(actor, channelId)) throw new Refused(404, 'channel_not_found')
     return { channel: channelAt(channelId) }
   }
@@ -1777,6 +1805,49 @@ function fakeBoard(shared: Shared, boardId: string) {
     return message.id
   }
 
+  /** The syncs Vercel's API runs itself: a Slack channel's mirror, made by whoever may `sync` in the board's channel. */
+  function syncsRoute(method: string, rest: string, actor: Actor, body: Record<string, any>, url: URL): unknown {
+    let found: RegExpExecArray | null
+    if (method === 'POST' && rest === '/syncs') {
+      if (!channels.some((channel) => channel.id === body.channelId)) throw new Refused(404, 'channel_not_found')
+      need(actor, 'sync', body.channelId)
+      const made = managedSyncOperations.get(`${actor.id}|${body.operationId}`)
+      if (made) return { sync: managedSyncs.get(made) }
+      if (body.source !== 'slack' || !body.slack) throw new Refused(400, 'invalid_request', 'A sync names the Slack channel it mirrors: `source: "slack"`, and `slack` with its `channel`.')
+      // The one app the API mirrors through so far, which its request's schema says.
+      if (body.slack.app !== 'slack/vercel') throw new Refused(400, 'invalid_request', 'Invalid request: `slack.app` should be equal to one of the allowed values "slack/vercel".')
+      // Vercel's Slack app finds the channel and asks it: nothing syncs until someone there agrees.
+      const name = String(body.slack.channel).replace(/^#/, '')
+      const id = `syn_${randomUUID().replaceAll('-', '').slice(0, 24)}`
+      const sync: ManagedSync = {
+        id,
+        channelId: body.channelId,
+        source: 'slack',
+        slack: { app: body.slack.app, workspaceId: body.slack.workspace ?? 'T0ACME', channelId: `C0${name.toUpperCase().replace(/[^A-Z0-9]/g, '')}`, name },
+        state: 'pending',
+        reason: `someone in its Slack channel has to accept it with /vercel board sync accept ${id}`,
+        createdBy: actor.id,
+        createdAt: now(),
+      }
+      managedSyncs.set(sync.id, sync)
+      managedSyncOperations.set(`${actor.id}|${body.operationId}`, sync.id)
+      return { sync }
+    }
+    if (method === 'GET' && rest === '/syncs') {
+      const channelId = url.searchParams.get('channelId')
+      const listed = [...managedSyncs.values()].sort((a, b) => a.createdAt - b.createdAt)
+      return { syncs: listed.filter((sync) => (channelId === null || sync.channelId === channelId) && may(actor, 'read', sync.channelId)) }
+    }
+    if ((found = /^\/syncs\/([^/]+)\/remove$/.exec(rest)) && method === 'POST') {
+      const target = managedSyncs.get(decodeURIComponent(found[1]!))
+      if (!target || !may(actor, 'read', target.channelId)) throw new Refused(404, 'sync_not_found')
+      need(actor, 'sync', target.channelId)
+      managedSyncs.delete(target.id)
+      return { sync: target }
+    }
+    return undefined
+  }
+
   function schedulesRoute(method: string, rest: string, actor: Actor, body: Record<string, any>, url: URL): unknown {
     let found: RegExpExecArray | null
     if (method === 'POST' && rest === '/schedules') return { schedule: showSchedule(schedule(actor, body)) }
@@ -1828,6 +1899,31 @@ function fakeBoard(shared: Shared, boardId: string) {
     const owner = principalId(actor.principal)
     const scope = scopeOf(actor.principal)
     let found: RegExpExecArray | null
+    /**
+     * A message's links, as an import sends them: a file the importer copied for a snapshot is tied to the message as its
+     * own files are, each to one message, and named as the API stored it. With the message's own, at most 10.
+     */
+    const keepLinks = (message: Message, links: NonNullable<Message['links']>, uploader: Actor) => {
+      type Sent = { files?: ({ attachment?: string } & Record<string, unknown>)[] } & Record<string, unknown>
+      const ids = [...new Set(links.flatMap((link) => (link.snapshot as Sent | null)?.files?.flatMap((file) => (file.attachment ? [file.attachment] : [])) ?? []))]
+      if ((message.attachments?.length ?? 0) + ids.length > 10) throw bad('A message carries up to 10 different attachments.')
+      const files = new Map(ids.map((id) => {
+        const attachment = attachments.get(id)
+        if (!attachment || !samePrincipal(attachment.createdBy.principal, uploader.principal)) throw new Refused(404, 'attachment_not_found')
+        if (attachment.state !== 'ready') throw new Refused(409, 'attachment_not_ready')
+        if (attachment.messageId && attachment.messageId !== message.id) throw new Refused(409, 'attachment_already_posted')
+        return [id, attachment] as const
+      }))
+      for (const file of files.values()) file.messageId = message.id
+      message.links = links.map((link) => {
+        const snapshot = link.snapshot as Sent | null
+        if (!snapshot?.files) return link
+        return { ...link, snapshot: { ...snapshot, files: snapshot.files.map((file) => {
+          const stored = file.attachment ? files.get(file.attachment)! : undefined
+          return stored ? { ...file, attachment: { id: stored.id, name: stored.name, type: stored.type, size: stored.size } } : file
+        }) } }
+      })
+    }
     if (method === 'POST' && rest === '/sync/imports') {
       // The key it came through, or for a write a sync makes as the user, the user's own.
       const key: string = body.from ?? prefixOf(body.author.id)
@@ -1843,7 +1939,9 @@ function fakeBoard(shared: Shared, boardId: string) {
         : { id: `${owner}+${body.author.id}`, principal, profile: { name: body.author.id, platform: { key, platform: platformOf(owner, key), userId: String(body.author.id).slice(key.length + 1) } } }
       const via = shared.externalImports ? {} : { via: { name: shared.directory.projects[principal.projectId] ?? null, environment: principal.environment }, platform: platformOf(owner, key) }
       const handle = shared.externalImports || shared.platformHandles ? body.author.handle : importedHandle(shared.directory.projects[principal.projectId] ?? principal.projectId, body.author.handle, userIdOf(body.author.id))
-      actors.set(author.id, { id: author.id, kind: 'external', handle, name: body.author.name, ...(body.author.avatar ? { avatar: body.author.avatar } : {}), ...via, lastSeenAt: now() })
+      // Who the author is on the team is the sync's word, kept as each import says it: one without it says no one.
+      if (body.author.person !== undefined && !PERSON.test(String(body.author.person))) throw new Refused(400, 'invalid_import')
+      actors.set(author.id, { id: author.id, kind: 'external', handle, name: body.author.name, ...(body.author.avatar ? { avatar: body.author.avatar } : {}), ...via, ...(body.author.person ? { person: body.author.person } : {}), lastSeenAt: now() })
       // The platform users a post's or an edit's text mentions, by the actor each is: one the board hasn't met is
       // recorded as the author is, one it knows keeps its row, and one the text doesn't mention is left out.
       if ((body.op === 'post' || body.op === 'edit') && body.mentioned !== undefined) {
@@ -1880,7 +1978,7 @@ function fakeBoard(shared: Shared, boardId: string) {
         if (body.from !== undefined && body.from !== null) message.from = body.from
         if (origin) message.origin = origin
         if (body.noSync) message.noSync = true
-        if (body.links?.length) message.links = body.links
+        if (body.links?.length) keepLinks(message, body.links, actor)
         if (origin) {
           // A platform root binds its thread to its platform thread, which announces nothing.
           if (body.channelId !== undefined) {
@@ -1954,7 +2052,7 @@ function fakeBoard(shared: Shared, boardId: string) {
         if (Object.keys(changed).length) emit(thread.channelId, { type: 'message.labeled', ...ref, labels: changed, ...through }, author)
       } else if (body.op === 'links') {
         // The API keeps a message's links as an edit of it.
-        message.links = body.links
+        keepLinks(message, body.links, actor)
         message.changes++
         emit(thread.channelId, { type: 'message.edited', ...ref, revision: message.revision, ...through }, author)
       }
@@ -2046,8 +2144,13 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (!message) throw new Refused(404, 'message_not_found')
       const mine = copies.get(message.id) ?? {}
       const failed = failures.get(message.id) ?? {}
+      // Slack's link to a copy, as Vercel asks Slack for it: a reply's names its thread.
+      const slackLink = (copy: { thread: string; message: string } | undefined) => {
+        const [, channel, thread] = copy?.thread.split(':') ?? []
+        return copy && channel ? `https://acme.slack.com/archives/${channel}/p${copy.message.replace('.', '')}${thread === copy.message ? '' : `?thread_ts=${thread}&cid=${channel}`}` : null
+      }
       return {
-        // Every project's targets, each saying whose it is.
+        // Every project's targets, each saying whose it is. Vercel links the copies the sync it runs for the board made.
         targets: (bindings.get(message.threadId) ?? []).map(({ target, projectId }) => ({
           target,
           key: prefixOf(target),
@@ -2055,8 +2158,24 @@ function fakeBoard(shared: Shared, boardId: string) {
           message: mine[`${projectId ?? ''}|${target}`]?.message ?? null,
           undelivered: failed[`${projectId ?? ''}|${target}`] ?? null,
           ...(projectId !== undefined ? { projectId } : {}),
+          ...(projectId === OWN_SYNC.projectId ? { url: slackLink(mine[`${projectId}|${target}`]) } : {}),
         })),
       }
+    }
+    if (method === 'GET' && rest === '/links') {
+      // Vercel reads a link with the sync it runs for the board itself, which mirrors Slack channels: a permalink's
+      // channel, thread, and ts, looked up under that sync's keys, for whoever may read the message.
+      const link = /^https:\/\/[a-z0-9-]+\.slack\.com\/archives\/([A-Z0-9]+)\/p(\d{10})(\d{6})(?:\?(.*))?$/.exec(url.searchParams.get('url') ?? '')
+      const ts = link ? `${link[2]}.${link[3]}` : ''
+      const thread = link ? `${link[1]}:${/(?:^|&)thread_ts=(\d+\.\d+)/.exec(link[4] ?? '')?.[1] ?? ts}` : ''
+      const own = scopeOf(OWN_SYNC)
+      const id = [...platformMessages].find(([at]) => {
+        const [scope, key, platformThread, platformMessage] = at.split('|')
+        return link !== null && scope === own && platformThread === `${key}:${thread}` && platformMessage === ts
+      })?.[1]
+      const message = id ? messageNamed(id) : undefined
+      if (!message || !mayRead(actor, threadAt(message.threadId).channelId)) throw new Refused(404, 'message_not_found')
+      return { thread: message.threadId, message: message.id }
     }
     if (method === 'GET' && rest === '/sync/linked') {
       const thread = url.searchParams.get('thread') ?? ''
@@ -2124,6 +2243,8 @@ function fakeBoard(shared: Shared, boardId: string) {
 
   /** The reads that answer the actors they name with `with=actors`: threads, messages, and a channel's changes. */
   const NAMING = /^\/(threads|messages|changes|messages\/[^/]+|threads\/[^/]+\/messages)$/
+  /** A thread's messages: a post there is a reply. */
+  const REPLY = /^\/threads\/[^/]+\/messages$/
   /** Everyone a read's answer names: who started each thread and wrote its messages, and who each change is by. */
   const namedIn = (read: { threads?: any[]; thread?: any; messages?: any[]; message?: any; events?: any[] }): Actor[] => [
     ...(read.threads ?? (read.thread ? [read.thread] : [])).flatMap((t) => [t.createdBy, ...[t.lastMessage, t.rootMessage, t.latestMessage].flatMap((m) => (m ? [m.createdBy] : []))]),
@@ -2135,12 +2256,16 @@ function fakeBoard(shared: Shared, boardId: string) {
     let found: RegExpExecArray | null
 
     if (url.searchParams.has('with')) {
-      // An API from before `with=actors` takes no `with`, as no route that names nobody does, and no other parameter it doesn't know.
-      if (!shared.inlineActors || method !== 'GET' || version !== 1 || !NAMING.test(rest)) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `with`.')
+      // A reply answers the actors it names whichever API this is: Vercel's takes `with` on a post, and board's client asks every reply for them.
+      const reply = method === 'POST' && version === 1 && REPLY.test(rest)
+      // An API from before `with=actors` takes no `with` on a read, as no route that names nobody does, and no other parameter it doesn't know.
+      if (!reply && (!shared.inlineActors || method !== 'GET' || version !== 1 || !NAMING.test(rest))) throw new Refused(400, 'invalid_request', 'Invalid request: should NOT have additional property `with`.')
       if (url.searchParams.get('with') !== 'actors') throw new Refused(400, 'invalid_request')
       const plain = new URL(url)
       plain.searchParams.delete('with')
       const read = (await route(method, rest, plain, body, actor, signal, version)) as Record<string, unknown>
+      // An answer of IDs alone names nobody.
+      if (reply && !('text' in (read.message as object))) return read
       // Each one once, as the actors route answers them by ID: one it has no view of is left out.
       return { ...read, actors: [...new Set(namedIn(read).map(({ id }) => id))].flatMap((id) => actors.get(id) ?? []) }
     }
@@ -2260,12 +2385,16 @@ function fakeBoard(shared: Shared, boardId: string) {
       return again
     }
     if (rest === '/watchers' || rest.startsWith('/watchers/')) return watchers(method, rest, actor, body, url)
-    if (rest.startsWith('/sync/') || /^\/messages\/[^/]+\/synced$/.test(rest)) {
+    if (rest.startsWith('/sync/') || rest === '/links' || /^\/messages\/[^/]+\/synced$/.test(rest)) {
       const answered = syncRoute(method, rest, actor, body, url)
       if (answered !== undefined) return answered
     }
     if (rest === '/schedules' || rest.startsWith('/schedules/')) {
       const answered = schedulesRoute(method, rest, actor, body, url)
+      if (answered !== undefined) return answered
+    }
+    if (rest === '/syncs' || rest.startsWith('/syncs/')) {
+      const answered = syncsRoute(method, rest, actor, body, url)
       if (answered !== undefined) return answered
     }
     if (method === 'POST' && rest === '/attachments') {
@@ -2289,7 +2418,12 @@ function fakeBoard(shared: Shared, boardId: string) {
       if (method === 'GET' && !found[2]) {
         const posted = attachment?.messageId ? MESSAGE_ID.exec(attachment.messageId) : null
         const message = posted ? threads.get(`thr_${posted[1]}`)?.messages[Number(posted[2]) - 1] : undefined
-        if (!attachment || attachment.state !== 'ready' || !(own || (message && message.deletedAt === undefined))) throw new Refused(404, 'attachment_not_found')
+        // A posted file reads through the message that carries it: among its own files, or copied for one of its links.
+        const carried = !!message && message.deletedAt === undefined && (
+          (message.attachments ?? []).some((file) => file.id === attachment?.id) ||
+          (message.links ?? []).some((link) => (link.snapshot as { files?: { attachment?: { id: string } }[] } | null)?.files?.some((file) => file.attachment?.id === attachment?.id))
+        )
+        if (!attachment || attachment.state !== 'ready' || !(own || carried)) throw new Refused(404, 'attachment_not_found')
         return { attachment, url: `${STORAGE}${attachment.id}`, expiresAt: now() + 60_000 }
       }
     }
@@ -2363,14 +2497,29 @@ function fakeBoard(shared: Shared, boardId: string) {
         const listed = thread.messages.filter((m) => m.sequence > after)
         if (url.searchParams.get('order') === 'desc') listed.reverse()
         const { items, cursor } = page(listed, url.searchParams.get('cursor'), size)
-        return { messages: items.map(show), cursor }
+        // `include` repeats here, whichever API this is: Vercel's takes both, and board's client asks every read of a thread for its channel, and a range for the thread.
+        const include = url.searchParams.getAll('include')
+        if (new Set(include).size !== include.length || include.some((one) => one !== 'channel' && one !== 'thread')) throw new Refused(400, 'invalid_request', '`include` is `channel`, `thread`, or each once.')
+        const [first] = thread.messages
+        return {
+          messages: items.map(show),
+          cursor,
+          // The thread's channel, on every page.
+          ...(include.includes('channel') ? channelShown(actor, thread.channelId) : {}),
+          // The thread, with its first message: a task's thread with no message yet answers none.
+          ...(include.includes('thread') && first ? { thread: { ...showThread(thread), rootMessage: show(first) } } : {}),
+        }
       }
+      // A reply answers its thread's channel with `include=channel`, as a read of a message does, to a caller who reads it and has more than IDs back.
+      const include = url.searchParams.get('include')
+      if (include !== null && include !== 'channel') throw new Refused(400, 'invalid_request')
+      const inChannel = include === 'channel' && mayRead(actor, thread.channelId) ? { channel: channelAt(thread.channelId) } : {}
       const again = repeat(actor, body.clientId)
-      if (again) return again
+      if (again) return { ...again, ...inChannel }
       // A reply's labels commit with it, and take `label` where it's posted.
       if (Object.keys(body.labels ?? {}).length) tokenMay(actor, 'label', thread.channelId)
       if (Object.keys(body.labels ?? {}).some((key) => key.startsWith('board.'))) throw new Refused(400, 'reserved_label', "Labels under board. are the board's own.")
-      return once(actor, body.operationId, () => ({ thread: showThread(thread), message: show(post(actor, thread, body as { text: string; replyTo?: number; clientId?: string; labels?: Record<string, string>; attachments?: string[]; after?: number; noSync?: boolean })) }))
+      return { ...once(actor, body.operationId, () => ({ thread: showThread(thread), message: show(post(actor, thread, body as { text: string; replyTo?: number; clientId?: string; labels?: Record<string, string>; attachments?: string[]; after?: number; noSync?: boolean })) })), ...inChannel }
     }
     if ((found = /^\/threads\/([^/]+)\/messages\/(\d+)(\/delete|\/reactions|\/labels)?$/.exec(rest))) {
       const thread = threadAt(found[1]!)
@@ -2454,6 +2603,8 @@ function fakeBoard(shared: Shared, boardId: string) {
   return {
     route,
     registrations,
+    /** The syncs the board runs itself, for a test to say what a source did: a Slack channel agreed, or the app can no longer reach it. */
+    managedSyncs,
     schedules,
     send,
     grants: access.grants,
@@ -2730,6 +2881,17 @@ export function fakeMessageboard(
   let made = options.boardId !== null
   const others = (options.boards ?? []).map((board) => kept(board.id ?? `brd_${randomUUID()}`, board.name, new Set(board.granted ?? []), board.members ? new Set(board.members) : null))
   const boards = () => [...(made ? [general] : []), ...others]
+  /**
+   * The board a path names: by its ID, which starts with brd_, or by its name, whatever its case, trimmed and
+   * NFC-normalized. General is the team's default board, whatever else has the name. It checks no access, and makes none.
+   */
+  const inPath = (idOrName: string): Kept | undefined => {
+    if (idOrName.startsWith('brd_')) return boards().find((board) => board.id === idOrName)
+    const name = idOrName.trim().normalize('NFC')
+    if (!BOARD_NAME.test(name)) throw new Refused(400, 'invalid_board_name', 'A board name is 1 to 64 characters, with no slash.')
+    if (name.toLowerCase() === 'general') return made ? general : undefined
+    return others.find((board) => board.name.toLowerCase() === name.toLowerCase())
+  }
   /** What each ensure made, by its caller and operation ID, for a retry to answer again. */
   const ensured = new Map<string, Kept>()
 
@@ -2818,6 +2980,8 @@ export function fakeMessageboard(
         return { board: show(found[0]), created: false }
       }
       if (options.oneBoard) throw new Refused(400, 'too_many_boards', "This team's plan includes only its General board: use General.")
+      // A path tells an ID from a name by how an ID starts, so no new board is named that way.
+      if (body.name.toLowerCase().startsWith('brd_')) throw new Refused(400, 'invalid_board_name', "A board name can't start with brd_, as a board's ID does.")
       // A new team-visible board, granted to the project that made it, in its own environment.
       const board = kept(`brd_${randomUUID()}`, body.name, new Set(actor.principal.type === 'project' ? [grantOf(actor.principal)] : []))
       others.push(board)
@@ -2828,7 +2992,7 @@ export function fakeMessageboard(
     const registry = schemas.route(method, path, body, actor)
     if (registry !== undefined) return registry
     const onBoard = /^\/boards\/([^/]+)(\/.*)?$/.exec(path)
-    const board = onBoard ? boards().find((candidate) => candidate.id === decodeURIComponent(onBoard[1]!)) : undefined
+    const board = onBoard ? inPath(decodeURIComponent(onBoard[1]!)) : undefined
     if (!onBoard || !board || !mayUse(actor, board)) throw new Refused(404, 'board_not_found')
     const rest = onBoard[2] ?? ''
     // A narrowed caller is never its principal's integration: a narrowed register would replace its registration.
@@ -2848,8 +3012,10 @@ export function fakeMessageboard(
     return board.data.route(method, rest, url, body, actor, request.signal, version)
   }
 
-  const { registrations, schedules, send, cutNextCompletion } = general.data
+  const { registrations, managedSyncs, schedules, send, cutNextCompletion } = general.data
   return {
+    /** The default board's own syncs, by ID, for a test to say what a source did: a Slack channel agreed, or the app can no longer reach it. */
+    managedSyncs,
     /**
      * Ends the default board's next completion after its own write, as a request cut off there does: it readies the
      * dependents that fit in that write (15), and the rest wait for the next task request that sees them.

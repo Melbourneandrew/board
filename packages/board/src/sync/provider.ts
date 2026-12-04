@@ -2,7 +2,7 @@ import type { VercelDeployment } from '../contract/bots.ts'
 import { z } from 'zod'
 import type { Actor } from '../contract/folds.ts'
 import type { MessageView, SourceJoin, SourceRead } from '../api/routes.ts'
-import { ExternalEvent, type ExternalAuthor, type ExternalFile, type ExternalLink, type Link } from '../contract/external.ts'
+import { ExternalEvent, type ExternalAuthor, type ExternalFile, type ExternalLink, type ExternalSnapshot, type Link } from '../contract/external.ts'
 import type { ProviderEvent, SyncRoot } from './events.ts'
 import { routesOf, type Routes, type Sync, type SyncFn } from './fn.ts'
 
@@ -27,7 +27,7 @@ export type Renderer = (input: RenderInput) => string
 export type FileDelivery = { message: string; files: string[] }
 
 /** What a linked message said, or why the platform wouldn't say. */
-export type FetchedLink = Pick<Link, 'snapshot' | 'unavailable'>
+export type FetchedLink = { snapshot: ExternalSnapshot | null; unavailable: Link['unavailable'] }
 
 /** Why a platform wouldn't read a channel or thread on demand. Its message is shown as is. */
 export class UnreadableError extends Error {
@@ -68,8 +68,20 @@ export type ProviderPost = {
 }
 export type { VercelDeployment }
 export type ProviderDelivery = { thread: string; message: string; files?: string[] }
+/**
+ * Which person on the board one of a sync's platform users is: their actor ID
+ * (`vercel:user:u_abc123`), or null for no one. `user` is as the provider names them
+ * (`slack:user:U0456`). The board asks about the author of every event, so keep what you look up.
+ */
+export type PersonOf = (user: ExternalAuthor) => Promise<string | null> | string | null
 export type ProviderOptions = {
   platform: string
+  /**
+   * Says which person on the board a platform user is. The board shows it beside them (`person` on
+   * their author view) as this sync's word, and gives them nothing for it: they stay the platform
+   * user. Without it, a platform user is no one on the board.
+   */
+  person?: PersonOf
   canStartThreads?: boolean
   singleReaction?: boolean
   uploadsFiles?: boolean
@@ -91,6 +103,8 @@ export abstract class SyncProvider<E extends ProviderEvent = ProviderEvent> {
   readonly singleReaction: boolean
   readonly uploadsFiles: boolean
   readonly startsThreadsWithFiles: boolean
+  /** Which person on the board one of its users is, when this sync says: `ProviderOptions.person`. */
+  readonly person: PersonOf | null
   // A method's parameter is checked both ways, so a SlackProvider is still a SyncProvider.
   private readonly fn: { run(sync: Sync<E>): unknown }
   protected readonly options: ProviderOptions
@@ -106,6 +120,7 @@ export abstract class SyncProvider<E extends ProviderEvent = ProviderEvent> {
     this.singleReaction = options.singleReaction ?? false
     this.uploadsFiles = options.uploadsFiles ?? false
     this.startsThreadsWithFiles = this.uploadsFiles && (options.startsThreadsWithFiles ?? false)
+    this.person = options.person ?? null
   }
 
   abstract receive(key: string, request: Request, emit: Receive): Promise<Response>

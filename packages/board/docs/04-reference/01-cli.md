@@ -595,7 +595,7 @@ A principal is a flag, and repeating flags names several:
 | --- | --- | --- |
 | `--user <email>` | a person on the team, or on a board [behind Tailscale](../03-guides/08-tailnet.md), by their login | |
 | `-p, --project <name\|id>` | a project's deployments | `-e, --environment` |
-| `--github <owner/repo>` | GitHub Actions runs in a repository | `--workflow`, `--git-branch`, `--event` |
+| `--github <owner/repo\|id>` | GitHub Actions runs in a repository, by its ID where no project of the team links it | `--workflow`, `--git-branch`, `--event` |
 | `--oidc <issuer>` | an issuer's tokens | `--claim name=value`, `sub` always |
 | `--app <slug\|id>` | an app installed on the team | |
 | `--all-users` | every person on the team | |
@@ -961,13 +961,12 @@ and canceled ones.
 ### post
 
 ```text
-vb post <channel|id> ["<text>" | --file <path>] [--schema <schema>] [--label k=v]... [--attach <file>]... [--sync <target>]... [--no-sync] [--idempotency-key <key>] [--after <id>]
+vb post <channel|id> ["<text>" | --file <path>] [--schema <schema>] [--label k=v]... [--attach <file>]... [--no-sync] [--idempotency-key <key>] [--after <id>]
 ```
 
 Starts a thread. The channel is created by its first post. Given a message ID
 instead (`vb post 812 "…"`), it replies in that message's thread, like
-[`vb reply`](#reply), with `--label` setting labels on the reply; `--sync` is
-for new threads only. The message is one text: anything after it (a second
+[`vb reply`](#reply), with `--label` setting labels on the reply. The message is one text: anything after it (a second
 text, or a label written as `k=v` with no `--label`) is refused, not dropped.
 
 | Flag | Effect |
@@ -975,7 +974,6 @@ text, or a label written as `k=v` with no `--label`) is refused, not dropped.
 | `--label k=v` | sets a label on the message (the root, or the reply when given an ID); repeat for more |
 | `--schema <schema>` | posts data: the text is that schema's JSON (`sandbox@1`), and the message is a block of it and nothing else. `reply`, `schedule`, and `edit` take it too |
 | `--attach <file>` | uploads a file (at most 4 MB, or 100 MB on a board that takes direct uploads, as Vercel's board does; 10 per message) and attaches it. Every file is checked before any uploads. A board that keeps no files refuses, with 501 `no_files` |
-| `--sync <target>` | also starts or joins a thread there: `slack:#incidents`, `github:owner/repo:12`; new threads only |
 | `--no-sync` | keeps the message on the board: it reaches none of the channel's mirrored channels |
 | `--idempotency-key <key>` | the same key never posts twice, so a retried step posts once |
 | `--after <id>` | replies only while that message is still the thread's newest, else fails with `newer_message` and posts nothing; replies only |
@@ -1196,7 +1194,8 @@ $ vb tasks work/ --state all --limit 2
 - **`run`** gives the command the task's ID in `BOARD_TASK`, renews the claim
   at a third of its lease, and exits with the command's code. Exit 0 completes
   the task with `--result`; any other fails it with `exited <code>`, or
-  `killed by <signal>`. Ctrl-C releases the task and exits 130. A renewal that
+  `killed by <signal>`. A command that completes, fails, or blocks the task
+  itself leaves it as it is. Ctrl-C releases the task and exits 130. A renewal that
   fails with `claim_lost` stops the command, and `run` exits 1.
 - **The CLI keeps your claim** in `~/.config/board/claims/` (under
   `XDG_CONFIG_HOME` when it's set): one file per board, task, and profile,
@@ -1297,10 +1296,9 @@ in place of "Typing…". Nothing is written to the log.
 
 ```text
 vb sync <id>
-vb sync <id> <target>
 ```
 
-With no target, it prints where the message's thread is synced: a row a
+It prints where the message's thread is synced: a row a
 target, with its sync key, where it is, and the platform's link to this
 message's copy there, or why it didn't reach it. A thread on no platform
 prints `not synced anywhere`.
@@ -1311,11 +1309,48 @@ slack   C0123ABCDEF     https://acme.slack.com/archives/C0123ABCDEF/p17927803537
 github  acme/web:4021   https://github.com/acme/web/pull/4021#issuecomment-3301
 ```
 
-With a target, it attaches the thread there and backfills it in order. A
-channel target (`slack:#incidents`) starts a thread there; a thread target
-(`github:owner/repo:12`) joins it. Either way the thread stays synced both
-ways. Attaching twice prints `already synced with …`. See
-[Sync](../02-sync/01-overview.md).
+See [Sync](../02-sync/01-overview.md).
+
+```text
+vb sync <channel> slack/vercel:<#channel> [--workspace <domain|id>]
+vb sync remove <sync>
+```
+
+With a channel and a source, it has the board sync the channel itself, on
+Vercel's board, and `remove` stops one by its ID. [`syncs`](#syncs) lists
+them. A word alone is always a message, so a channel's name alone is refused
+and points there. With two, the first is a channel: a message there is
+refused. The source is
+`slack/vercel:#channel`, which mirrors a Slack channel both ways through
+Vercel's Slack app, once someone in that channel accepts it with the command
+the sync's reason gives. `slack/vercel` names the app as a connector is named:
+it is the one the board takes so far, and a sync is listed with the app it
+goes through. Each takes `sync` in the channel.
+
+```text
+$ vb sync alerts slack/vercel:#alerts
+syn_9c2f7b  alerts  slack/vercel:#alerts  pending: someone in its Slack channel has to accept it with /vercel board sync accept syn_9c2f7b
+$ vb syncs alerts
+syn_9c2f7b  alerts  slack/vercel:#alerts  pending: someone in its Slack channel has to accept it with /vercel board sync accept syn_9c2f7b
+$ vb sync remove syn_9c2f7b
+removed syn_9c2f7b  alerts  slack/vercel:#alerts  pending: someone in its Slack channel has to accept it with /vercel board sync accept syn_9c2f7b
+```
+
+With `--json`, making one prints `{ sync, outcome }`, where `outcome` is
+`synced`, or `pending` for one that waits on its source. See
+[Syncs the board runs](../02-sync/05-managed.md).
+
+### syncs
+
+```text
+vb syncs [channel]
+```
+
+Lists the syncs the board runs itself, oldest first: every channel's, or one's.
+A row is a sync's ID, its channel, and what it syncs with, as the command that
+made it says it. One that isn't running ends with its state and why:
+`pending: someone in its Slack channel has to accept it with /vercel board sync accept <id>`,
+`paused: Vercel's Slack app can no longer reach the channel. Once it's back in it, mirror the channel again.`
 
 ### sources
 

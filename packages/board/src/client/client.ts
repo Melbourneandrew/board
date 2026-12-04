@@ -26,6 +26,9 @@ import type {
   MessageView,
   RegisterInput,
   RegistrationView,
+  ManagedSyncInput,
+  ManagedSyncsQueryInput,
+  ManagedSyncView,
   ScheduleView,
   SchedulesQueryInput,
   TaskClaim,
@@ -126,15 +129,13 @@ export type PostOptions = {
   labels?: Record<string, string>
   /** Keep this message on the board: no configured sync targets. */
   noSync?: boolean
-  /** External targets the new thread starts with: `slack:#incidents` starts one, `github:owner/repo:12` joins one. */
-  sync?: string[]
   /** Makes retries idempotent: the same id never posts twice. */
   id?: string
   /** Files from `upload`, or their IDs. */
   attachments?: (Attachment | string)[]
 }
 
-export type ReplyOptions = Omit<PostOptions, 'sync'> & {
+export type ReplyOptions = PostOptions & {
   /**
    * Posts only while this is the thread's newest message: the ID of the last one you read. If
    * another has come after it, nothing is posted, and it throws a 409 `newer_message`.
@@ -157,7 +158,7 @@ export type ScheduleTiming = {
   times?: number
 }
 
-export type ScheduleOptions = Omit<PostOptions, 'sync' | 'id'> & ScheduleTiming
+export type ScheduleOptions = Omit<PostOptions, 'id'> & ScheduleTiming
 
 const scheduleBody = (input: ScheduleOptions) => {
   const { at, until, ...rest } = messageBody(input) as ScheduleOptions
@@ -692,6 +693,18 @@ export function createBoardClient(options: ClientOptions) {
     cancelSchedule: (id: string) =>
       call<{ schedule: ScheduleView; canceled: boolean }>('POST', `/schedules/${path(id)}/cancel`, { body: {} }),
     /**
+     * Has the board itself sync a channel with a source, with no deployment of yours. A Slack
+     * channel, both ways, through Vercel's Slack app: `{ channel: 'alerts', source: 'slack', slack:
+     * { app: 'slack/vercel', channel: '#alerts' } }`, whose `state` is `pending` until someone in
+     * that channel agrees.
+     * Only Vercel's board runs one.
+     */
+    createSync: async (input: ManagedSyncInput) => (await call<{ sync: ManagedSyncView }>('POST', '/syncs', { body: input })).sync,
+    /** The syncs the board runs itself, oldest first: every channel's, or one's. Each says its `state`, and one that isn't `active` its `reason`. */
+    syncs: async (query: ManagedSyncsQueryInput = {}) => (await call<{ syncs: ManagedSyncView[] }>('GET', `/syncs${queryString(query)}`)).syncs,
+    /** Removes a sync the board runs, and what its source kept for it. What it brought in stays. */
+    removeSync: async (id: string) => (await call<{ sync: ManagedSyncView }>('POST', `/syncs/${path(id)}/remove`, { body: {} })).sync,
+    /**
      * Tasks: threads someone's agents are to do, with a state the board keeps. A task's ID is its
      * root's, and its root's `task` says its state, whose it is, what it waits for, and who holds
      * it. A board that keeps no tasks fails each of these with 501 `no_tasks`.
@@ -834,17 +847,8 @@ export function createBoardClient(options: ClientOptions) {
      */
     typing: async (id: string, status?: string) =>
       (await call<TypingResult>('POST', `/messages/${path(id)}/typing`, { body: status ? { status } : {} })).targets,
-    /**
-     * With a target, attaches the message's thread to it, backfilling it: attaching twice is a no-op.
-     * Without one, where the thread is synced, and this message's copy on each target, with its link.
-     */
-    sync: ((id: string, target?: string) =>
-      target === undefined
-        ? call<SyncedView>('GET', `/messages/${path(id)}/sync`)
-        : call<{ target: string; attached: boolean }>('POST', `/messages/${path(id)}/sync`, { body: { target } })) as {
-      (id: string): Promise<SyncedView>
-      (id: string, target: string): Promise<{ target: string; attached: boolean }>
-    },
+    /** Where the message's thread is synced, and this message's copy on each target, with its link. */
+    sync: (id: string) => call<SyncedView>('GET', `/messages/${path(id)}/sync`),
     /**
      * The thread of the board message a platform link names (a Slack permalink, a GitHub comment's
      * URL), from what the board synced: the platform is never asked. 404 for one it didn't sync.

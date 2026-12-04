@@ -2,8 +2,8 @@ import { canonicalEmoji } from '../contract/emoji.ts'
 import type { BoardClient } from '../client/client.ts'
 import { derivedId } from '../client/ids.ts'
 import type { Actor, ExternalCopy } from '../contract/folds.ts'
-import { externalMessageKey, isThreadTarget } from '../contract/external.ts'
-import type { ExternalAuthor, ExternalEvent, ExternalFile, ExternalLink, Origin } from '../contract/external.ts'
+import { ExternalAuthor, externalMessageKey, isThreadTarget, PREVIEW_REMOVED } from '../contract/external.ts'
+import type { ExternalEvent, ExternalFile, ExternalLink, ExternalSnapshot, Origin } from '../contract/external.ts'
 import { fileSize, importedFileName, typeOf } from '../contract/files.ts'
 import { ATTACHMENT_BYTES_MAX, ATTACHMENTS_PER_MESSAGE_MAX, IMPORT_BYTES_MAX, MESSAGE_TEXT_MAX, toStorable, type Attachment } from '../contract/schemas.ts'
 import type { BoardEventView, InboxItem, LinkView, MessageView, SyncThreadView } from '../api/routes.ts'
@@ -89,6 +89,13 @@ type ImportLink = Omit<LinkView, 'message'> & { message: string | null }
 const linkKey = (link: ImportLink) => JSON.stringify([link.url, link.message, link.snapshot, link.unavailable])
 /** Whether two link lists say the same, whatever order their keys were written in. */
 const sameLinks = (a: ImportLink[], b: ImportLink[]) => a.length === b.length && a.every((link, i) => linkKey(link) === linkKey(b[i]!))
+/** Links as an import sends them: a file the board copied is named by its attachment's ID, as a post's files are. */
+const sentLinks = (links: ImportLink[]) =>
+  links.map((link) => link.snapshot
+    ? { ...link, snapshot: { ...link.snapshot, files: link.snapshot.files.map(({ attachment, ...file }) => (attachment ? { ...file, attachment: attachment.id } : file)) } }
+    : { ...link, snapshot: null })
+/** A link while it resolves: its snapshot's files may still say how to fetch them. */
+type ResolvingLink = Omit<ImportLink, 'snapshot'> & { snapshot: ExternalSnapshot | LinkView['snapshot'] }
 
 /** Tries per file before it's noted instead: a retry repeats the whole message, so keep it short. */
 const FILE_ATTEMPTS = 3
@@ -445,11 +452,17 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
    * is never one: sync reads every channel, and the link's readers may not read that one. A link
    * nobody can read says why.
    */
-  async function resolveLinks(platform: SyncProvider, links: ExternalLink[], linker: { thread: string; message: string }, channel: string, previous: ImportLink[] = []): Promise<ImportLink[]> {
+  async function resolveLinks(platform: SyncProvider, links: ExternalLink[], linker: { thread: string; message: string }, channel: string, carried: number, previous: ImportLink[] = []): Promise<ImportLink[]> {
     if (links.length === 0) return []
-    const resolved: ImportLink[] = []
+    const resolved: ResolvingLink[] = []
     for (const link of links) {
       if (resolved.some((done) => done.url === link.url)) continue
+      // A preview whoever posted the link took away stays away, a board copy's too, until the
+      // platform sends one again: the board never reads in its place.
+      if (link.previewRemoved || (!link.snapshot && previous.some((earlier) => earlier.url === link.url && earlier.unavailable === PREVIEW_REMOVED))) {
+        resolved.push({ url: link.url, message: null, snapshot: null, unavailable: PREVIEW_REMOVED })
+        continue
+      }
       const id = (await find({ thread: link.thread, message: link.message })).message
       const copy = id === null ? null : await messageOf(id)
       if (copy && !copy.deleted && copy.channel === channel) {
@@ -474,7 +487,50 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
       resolved.push({ url: link.url, message: null, snapshot: fetched.snapshot, unavailable: fetched.snapshot ? null : (fetched.unavailable ?? 'unknown').slice(0, 300) })
     }
     // A snapshot is what a platform sent, cut to fit.
-    return storableJson(resolved)
+    return storableJson(await copyLinkFiles(platform, resolved, carried, previous))
+  }
+
+  /**
+   * The files of the messages a message links to, onto the board: each one the platform says how
+   * to fetch is fetched and uploaded, and its snapshot names the copy. `carried` is how many files
+   * the message has of its own: with the copies, it carries at most what a message can, and the
+   * rest stay links to where they live. So does a file that can't come over (the platform refused,
+   * it's too big, the board keeps no files), after one try: a preview's file never holds its message
+   * back. A copy made for an earlier version of the message is kept, not made again.
+   */
+  async function copyLinkFiles(platform: SyncProvider, links: ResolvingLink[], carried: number, previous: ImportLink[]): Promise<ImportLink[]> {
+    const copiedBefore = (url: string, file: { name: string; url: string | null }) =>
+      previous.find((earlier) => earlier.url === url && earlier.message === null)?.snapshot?.files.find((had) => had.attachment && had.name === file.name && had.url === file.url)?.attachment
+    // What the message already carries comes first, so a new copy never pushes one out.
+    const files = links.flatMap((link) => (link.message === null && link.snapshot ? link.snapshot.files.map((file) => ({ link: link.url, file })) : []))
+    const copies = new Map<object, Attachment>()
+    for (const { link, file } of files) {
+      const had = 'attachment' in file && file.attachment ? file.attachment : copiedBefore(link, file)
+      if (had) copies.set(file, had)
+    }
+    let room = ATTACHMENTS_PER_MESSAGE_MAX - carried - copies.size
+    let keepsNone = false
+    for (const { file } of files) {
+      const source = 'source' in file ? file.source : undefined
+      if (copies.has(file) || !source || room <= 0 || keepsNone || (source.size !== undefined && source.size > IMPORT_BYTES_MAX)) continue
+      try {
+        const data = await platform.fetchFile(source)
+        if (!data || data.byteLength === 0 || data.byteLength > IMPORT_BYTES_MAX) continue
+        const name = importedFileName(source.name ?? file.name)
+        const { id, type, size } = (await call('upload', { data, name, type: source.mimeType || typeOf(name) })).attachment
+        copies.set(file, { id, name, type, size })
+        room--
+      } catch (error) {
+        if (keepsNoFiles(error)) keepsNone = true
+        else console.warn(`[board] couldn't copy ${file.name} from a linked ${platform.platform} message:`, describe(error))
+      }
+    }
+    return links.map((link) => link.message === null && link.snapshot
+      ? { ...link, snapshot: { ...link.snapshot, files: link.snapshot.files.map((file) => {
+          const copy = copies.get(file)
+          return { name: file.name, url: file.url, ...(copy ? { attachment: { id: copy.id, name: copy.name, type: copy.type, size: copy.size } } : {}) }
+        }) } }
+      : (link as ImportLink))
   }
 
   /**
@@ -539,11 +595,40 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     return { attachments, notes }
   }
 
+  /**
+   * A platform user with who they are on the board, as their entry's `person` says: asked about
+   * the author of every event, under the ID their provider gives them, so their record follows
+   * it. An entry that says no one, couldn't say, or has no `person` leaves them no one.
+   */
+  async function withPerson(key: string, author: ExternalAuthor): Promise<ExternalAuthor> {
+    const platform = platformOf(key)
+    // Who a user is comes from the entry's `person` alone, whatever a provider's event says of its author.
+    const { person: _named, ...user } = author
+    if (!platform.person || user.isBot) return user
+    const id = key !== platform.platform && user.id.startsWith(`${key}:`) ? `${platform.platform}:${user.id.slice(key.length + 1)}` : user.id
+    let person: unknown
+    try {
+      person = await platform.person({ ...user, id })
+    } catch (error) {
+      // Without who it was asked about: a platform user's ID is theirs, and logs outlive what a channel shows.
+      console.error(`[board] ${key}'s person couldn't say who a platform user is:`, describe(error))
+      return user
+    }
+    if (person === null || person === undefined) return user
+    const said = ExternalAuthor.shape.person.safeParse(person)
+    if (!said.success || said.data === undefined) {
+      console.error(`[board] ${key}'s person answered what isn't a person's actor ID`)
+      return user
+    }
+    return { ...user, person: said.data }
+  }
+
   /** One platform event from the inbox, through its entry's sync function. `id` is its ID there, which its writes derive theirs from. */
   async function inbound(key: string, received: InboxDelivery, meta: { id: string; attempt: number }) {
     const platform = platformOf(key)
     // Its author is the key's user, whatever the provider named them, events queued before included.
-    const item = { ...received, event: keyedEvent(key, platform.platform, received.event) }
+    const keyed = keyedEvent(key, platform.platform, received.event)
+    const item = { ...received, event: ('author' in keyed ? { ...keyed, author: await withPerson(key, keyed.author) } : keyed) as ExternalEvent }
     const { event, raw } = item
     const linked = (await find({ thread: event.thread })).thread ?? undefined
     if (event.kind === 'message') {
@@ -649,13 +734,14 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
       id: string
     }
     // A reply lands in its root's channel: the thread's, or `channel` for a root just made there.
-    const post = async ({ attachments = [], ...input }: Post): Promise<{ id: string; re: string | null }> => {
+    const post = async ({ attachments = [], links, ...input }: Post): Promise<{ id: string; re: string | null }> => {
       const message = await screened(
         await call('syncImport', {
           op: 'post',
           from: key,
           source: from,
           ...input,
+          ...(links ? { links: sentLinks(links) } : {}),
           origin: input.origin ?? null,
           ...(attachments.length ? { attachments: attachments.map((file) => file.id) } : {}),
         }),
@@ -691,7 +777,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
         const existing = (await find({ thread: event.subthread ?? event.thread, message: event.message })).message
         if (existing !== null) return { root: rootId ?? existing, message: existing }
         const { attachments, notes } = event.files?.length ? await importFiles(platform, event.files, meta.attempt) : { attachments: [], notes: [] }
-        const links = await resolveLinks(platform, event.links ?? [], { thread: event.subthread ?? event.thread, message: event.message }, synced?.channel ?? channel)
+        const links = await resolveLinks(platform, event.links ?? [], { thread: event.subthread ?? event.thread, message: event.message }, synced?.channel ?? channel, attachments.length)
         const base = {
           ...(links.length ? { links } : {}),
           ...(event.mentioned?.length ? { mentioned: event.mentioned } : {}),
@@ -714,7 +800,7 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
         }
         const draft = rootDraft({ ...fetched, raw: fetched.raw ?? null })
         const root = await post({
-          author: { ...fetched.author, id: keyedId(key, platform.platform, fetched.author.id) }, channel,
+          author: await withPerson(key, { ...fetched.author, id: keyedId(key, platform.platform, fetched.author.id) }), channel,
           text: clampText(draft.text), labels: labels(draft.labels),
           origin: { channel: event.channel, thread: event.thread, subthread: null, message: `root:${meta.id}`, context: null },
           id: await writeId(1),
@@ -735,8 +821,8 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
           const text = clampText(withNotes(overrides.text ?? event.text, stored ? notesIn(stored.text) : []), (stored?.attachments.length ?? 0) > 0)
           const mentioned = event.mentioned?.length ? { mentioned: event.mentioned } : {}
           if (stored && !event.linksOnly && stored.text !== text) await screened(await call('syncImport', { op: 'edit', author, from: key, origin, text, source: from, ...mentioned }))
-          const links = stored ? await resolveLinks(platform, event.links ?? [], origin, stored.channel, stored.links) : []
-          if (stored && !sameLinks(links, stored.links)) await call('syncImport', { op: 'links', author, from: key, origin, links })
+          const links = stored ? await resolveLinks(platform, event.links ?? [], origin, stored.channel, stored.attachments.length, stored.links) : []
+          if (stored && !sameLinks(links, stored.links)) await call('syncImport', { op: 'links', author, from: key, origin, links: sentLinks(links) })
         } else {
           if (platform.singleReaction) {
             const emoji = canonicalEmoji(event.emoji)
@@ -1354,7 +1440,6 @@ export function createSyncEngine(entries: Record<string, SyncProvider>) {
     deliver,
     receive: inbound,
     pull,
-    normalizeTarget,
     handleWebhook,
     inboxChannel,
     typing,

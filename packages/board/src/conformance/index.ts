@@ -2289,6 +2289,61 @@ const CHECKS: Check[] = [
   },
   {
     group: 'sync',
+    name: "carries a file an import copied for a link: named as the board stored it, read by its ID, and let go with a links write without it",
+    run: async (ctx) => {
+      const key = SYNC_KEY
+      const thread = `${key}:${ctx.labels.conformance}:linked`
+      const author = { id: `${key}:user:${ctx.labels.conformance}`, handle: 'conformance', name: 'Conformance', avatar: null, isBot: false }
+      const origin = { thread, message: '1' }
+      const registered = await registerSync(ctx)
+      if ('skip' in registered) return registered.skip
+      const { where } = registered
+      try {
+        const bytes = new TextEncoder().encode(`conformance ${ctx.labels.conformance}: a linked message's file\n`)
+        let attachment: Awaited<ReturnType<typeof ctx.board.upload>>
+        try {
+          attachment = await ctx.board.upload({ data: bytes, name: 'conformance-linked.txt', type: 'text/plain' })
+        } catch (error) {
+          // A board that keeps no files says so, as the attachments group reports it.
+          if (error instanceof BoardError && error.status === 501) return `not kept here: ${error.message}`
+          throw error
+        }
+        const url = `https://conformance.invalid/${ctx.labels.conformance}/linked`
+        const links = (copied: boolean) => [{
+          url, message: null, unavailable: null,
+          snapshot: { author: 'Conformance', text: 'what it links to', createdAt: null, files: [{ name: 'conformance-linked.txt', url: null, ...(copied ? { attachment: attachment.id } : {}) }] },
+        }]
+        let imported: { message: string | null }
+        try {
+          imported = await ctx.board.syncImport({
+            op: 'post', author, from: key, channel: ctx.channel, text: `conformance: see ${url}`, labels: ctx.labels, noSync: true, links: links(true),
+            origin: { channel: `${key}:${ctx.labels.conformance}`, thread, subthread: null, message: '1', context: null },
+            id: `conformance-linked-${ctx.labels.conformance}`,
+          })
+        } catch (error) {
+          if (error instanceof BoardError && error.status === 403) return `this token can't sync in ${ctx.channel}`
+          throw error
+        }
+        const id = imported.message
+        isRef(id, "an import's message")
+        const file = async () => (await ctx.board.thread(id!)).message.links[0]?.snapshot?.files[0]
+        const stored = await file()
+        // Provenance is the board's: what it stored, not what the import said of it.
+        same(JSON.stringify(stored?.attachment), JSON.stringify({ id: attachment.id, name: attachment.name, type: attachment.type, size: attachment.size }), "the link's file, as the board stored it")
+        check((await ctx.board.thread(id!)).message.attachments.length === 0, "a link's file isn't one of the message's own")
+        const response = await ctx.board.download(attachment.id)
+        same(new TextDecoder().decode(await response.arrayBuffer()), new TextDecoder().decode(bytes), "the link's file's bytes")
+        // Its links, written again without the copy: the file is only a link.
+        await ctx.board.syncImport({ op: 'links', author, from: key, origin, links: links(false) })
+        same((await file())?.attachment, undefined, "the link's file, once its links no longer name the copy")
+      } finally {
+        await ctx.board.syncImport({ op: 'delete', author, from: key, origin }).catch(() => {})
+        await ctx.board.register({ ...where, watch: {} }).catch(() => {})
+      }
+    },
+  },
+  {
+    group: 'sync',
     name: "meets a platform user an import's text mentions: an actor as one who wrote would be, whom the text names by that actor's ID",
     run: async (ctx) => {
       const key = SYNC_KEY
@@ -2321,6 +2376,64 @@ const CHECKS: Check[] = [
         same(met?.name, cc.name, "the mentioned user's name")
       } finally {
         await ctx.board.syncImport({ op: 'delete', author, from: key, origin }).catch(() => {})
+        await ctx.board.register({ ...where, watch: {} }).catch(() => {})
+      }
+    },
+  },
+  {
+    group: 'sync',
+    name: 'shows the person a sync says a platform user is beside them, who stays the platform user, until an import of theirs says no one',
+    run: async (ctx) => {
+      const key = SYNC_KEY
+      const user = (name: string) => ({ id: `${key}:user:${ctx.labels.conformance}-${name}`, handle: `conformance-${name}`, name: `Conformance ${name}`, avatar: null, isBot: false })
+      // An ID shaped like a person's, and nobody's: who a platform user is is the sync's word, which no board looks up.
+      const person = 'vercel:user:conformance'
+      const origin = (name: string) => ({ thread: `${key}:${ctx.labels.conformance}:person-${name}`, message: '1' })
+      const post = (name: string) =>
+        ctx.board.syncImport({
+          op: 'post', author: { ...user(name), person }, from: key, channel: ctx.channel, text: `conformance: from ${name}, whom the sync knows`, labels: ctx.labels, noSync: true,
+          origin: { channel: `${key}:${ctx.labels.conformance}`, ...origin(name), subthread: null, context: null },
+          id: `conformance-person-${name}-${ctx.labels.conformance}`,
+        })
+      const registered = await registerSync(ctx)
+      if ('skip' in registered) return registered.skip
+      const { where } = registered
+      try {
+        let imported: { message: string | null }
+        try {
+          imported = await post('linked')
+        } catch (error) {
+          if (error instanceof BoardError && error.status === 403) return `this token can't sync in ${ctx.channel}`
+          throw error
+        }
+        isRef(imported.message, "an import's message")
+        const linked = (await ctx.board.thread(imported.message!)).message
+        same(linked.author?.person, person, "the author's person, as the import said")
+        // Naming a person gives the platform user nothing of theirs: the message is still the platform user's.
+        check(linked.by.actor !== person && linked.by.principal !== person, `the message should stay the platform user's, got ${show(linked.by)}`)
+        same(linked.author?.kind, 'external', "the author's kind")
+        same((await ctx.board.actors()).find((known) => known.id === linked.by.actor)?.person, person, 'their person in the actors list')
+        // Each import says who its author is anew: one that names no person ends it. It's another user's, whom
+        // nothing has read yet: a handle may keep who an actor is for a while.
+        const gone = await post('unlinked')
+        isRef(gone.message, "an import's message")
+        await ctx.board.syncImport({ op: 'edit', author: user('unlinked'), from: key, origin: origin('unlinked'), text: 'conformance: from someone the sync no longer knows' })
+        const unlinked = (await ctx.board.thread(gone.message!)).message
+        same(unlinked.text, 'conformance: from someone the sync no longer knows', "the import's edit")
+        same(unlinked.author?.person, undefined, "the author's person once an import of theirs names none")
+        // A change that brings no text says it as well: its author is who the sync says they are then.
+        for (const name of ['unfurled', 'deleted']) isRef((await post(name)).message, "an import's message")
+        await ctx.board.syncImport({ op: 'links', author: user('unfurled'), from: key, origin: origin('unfurled'), links: [] })
+        await ctx.board.syncImport({ op: 'delete', author: user('deleted'), from: key, origin: origin('deleted') })
+        const known = await ctx.board.actors()
+        for (const [name, change] of [['unfurled', 'links'], ['deleted', 'delete']] as const) {
+          // The platform user, or the importing principal's profile of them.
+          const actor = known.find(({ id }) => id === user(name).id || id.endsWith(`+${user(name).id}`))
+          check(actor !== undefined, `the actors list should have the platform user a ${change} import is by`)
+          same(actor?.person, undefined, `their person once a ${change} import of theirs names none`)
+        }
+      } finally {
+        for (const name of ['linked', 'unlinked', 'unfurled', 'deleted']) await ctx.board.syncImport({ op: 'delete', author: user(name), from: key, origin: origin(name) }).catch(() => {})
         await ctx.board.register({ ...where, watch: {} }).catch(() => {})
       }
     },

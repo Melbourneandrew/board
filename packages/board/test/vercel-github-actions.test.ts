@@ -4,8 +4,9 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { board } from '../src/server/index.ts'
 import { vercel } from '../src/backend-vercel/index.default.ts'
-import { credentialSource, vercel as nodeVercel } from '../src/backend-vercel/index.ts'
+import { credentialed, credentialSource, vercel as nodeVercel } from '../src/backend-vercel/index.ts'
 import { handFetch, handLogin, handToken } from '../src/client/node.ts'
+import { VERSION } from '../src/version.ts'
 import { as, fakeMessageboard } from './messageboard.ts'
 
 const API = 'http://localhost'
@@ -32,6 +33,7 @@ function inActions(api: ReturnType<typeof fakeMessageboard>, answer: () => Respo
   vi.stubEnv('ACTIONS_ID_TOKEN_REQUEST_TOKEN', request)
   const asked: { audience: string | null; authorization: string | null }[] = []
   const sent: (string | null)[] = []
+  const agents: (string | null)[] = []
   vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input))
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined))
@@ -40,9 +42,10 @@ function inActions(api: ReturnType<typeof fakeMessageboard>, answer: () => Respo
       return answer()
     }
     sent.push(headers.get('authorization'))
+    agents.push(headers.get('user-agent'))
     return api.fetch(input, init)
   })
-  return { asked, sent, request }
+  return { asked, sent, agents, request }
 }
 
 describe("a GitHub Actions job on Vercel's board", () => {
@@ -80,6 +83,15 @@ describe("a GitHub Actions job on Vercel's board", () => {
     expect(asked).toEqual([{ audience: AUDIENCE, authorization: `bearer ${request}` }])
     expect(new Set(sent)).toEqual(new Set([`Bearer ${RUN}`]))
     expect(host).not.toHaveBeenCalled()
+  })
+
+  it("tells Vercel's API it's board, at its version, with the job's token too", async () => {
+    const api = fakeMessageboard({ tokens: { [RUN]: 'github:repo:700001' } })
+    const { sent, agents } = inActions(api)
+    vi.stubEnv('VERCEL_ORG_ID', 'team_test')
+    await board({ backend: nodeVercel() }).me()
+    expect(new Set(sent)).toEqual(new Set([`Bearer ${RUN}`]))
+    expect(new Set(agents)).toEqual(new Set([`@vercel/board/${VERSION} (sdk)`]))
   })
 
   it('sends it only when nothing ahead of it applies: an app\'s login, the deployment\'s token, BOARD_TOKEN, or VERCEL_AUTH_TOKEN', async () => {
@@ -155,13 +167,15 @@ describe("a GitHub Actions job on Vercel's board", () => {
     const api = fakeMessageboard({ tokens: { [RUN]: 'github:repo:700001' } })
     const { asked, sent } = inActions(api)
     vi.stubEnv('VERCEL_ORG_ID', 'team_test')
-    await expect(board({ backend: nodeVercel({ api: 'https://api.example.com' }) }).post('ci', 'deploy failed')).rejects.toMatchObject({
-      status: 400,
-      code: 'wrong_audience',
-      origin: 'handle',
-    })
+    // What answers at an `api` adds credentials of its own: the request goes there with none, and
+    // what comes back is that address's own refusal.
+    await expect(board({ backend: nodeVercel({ api: 'https://api.example.com' }) }).post('ci', 'deploy failed')).rejects.toMatchObject({ status: 401, origin: 'board' })
     expect(asked).toEqual([])
-    expect(sent).toEqual([])
+    expect(sent).toEqual([null])
+    // The fetch that carries the job's token refuses any other address itself.
+    await expect(credentialed()('https://api.example.com/v1/messageboard/me?teamId=team_test')).rejects.toMatchObject({ status: 400, code: 'wrong_audience', origin: 'handle' })
+    expect(asked).toEqual([])
+    expect(sent).toEqual([null])
   })
 
   it("says why GitHub gave no token, as the handle's own error, not that Vercel's API didn't answer", async () => {

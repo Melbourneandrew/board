@@ -6,8 +6,8 @@ import { VERSION } from '../version.ts'
 import type { BackendRoute } from './backend.ts'
 import { badRequest, HttpError } from './errors.ts'
 
-/** board()'s own routes: the files it serves, and sync's, which run where board() does. */
-export const BOARD_ROUTES = ['avatar', 'openapi', 'webhook', 'sync'] as const
+/** board()'s own routes: the files it serves, and a sync entry's webhook, which runs where board() does. */
+export const BOARD_ROUTES = ['avatar', 'openapi', 'webhook'] as const
 export type BoardRoute = (typeof BOARD_ROUTES)[number]
 
 /** What a request is for: one of board()'s own routes, a protocol method, or one of the backend's routes. */
@@ -29,6 +29,7 @@ type Pattern = { method: string; pattern: RegExp; names: string[]; target: Targe
 export const METHODS: readonly Method[] = [
   'discovery', 'me', 'channels', 'createChannel', 'actors', 'channelMessages', 'threads', 'message', 'post', 'posted', 'edit', 'delete', 'react', 'label',
   'schedule', 'schedules', 'cancelSchedule',
+  'createSync', 'syncs', 'removeSync',
   'tasks', 'createTask', 'createTasks', 'createdTasks', 'claimReadyTask', 'claimTask', 'renewTask', 'releaseTask', 'completeTask', 'failTask', 'blockTask', 'unblockTask', 'reopenTask', 'assignTask', 'setTaskNeeds', 'cancelTask',
   'grants', 'createGrant', 'createGrants', 'updateGrant', 'explain', 'revokeGrant', 'schemas', 'schema', 'createSchema', 'upload', 'attachment', 'uploadStart', 'uploadFinish', 'watchers', 'register', 'matches', 'ack', 'events',
   'syncImport', 'syncReceipt', 'syncThread', 'syncFind', 'syncCopies', 'inboxPush', 'inboxNext', 'inboxAck', 'inbox',

@@ -117,8 +117,8 @@ describe('cli', () => {
     expect(edit).toMatchObject({ code: 2, stdout: '', stderr: expect.stringMatching(/^error: edit can't attach files: reply with the file instead\.\n\n {2}Reply with it:\n {4}vb reply <ID> <TEXT> --attach <FILE>\n/) })
     expect(failure(await vb(['edit', id, 'edited', '--label', 'a=b', '--json']))).toMatchObject({ reason: 'unknown_option', message: 'Unknown option --label for vb edit.' })
     expect((await vb(['read', id, '--attach', attach])).stderr).toMatch(/^error: Unknown option --attach for vb read\./)
-    // Where it means something else, it says so: --text filters reads, and a schedule doesn't sync.
-    expect((await vb(['schedule', 'notes', 'hi', '--sync', 'slack:#x'])).stderr).toMatch(/^error: Can't use --sync with schedule\. A schedule posts where you point it\.\n/)
+    // --sync, which a post took once, is no option: it's refused, not dropped with the post going out.
+    expect(await vb(['post', 'notes', 'hi', '--sync', 'slack:#x'])).toMatchObject({ code: 2, stdout: '', stderr: expect.stringMatching(/^error: Unknown option --sync for vb post\./) })
     // An edit or a schedule of an unquoted message would keep its first word: neither runs.
     expect(await vb(['edit', id, 'replacement', 'complete', 'message'])).toMatchObject({ code: 2, stdout: '', stderr: expect.stringMatching(/^error: edit takes one text, and complete is one too many\. Quote the whole message/) })
     expect((await vb(['edit', id, 'edited', 'q=launch'])).stderr).toMatch(/^error: q=launch looks like a label, and edit changes only the text\.\n\n {2}Label the message:\n {4}vb label \S+ q=launch\n/)
@@ -210,6 +210,19 @@ describe('cli', () => {
       }
     }
   }, 30_000)
+
+  it('says to check network access when a board never answers', async () => {
+    const gone = await serve(async () => new Response(null, { status: 204 }))
+    await gone.close()
+    const at = `${gone.origin}/api/board`
+    const json = await vb(['read', 'dev', '--json'], { BOARD_URL: at, BOARD_TOKEN: await personToken('u_julian', at) })
+    expect(json).toMatchObject({ code: 1, stdout: '' })
+    expect(failure(json)).toMatchObject({
+      reason: 'network_error',
+      message: "Couldn't reach the board.",
+      hint: 'Check that this machine can reach it (a sandbox may block network access), then run it again',
+    })
+  })
 
   it('says a board that redirects to another origin moved there, instead of looking for its bypass', async () => {
     const wall = await serve(async () => new Response(null, { status: 302, headers: { location: 'https://vercel.com/sso-api?url=x' } }))
@@ -536,9 +549,6 @@ describe('cli', () => {
     expect((await vb(['post', `#${id}`, 'and deployed'])).code).toBe(0)
     const thread = JSON.parse((await vb(['read', id, '--json'])).stdout)
     expect([thread.message, ...thread.replies].map((m: { text: string }) => m.text)).toEqual(['export is broken', 'fixed in a1b2c3', 'and deployed'])
-    const synced = await vb(['post', id, 'x', '--sync', 'slack:#incidents'])
-    expect(synced).toMatchObject({ code: 2, stderr: expect.stringMatching(/^error: Can't use --sync on a reply\./) })
-    expect(synced.stderr).toContain(`vb sync ${id} <TARGET>`)
   })
 
   it('labels a reply as it posts it', async () => {

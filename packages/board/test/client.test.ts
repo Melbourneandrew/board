@@ -315,7 +315,8 @@ describe('board() with no backend', () => {
         const posted = await handle.as(null).post('dev', 'on behalf of jb')
         expect(posted.by).toMatchObject({ principal: 'vercel:user:u_jb', actor: 'vercel:user:u_jb' })
       }
-      expect(api.requests).toContain('GET /boards')
+      // Each named its board in the path, the team's default board as General.
+      expect(api.requests).toEqual(expect.arrayContaining(['POST /boards/General/threads', 'POST /boards/security/threads']))
       expect(seen.length).toBeGreaterThan(0)
       for (const request of seen) {
         expect(new URL(request.url).searchParams.get('slug')).toBe('acme')
@@ -343,12 +344,12 @@ describe('board() with no backend', () => {
     const team = testBoard()
     // A page's own session, as the board recognizes it: here, a token its fetch adds.
     const fetch = bearer((input, init) => team.fetch(new Request(input, init)), await personToken())
-    expect(() => defaultBoard()).toThrow("board: pass a fetch that sends credentials Vercel's API takes, or a backend")
+    expect(() => defaultBoard()).toThrow("board: pass a fetch that sends credentials Vercel's API takes, an api that adds them, or a backend")
     // With a fetch, Vercel's board, by its name.
     const api = fakeMessageboard({ boards: [{ name: 'security' }] })
     const onVercel = defaultBoard({ name: 'security', fetch: as(api, 'user:u_jb') })
     expect((await onVercel.post('dev', 'from a page')).by.principal).toBe('vercel:user:u_jb')
-    expect(api.requests.filter((request) => request === 'GET /boards')).toHaveLength(1)
+    expect(api.requests).toContain('POST /boards/security/threads')
     const page = defaultBoard({ backend: defaultHttp(BOARD_URL, { fetch }) })
     expect((await page.as('page').post('dev', 'from a browser')).by.actor).toBe('vercel:user:u_julian+page')
     expect((await page.discovery()).url).toBe(BOARD_URL)

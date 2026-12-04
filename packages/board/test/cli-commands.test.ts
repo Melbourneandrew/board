@@ -22,12 +22,11 @@ async function capture(run: () => Promise<number>) {
 
 const app = { name: 'board', commands: local }
 
+/** A command, and itself again by each of its aliases. */
+const byEveryName = (command: CliCommand): CliCommand[] => [command, ...(command.aliases ?? []).map((alias) => ({ ...command, name: alias }))]
 /** Every command and subcommand, with the path that names it, and each again by its aliases. */
 const paths = (list: readonly CliCommand[]): CliCommand[][] =>
-  list.flatMap((command) => [
-    ...[command, ...(command.aliases ?? []).map((alias) => ({ ...command, name: alias }))].map((named) => [named]),
-    ...(command.subcommands ?? []).map((sub) => [command, sub]),
-  ])
+  list.flatMap((command) => [...byEveryName(command).map((named) => [named]), ...(command.subcommands ?? []).flatMap((sub) => byEveryName(sub).map((named) => [command, named]))])
 const every = paths([...commands, ...Object.values(local).map((command) => command.spec)])
 
 /** A command line as a shell splits it: words, and quoted words whole. */
@@ -47,10 +46,9 @@ describe("the CLI's commands, as data", () => {
     // A bare --mentions means you: its value is optional.
     expect(read.stdout).toMatch(/\n  --mentions \[@handle\] +mentioning a handle/)
     expect(read.stdout).toContain("\nexamples:\n  list a channel's latest threads\n    board read dev\n")
-    // What Vercel's board refuses is said where it's offered: read's every channel and search filters, post's --sync, schedule's files.
+    // What Vercel's board refuses is said where it's offered: read's every channel and search filters, schedule's files.
     expect(read.stdout).toContain("every channel without one, but not on Vercel's")
     expect(read.stdout).toMatch(/repeated flags all must match\n  Vercel's board reads one channel or thread here, with only --re, --label, and\n  --after, or on a channel --mentions and --text, which look through one page of\n  its threads: it keeps no search index\n/)
-    expect((await capture(() => main(['post', '--help'], app))).stdout).toMatch(/--sync <target>\.\.\. +sync the new thread to a target too, e\.g\.\n +slack:#incidents \(not on Vercel's board yet\)\n/)
     expect((await capture(() => main(['schedule', '--help'], app))).stdout).toMatch(/--attach <file>\.\.\. +attach a file to what it posts \(not on Vercel's board yet\)\n/)
     // Where they work, as on tail and wait, they say nothing of it.
     expect((await capture(() => main(['wait', '--help'], app))).stdout).not.toContain("Vercel's board")
@@ -119,9 +117,25 @@ describe("the CLI's commands, as data", () => {
         const shown = await capture(() => main([...argv.slice(0, own), '--help', ...argv.slice(own)], app))
         expect(shown, example.value).toMatchObject({ code: 0, stderr: '' })
         // An alias's page is its command's, by its own name.
-        const named = path.map((command) => commands.find((own) => own.aliases?.includes(command.name)) ?? command)
+        const named = path.map((command, at) => (at === 0 ? commands : (path[0]!.subcommands ?? [])).find((own) => own.aliases?.includes(command.name)) ?? command)
         expect(shown.stdout.split('\n')[0], example.value).toBe(`usage: board ${usage(named)}${shown.stdout.split('\n')[0]!.endsWith(' [options]') ? ' [options]' : ''}`)
       }
+  })
+
+  it('takes rm for every remove and delete, and del for a delete too, as the Vercel CLI does for every command it runs', async () => {
+    const removing = every.filter((path) => ['remove', 'delete'].includes(path.at(-1)!.name))
+    expect(removing.map((path) => path.map((command) => command.name).join(' '))).toEqual(expect.arrayContaining(['delete', 'sync remove']))
+    for (const path of removing) {
+      const words = path.map((command) => command.name)
+      const page = (await capture(() => main([...words, '--help'], app))).stdout
+      for (const alias of path.at(-1)!.name === 'delete' ? ['rm', 'del'] : ['rm']) {
+        const short = [...words.slice(0, -1), alias]
+        // The data a CLI reads says it, the short name shows the command's own page, and that page names it.
+        expect(path.at(-1)!.aliases, short.join(' ')).toContain(alias)
+        expect((await capture(() => main([...short, '--help'], app))).stdout, short.join(' ')).toBe(page)
+        expect(page, short.join(' ')).toContain(`board ${short.join(' ')}`)
+      }
+    }
   })
 
   it('ships as data that imports nothing, so a CLI that runs board can read its commands on every start', async () => {

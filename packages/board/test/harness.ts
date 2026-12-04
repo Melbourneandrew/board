@@ -7,6 +7,7 @@ import { memoryBlob } from '../src/server/blob.ts'
 import { local } from '../src/backend-local/index.ts'
 import { oidcTokens, type OidcTokensOptions } from '../src/access/index.ts'
 import { BOARD_URL, PROJECT_ID, TEAM_ID, testAuth, testLocal } from './tokens.ts'
+import { isThreadTarget } from '../src/contract/external.ts'
 
 export * from './tokens.ts'
 
@@ -51,7 +52,7 @@ export function board(options: BoardOptions): Board {
  * board()'s options and the local board engine's, side by side, as tests write them. `auth` is
  * `oidcTokens()`'s options, for board()'s `authenticate`. Without a store, it's one in memory.
  */
-export type MountOptions = Partial<A2Options> & Omit<BoardOptions, 'backend' | 'fetch'> & { auth?: OidcTokensOptions }
+export type MountOptions = Partial<A2Options> & Omit<BoardOptions, 'backend' | 'fetch' | 'id' | 'api'> & { auth?: OidcTokensOptions }
 
 /** A board on the local board's engine: each option to the one that takes it. It has the engine's extras, for tests to look inside. */
 export function mount(options: MountOptions) {
@@ -113,7 +114,7 @@ export function testBoard(options: MountOptions = {}) {
  * A board as `local({ memory: true })` keeps one, with its scheduler in this process, whose tokens
  * come from a local test issuer: what a test that needs only a board, end to end, runs against.
  */
-export function localBoard(options: Omit<BoardOptions, 'backend' | 'fetch'> & { auth?: OidcTokensOptions } = {}) {
+export function localBoard(options: Omit<BoardOptions, 'backend' | 'fetch' | 'id' | 'api'> & { auth?: OidcTokensOptions } = {}) {
   const { auth, url, ...rest } = options
   const backend = local({ memory: true })
   const created = board({
@@ -125,3 +126,11 @@ export function localBoard(options: Omit<BoardOptions, 'backend' | 'fetch'> & { 
   })
   return Object.assign(created, { close: () => backend.close() })
 }
+
+/**
+ * Syncs a message's thread with a platform target, as the sync that started or joined it says so:
+ * a `thread` receipt. A target that names a thread (`slack:C9:900.1`) is one to join, and any
+ * other (`slack:C9`) a channel to start in.
+ */
+export const syncThread = (call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>, message: string | number, target: string) =>
+  call('POST', '/sync/receipts', { kind: 'thread', message: String(message), target, targetKind: isThreadTarget(target) ? 'thread' : 'channel', cause: 'config' })

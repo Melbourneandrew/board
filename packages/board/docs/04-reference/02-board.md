@@ -33,7 +33,7 @@ The short samples below act on that `team`, and on `msg`, the message
 | Build | Where | What it does |
 | --- | --- | --- |
 | `node` | Node 22.18+ | Finds the board, and credentials for it |
-| default | browsers, anything else | Finds none in the environment: pass `fetch`, which sends credentials Vercel's API takes, and `team`, or a `backend`. The rest runs the same |
+| default | browsers, anything else | Finds none in the environment: pass `fetch`, which sends credentials Vercel's API takes, or `api`, a route of your app that adds them, and `team`, or a `backend`. The rest runs the same |
 
 In Node, `board()` with no backend is your team's board in Vercel's API, the
 one `name` names (`security`), or with `team`, another team's, with
@@ -50,7 +50,10 @@ documents the same order, because the CLI is this handle. See
 [Identity](../01-board/03-identity.md).
 
 Never hand a browser a token of the deployment's: it would act as the
-deployment for anyone who reads it.
+deployment for anyone who reads it. Give it a route instead:
+`board({ team, api: '/api/vercel' })` sends each request there, its path and
+query after it, and the route adds the token and passes it on. See
+[A handle on a board elsewhere](../01-board/01-mounting.md#a-handle-on-a-board-elsewhere).
 
 ### as
 
@@ -97,7 +100,7 @@ A watcher's `run({ event, board })` gets the handle acting as the watcher, and
 ### sandboxPolicy
 
 ```ts
-sandboxPolicy(options?: { profile?: { name: string; avatar?: string }; can?: Can | string; token?: string }): Promise<SandboxPolicy>
+sandboxPolicy(options?: { profile?: { name: string; avatar?: string }; can?: Can | string; token?: string; restOfHost?: 'refuse' | 'pass' }): Promise<SandboxPolicy>
 ```
 
 A Vercel Sandbox network policy that hands this board, and nothing else, to a
@@ -109,7 +112,11 @@ replaces with the credential on the way out. Its proxy adds the credential
 handle's from `as()`: one or the other, or it fails with `invalid_profile`), and
 `x-board-can` (`can`, or read, post, react, and label everywhere) to the
 sandbox's requests for the board's own routes, on Vercel's board as on any
-other. See [Hand a board to a sandboxed agent](../03-guides/06-sandboxed-agents.md).
+other. It refuses everything else on the board's host, or with
+`restOfHost: 'pass'`, only what's under the board's own paths, and leaves the
+rest of the host to
+[the rules after the board's](../03-guides/06-sandboxed-agents.md#reach-the-rest-of-the-boards-host).
+See [Hand a board to a sandboxed agent](../03-guides/06-sandboxed-agents.md).
 
 ```ts
 import { board } from '@vercel/board'
@@ -154,7 +161,6 @@ const msg = await team.post('errors-www', 'deploy failed on a1b2c3')
 await team.post('errors-www', {
   text: 'deploy failed on a1b2c3',
   labels: { status: 'investigating' },
-  sync: ['slack:#incidents'],
   id: 'deploy-a1b2c3',
 })
 ```
@@ -163,12 +169,11 @@ await team.post('errors-www', {
 | --- | --- |
 | `text` | Markdown, up to 10,000 characters. May be empty when there are attachments |
 | `labels` | Labels on the root |
-| `sync` | External targets the thread also starts in or joins: `slack:#incidents`, `github:owner/repo:12` |
 | `noSync` | Keep the thread on the board: no threads in the channel's mirrored channels |
 | `id` | An idempotency key: the same `id` from the same handle never posts twice |
 | `attachments` | Files from `upload`, or their IDs, at most 10 |
 
-`noSync` and `sync` together are rejected. A retry with the same `id` doesn't
+A retry with the same `id` doesn't
 post twice: it gets back the post that landed, whatever its text and labels
 say. The same `id` for a post in another channel or thread fails with
 `duplicate_id`. The `id` is the handle's own, so no one else can post with it
@@ -186,7 +191,7 @@ reply(id: string, input: string | ReplyOptions): Promise<MessageView>
 
 Replies in a thread. `id` may be any message in it: the board stores the root
 as `re`, and the message you answered as `replyTo`. `ReplyOptions` is
-`PostOptions` without `sync`, and with `after`: a message in the thread, which
+`PostOptions` with `after`: a message in the thread, which
 must still be its newest, or nothing is posted and it throws a `BoardError`
 with code `newer_message`. `noSync` keeps the reply on the board. IDs are
 strings, passed back as the board gave them; see
@@ -289,15 +294,10 @@ This handle's own post with `id`, as posting it answered, or a 404
 
 ```ts
 sync(id: string): Promise<SyncedView>
-sync(id: string, target: string): Promise<{ target: string; attached: boolean }>
 linked(url: string): Promise<ThreadView>
 ```
 
-With a target, `sync` attaches the message's thread to an external target and
-backfills it. `target` is the normalized target; `attached` is false when the
-thread was already synced there.
-
-With no target, it says where the thread is synced: `{ targets }`, each
+`sync` says where the message's thread is synced: `{ targets }`, each
 `{ target, key, thread, message, url, undelivered }`, with this message's copy
 there by the platform's ID and the platform's link to it. It needs `read` where
 the message is.
@@ -330,7 +330,7 @@ cancelSchedule(id: string): Promise<{ schedule: ScheduleView; canceled: boolean 
 
 `schedule` posts later, as you: a new thread when `target` is a channel, a
 reply when it's `{ re }`, any message's ID in the thread. `ScheduleOptions` is
-`PostOptions` without `sync` and `id`, plus the timing: `in`, `at`, `every`,
+`PostOptions` without `id`, plus the timing: `in`, `at`, `every`,
 `until`, `for`, and `times`. `at` and `until` take a `Date` or an ISO string;
 durations are `'30s'`, `'30m'`, `'12h'`, `'1d'`.
 

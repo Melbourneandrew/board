@@ -10,7 +10,7 @@ import type { Mentioned } from '../contract/mentions.ts'
 import { createTasksInChunks, TasksInChunksError } from '../client/chunks.ts'
 import { boardUrl, connect, environmentProfile, handFetch, handLogin, handToken, PASSED, vercelProjectFile } from '../client/node.ts'
 import { http } from '../backend-http/index.ts'
-import { credentialed, credentialSource, handTeam, vercel } from '../backend-vercel/index.ts'
+import { credentialed, credentialSource, handProgram, handTeam, vercel } from '../backend-vercel/index.ts'
 import { board as boardAt, type Board } from '../server/index.ts'
 import { isBoardName } from '../server/board.ts'
 import { apiThreadRoot, isApiMessageId } from '../server/backend-vercel.ts'
@@ -23,7 +23,7 @@ import { explainPrincipalOf, explanationLine, GrantMisuse, grantCanOf, KINDS, pa
 import { formatSchema, formatSchemas } from './schemas.ts'
 import { parseSchemaId } from '../contract/data-schemas.ts'
 import { block } from '../contract/blocks.ts'
-import { actorName, claimLine, formatAccess, formatConformance, formatEvent, formatGrants, grantRow, formatSchedule, formatTasks, mentionedIn, reactionNames, formatSourceRead, formatSynced, formatThreadSummaries, formatThreads, terminalText, who } from './format.ts'
+import { actorName, claimLine, formatAccess, formatConformance, formatEvent, formatGrants, grantRow, formatManagedSync, formatSchedule, formatTasks, mentionedIn, reactionNames, formatSourceRead, formatSynced, formatThreadSummaries, formatThreads, terminalText, who } from './format.ts'
 import { fileClaims, memoryClaims, tokenClaims, type Claims } from './claims.ts'
 import { runCommand } from './run.ts'
 import { AGENTS, allowRules, cliOf, disallow, installedHook, tilde, uninstallHook, type HookAgent } from './hooks.ts'
@@ -360,7 +360,6 @@ function foreignOption(name: string, word: string): Failed {
   const renamed = renamedOption(name, word, typed)
   if (renamed) return renamed
   if (name === 'text' && TEXT.has(word)) return usage(`--text is a filter for read, tail, and wait. ${word} takes its text as an argument, in quotes.`)
-  if (name === 'sync' && word === 'schedule') return usage("Can't use --sync with schedule. A schedule posts where you point it.")
   if (name === 'attach' && word === 'edit') return usage("edit can't attach files: reply with the file instead.", { reason: 'unknown_option', next: [{ instruction: 'Reply with it', argv: [...cli(), 'reply', '<ID>', '<TEXT>', '--attach', '<FILE>'] }] })
   return usage(`Unknown option --${name} for ${named()} ${word}.`, { reason: 'unknown_option', next: [{ instruction: 'See all options', argv: [...cli(), word, '--help'] }] })
 }
@@ -901,7 +900,11 @@ function doing(): string {
     case 'typing':
       return `show typing in ${ref(a)}`
     case 'sync':
-      return b === undefined ? `list where ${ref(a)} is synced` : `sync ${ref(a)} with ${b}`
+      if (a === 'remove') return `remove sync ${b ?? ''}`.trimEnd()
+      // One word is a message, and two are a channel and what the board syncs it with.
+      return b === undefined ? `list where ${ref(a)} is synced` : `sync ${a} with ${b}`
+    case 'syncs':
+      return a === undefined ? 'list syncs' : `list ${a}'s syncs`
     case 'schedule':
       return a === 'cancel' ? `cancel schedule ${b}` : `schedule a message in ${message ? ref(a) : (a ?? 'a channel')}`
     case 'channels':
@@ -954,6 +957,9 @@ function missing(): string | undefined {
   const [a, b] = args
   if (a === undefined) return undefined
   if (command === 'read' && /^https?:\/\//i.test(a)) return "that link's message on this board"
+  if (command === 'sync' && a === 'remove') return b === undefined ? undefined : `sync ${b}`
+  // A channel and its source: nothing there is a message.
+  if (command === 'sync' && b !== undefined) return undefined
   if (ON_MESSAGE.has(command) || (['read', 'post', 'schedule'].includes(command) && isMessageRef(a))) return `message ${ref(a)}`
   if (command === 'schedule' && a === 'cancel' && b !== undefined) return `schedule ${b}`
   // A task is its thread: one that isn't there is a message that isn't.
@@ -1159,7 +1165,11 @@ function failureOf(error: unknown): Failure {
       { instruction: wait !== undefined ? `Wait ${waitFor(wait)}, then run it again` : 'Wait a minute, then run it again' },
     ])
   if (status === 501) return theirs('platform', specific('not_supported'), `Can't ${doing()}. This board doesn't support it.`, unsupportedRecoveries())
-  if (code === 'unreachable') return theirs('network', 'network_error', "Couldn't reach the board.")
+  // No answer at all: as often a sandbox without network access as a board that's down, and nothing here tells them apart.
+  if (code === 'unreachable')
+    return theirs('network', 'network_error', "Couldn't reach the board.", [
+      { instruction: 'Check that this machine can reach it (a sandbox may block network access), then run it again' },
+    ])
   return theirs('platform', 'api_error', `Failed to ${doing()}.`)
 }
 
@@ -1195,8 +1205,8 @@ const UNINDEXED = ['--by', '--mentions', '--source', '--text']
 
 /**
  * What to run instead of what a board answered 501 to, by what this run asked for: the same without
- * the part a board may not do (a read's search filters or its every channel, a post's `--sync`, a
- * schedule's files). Nothing when it asked for none of them.
+ * the part a board may not do (a read's search filters or its every channel, a schedule's files).
+ * Nothing when it asked for none of them.
  */
 function unsupportedRecoveries(): Recovery[] {
   const { command, args } = current
@@ -1217,7 +1227,6 @@ function unsupportedRecoveries(): Recovery[] {
       { instruction: whole ? `Read one channel at a time${filtered.length ? `, without ${filtered.join(' or ')}` : ''}` : `Read it without ${filtered.join(' or ')}, and look through it`, argv },
     ]
   }
-  if ((command === 'post' || command === 'reply') && given('--sync')) return [{ instruction: 'Post it without --sync', argv: rerunWithout(['--sync']) }]
   if (command === 'schedule' && given('--attach')) return [{ instruction: 'Schedule the text without its files', argv: rerunWithout(['--attach']) }]
   return []
 }
@@ -1761,11 +1770,6 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       if (!target) throw usage('Missing the channel or message to post to.', { reason: 'missing_arguments' })
       oneText('post', target, args.slice(2))
       const re = isMessageRef(target) ? messageId(target) : undefined
-      if (re !== undefined && flags.sync?.length)
-        throw usage("Can't use --sync on a reply. It syncs whole threads.", {
-          next: [{ instruction: 'Sync the thread instead', argv: [...cli(), 'sync', re, '<TARGET>'] }],
-        })
-      if (flags.sync?.length && flags['no-sync']) throw usage("Can't use --sync with --no-sync.")
       if (re === undefined && flags.after !== undefined)
         throw usage("Can't use --after on a new thread. It's for replies: the thread's newest message.")
       const board = client()
@@ -1779,7 +1783,7 @@ async function run(command: string | undefined, args: string[]): Promise<number>
         ...(flags['no-sync'] ? { noSync: true } : {}),
       }
       const message = re === undefined
-        ? await board.post(target, { ...options, ...(flags.sync?.length ? { sync: flags.sync } : {}) })
+        ? await board.post(target, options)
         : await board.reply(re, { ...options, ...(flags.after !== undefined ? { after: messageId(flags.after) } : {}) })
       printMessage(message)
       return 0
@@ -2060,17 +2064,67 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       return 0
     }
 
+    case 'syncs': {
+      const list = await client().syncs(args[0] !== undefined ? { channel: args[0] } : {})
+      if (flags.json) return result({ syncs: list }), 0
+      out(list.length ? list.map(formatManagedSync).join('\n') : 'no syncs')
+      return 0
+    }
+
     case 'sync': {
-      const id = messageId(args[0])
-      if (!args[1]) {
-        const { targets } = await client().sync(id)
-        if (flags.json) return result({ targets }), 0
-        out(targets.length ? formatSynced(targets) : 'not synced anywhere')
-        return 0
+      if (args[0] === 'remove') {
+        if (!args[1]) throw usage(`Missing the sync to remove: its ID, as \`${named()} syncs\` shows it.`, { reason: 'missing_arguments' })
+        const removed = await client().removeSync(args[1])
+        if (flags.json) return result({ sync: removed, outcome: 'removed' }), 0
+        return out(`removed ${formatManagedSync(removed)}`), 0
       }
-      const synced = await client().sync(id, args[1])
-      if (flags.json) result({ ...synced, outcome: synced.attached ? 'synced' : 'unchanged' })
-      else out(synced.attached ? `synced with ${synced.target}` : `already synced with ${synced.target}`)
+      // One word is always a message: a channel's syncs are `syncs`'s to list, so a message's ID mistyped is a message
+      // that isn't there, never a channel with no syncs. Two words are a channel and what the board syncs it with.
+      if (args[1] !== undefined) {
+        const channel = args[0]!
+        // A message, whole or cut short, is never taken for a channel: a sync is of a channel, and no thread has one of its own.
+        if (isMessageRef(channel) || partialApiId(channel))
+          throw usage(`${ref(channel)} is a message, and a board syncs a channel: ${named()} sync <channel> slack/vercel:#channel.`, {
+            reason: 'invalid_arguments',
+            next: [{ instruction: 'See where its thread is synced', argv: [...cli(), 'sync', channel] }],
+          })
+        // A Slack channel through a Slack app, named as a connector is: `slack/vercel:#alerts` is through Vercel's.
+        // The app is sent as it's typed: which ones the board mirrors through is the board's to say.
+        const mirrored = /^(slack\/[^\s/:]+):(.+)$/.exec(args[1])
+        if (!mirrored) throw usage(`${args[1]} isn't something a board syncs a channel with: slack/vercel:#channel.`, { reason: 'invalid_arguments' })
+        const board = client()
+        const made = await board
+          .createSync({
+            channel,
+            source: 'slack',
+            slack: { app: mirrored[1]!, channel: mirrored[2]!, ...(flags.workspace ? { workspace: flags.workspace } : {}) },
+          })
+          .catch(async (error: unknown) => {
+            // A sync is of a channel that's there, and no channel is made for one: a name mistyped says which it may have meant.
+            if (!(error instanceof BoardError) || error.code !== 'channel_not_found') throw error
+            const guess = closestChannel(channel, (await everyChannel(board)).map((c) => c.path))
+            throw new Failed({
+              class: 'not_found',
+              reason: 'channel_not_found',
+              message: `Couldn't find channel ${channel}.${guess ? ` Did you mean ${guess}?` : ''}`,
+              details: ["A sync is of a channel that's there: none is made for it."],
+              next: [{ instruction: 'Make the channel', argv: [...cli(), 'channels', 'create', channel] }],
+            })
+          })
+        // One that waits on its source, as a Slack channel that has yet to agree, says so in place of `syncing`.
+        if (flags.json) return result({ sync: made, outcome: made.state === 'active' ? 'synced' : made.state }), 0
+        return out(made.state === 'active' ? `syncing ${formatManagedSync(made)}` : formatManagedSync(made)), 0
+      }
+      // A channel's name alone: its syncs have a list of their own. An ID cut short is still a message that isn't there.
+      if (args[0] !== undefined && !isMessageRef(args[0]) && !partialApiId(args[0]))
+        throw usage(`${args[0]} isn't a message: ${named()} sync <message> says where its thread is synced.`, {
+          reason: 'invalid_arguments',
+          next: [{ instruction: "List a channel's syncs", argv: [...cli(), 'syncs', args[0]] }],
+        })
+      const id = messageId(args[0])
+      const { targets } = await client().sync(id)
+      if (flags.json) return result({ targets }), 0
+      out(targets.length ? formatSynced(targets) : 'not synced anywhere')
       return 0
     }
 
@@ -2483,6 +2537,18 @@ async function heldBy(board: Board, claims: Claims, id: string) {
   throw new Failed({ class: 'conflict', reason: 'claim_not_held', message: none, next: [claim] })
 }
 
+/**
+ * Task `id` as it is, when the claim of `epoch` settled it: completed, failed, or blocked, with no
+ * claim since. Only that claim's holder gets a task there while `tasks run` keeps the claim
+ * renewed, and `tasks run`'s command holds it too. Otherwise null: the claim was lost.
+ */
+async function settledBy(board: Board, id: string, epoch: number): Promise<MessageView | null> {
+  const { message } = await board.thread(id).catch(() => ({ message: null }))
+  const task = message?.task
+  if (!task || task.epoch !== epoch || !['completed', 'failed', 'blocked'].includes(task.state)) return null
+  return message
+}
+
 /** A write a claim makes. One the board answers `claim_lost` is over: the CLI forgets it, and the failure says how to claim again. */
 async function withClaim<T>(claims: Claims, id: string, write: () => Promise<T>): Promise<T> {
   try {
@@ -2616,7 +2682,10 @@ async function tasks(args: string[]): Promise<number> {
           class: 'not_found',
           reason: 'channel_not_found',
           message: `Couldn't find channel ${verb}.${guess ? ` Did you mean ${guess}?` : ''}`,
-          next: [{ instruction: 'See its channels', argv: [...cli(), 'channels'] }],
+          next: [
+            { instruction: "List every channel's open tasks", argv: [...cli(), 'tasks'] },
+            { instruction: 'See its channels', argv: [...cli(), 'channels'] },
+          ],
         })
       }
     }
@@ -2651,9 +2720,12 @@ async function tasks(args: string[]): Promise<number> {
     let made: Awaited<ReturnType<Board['tasks']['create']>>
     if (isMessageRef(target)) {
       // A thread that's there becomes a task as it is: what it says and wears are its author's.
-      const own = body !== undefined ? 'text' : (['label', 'attach', 'no-sync', 'idempotency-key'] as const).find((name) => flags[name] !== undefined && flags[name] !== false)
-      if (own !== undefined)
-        throw usage(`${ref(target)} becomes a task as it is: ${own === 'text' ? 'text' : `--${own}`} is for a new thread.`, {
+      const own = [
+        ...(body !== undefined ? ['text'] : []),
+        ...(['label', 'attach', 'no-sync', 'idempotency-key'] as const).filter((name) => flags[name] !== undefined && flags[name] !== false).map((name) => `--${name}`),
+      ]
+      if (own.length > 0)
+        throw usage(`${ref(target)} becomes a task as it is: ${own.length === 1 ? own[0] : `${own.slice(0, -1).join(', ')} and ${own.at(-1)}`} ${own.length === 1 ? 'is' : 'are'} for a new thread.`, {
           next: [{ instruction: 'Make it a task as it is', argv: [...cli(), 'tasks', 'create', messageId(target)] }],
         })
       made = await board.tasks.create({ re: messageId(target) }, about)
@@ -2710,6 +2782,8 @@ async function tasks(args: string[]): Promise<number> {
     const id = claim.task.id
     runTask = id
     const lease = seconds('lease')
+    // The command may settle the task itself, with this claim (`vb tasks complete "$BOARD_TASK"`): that's its work done, not a lost claim.
+    let settled: MessageView | null = null
     const ran = await runCommand(command, {
       env: { ...process.env, BOARD_TASK: id },
       // With --json this run's stdout is one document: what the command prints goes to stderr.
@@ -2717,13 +2791,16 @@ async function tasks(args: string[]): Promise<number> {
       // A third of the lease the board gave, so two renewals can fail before it runs out.
       every: (Date.parse(claim.until) - Date.now()) / 3,
       async renew() {
+        if (settled) return true
         try {
           const renewed = await claim.renew(lease)
           await claims.put(id, { epoch: renewed.epoch, token: renewed.token, until: renewed.until })
           return true
         } catch (error) {
           // Lost, the command works a task that's someone else's now: it stops. Anything else is tried again at the next turn.
-          return !(error instanceof BoardError && error.code === 'claim_lost')
+          if (!(error instanceof BoardError && error.code === 'claim_lost')) return true
+          settled = await settledBy(board, id, claim.epoch)
+          return settled !== null
         }
       },
     })
@@ -2743,16 +2820,37 @@ async function tasks(args: string[]): Promise<number> {
       throw new Failed({ class: 'not_found', reason: 'command_not_found', message: `Couldn't run ${command[0]}. ${sentence(ran.why)}`, details: [`Task ${ref(id)} was released.`] })
     }
     if (ran.how === 'interrupted') {
-      await withClaim(claims, id, () => claim.release())
+      // A task the command settled itself before the signal stays as it left it.
+      if (!settled) {
+        try {
+          await withClaim(claims, id, () => claim.release())
+        } catch (error) {
+          if (!(error instanceof BoardError && error.code === 'claim_lost') || !(await settledBy(board, id, claim.epoch))) throw error
+        }
+      }
       await claims.drop(id)
       // 130 for Ctrl-C, 143 for a supervisor's SIGTERM: what the signal would have said had it ended this process.
       return ran.code
     }
-    const settled = ran.code === 0
-      ? await withClaim(claims, id, () => claim.complete(flags.result))
-      : await withClaim(claims, id, () => claim.fail(ran.signal ? `killed by ${ran.signal}` : `exited ${ran.code}`))
+    const more = ran.code === 0 ? {} : { code: ran.code }
+    if (!settled) {
+      try {
+        const done = ran.code === 0
+          ? await withClaim(claims, id, () => claim.complete(flags.result))
+          : await withClaim(claims, id, () => claim.fail(ran.signal ? `killed by ${ran.signal}` : `exited ${ran.code}`))
+        await claims.drop(id)
+        printTask(done, ran.code === 0 ? 'completed' : 'failed', more)
+        return ran.code
+      } catch (error) {
+        if (!(error instanceof BoardError && error.code === 'claim_lost')) throw error
+        settled = await settledBy(board, id, claim.epoch)
+        if (!settled) throw error
+      }
+    }
+    // Settled by the command itself: left as it is, and the command's code says how the command went.
+    const task = (await settledBy(board, id, claim.epoch)) ?? settled
     await claims.drop(id)
-    printTask(settled, ran.code === 0 ? 'completed' : 'failed', ran.code === 0 ? {} : { code: ran.code })
+    printTask(task, task.task!.state, more)
     return ran.code
   }
 
@@ -3061,6 +3159,7 @@ export async function main(argv: string[], options: App): Promise<number> {
   handToken(options.token ?? null)
   handTeam(options.team ?? null)
   handFetch(options.fetch ?? null)
+  handProgram('cli')
   try {
     return await runOnce(argv, options)
   } finally {
@@ -3068,6 +3167,7 @@ export async function main(argv: string[], options: App): Promise<number> {
     handToken(null)
     handTeam(null)
     handFetch(null)
+    handProgram(null)
   }
 }
 
@@ -3096,8 +3196,11 @@ async function runOnce(argv: string[], options: App): Promise<number> {
       out(help(positionals))
       return 0
     }
-    const [word, ...args] = positionals
+    const [word, ...words] = positionals
     const command = canonical(word)
+    // A subcommand goes by its own name from here on, as a command does: `sync rm` is `sync remove`.
+    const sub = subcommandOf(command)
+    const args = sub && words[0] !== sub.name ? [sub.name, ...words.slice(1)] : words
     current = { command, args }
     if (bareMentions !== undefined)
       warn({

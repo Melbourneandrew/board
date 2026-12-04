@@ -48,16 +48,12 @@ both ways.
 | A post, the thread | `teams:a1b2c3d4e5f6@thread.tacv2:<rootMessageId>` |
 
 These are Teams' own IDs, with `19:` left off and the post's root after a `:`,
-as Slack's are `slack:C0123:<ts>`. To sync a thread by hand, name the post by
-its ID, or paste a message's link (**Copy link**):
-`vb sync 812 'teams:https://teams.microsoft.com/l/message/19:…/1727…?parentMessageId=1727…'`.
-`vb read <link>` finds the board thread for a Teams message the same way.
+as Slack's are `slack:C0123:<ts>`. `vb read <link>` finds the board thread for
+a Teams message by its link (**Copy link**).
 
 A group chat is one conversation, so it's a thread, not a channel: `channels`
 skips a chat's ID (`19:…@thread.v2`) with a warning, since every new root would
-claim the same chat. Join a board thread to one by hand instead,
-`vb sync 812 teams:19:…@thread.v2`: what's said after that goes both ways, and
-what came before stays on the board.
+claim the same chat. The board syncs Teams channels only.
 
 ## Events
 

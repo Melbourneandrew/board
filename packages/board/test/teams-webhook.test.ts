@@ -252,21 +252,12 @@ it('syncs an edit and a delete on Teams to the board', async () => {
   await vi.waitFor(async () => expect((await replies()).map((m) => m.text)).toEqual([expect.stringMatching(/Checkout is down$/), '']))
 })
 
-it("takes a chat as one conversation: a thread to join, never a channel to mirror", async () => {
-  const { api, provider } = await setup()
+it("takes a chat as one conversation, never a channel to mirror", async () => {
+  const { provider } = await setup()
   const chat = 'chat-1@thread.v2'
-  await expect(provider.resolveChannel(`19:${chat}`)).rejects.toMatchObject({ code: 'channel_not_found', message: expect.stringContaining('vb sync') })
+  await expect(provider.resolveChannel(`19:${chat}`)).rejects.toMatchObject({ code: 'channel_not_found', message: expect.stringContaining('channels only') })
   await expect(provider.resolveTarget(`19:${chat}`)).resolves.toEqual({ target: chat, channel: chat, kind: 'thread' })
   await expect(provider.resolveTarget(`https://teams.microsoft.com/l/message/19:${chat}/1727000000009`)).resolves.toEqual({ target: chat, channel: chat, kind: 'thread' })
-
-  // Joined by hand, a thread's history stays on the board, and what's said next goes to the chat.
-  const board = testBoard({ sync: { teams: provider } })
-  const julian = caller(board.fetch, await personToken())
-  const { body } = await julian('POST', '/messages', { channel: 'notes', text: 'draft, not for the chat' })
-  expect((await julian('POST', `/messages/${body.message.id}/sync`, { target: `teams:19:${chat}` })).status).toBeLessThan(300)
-  await julian('POST', '/messages', { re: body.message.id, text: 'for the chat' })
-  await vi.waitFor(() => expect(api.sent()).toHaveLength(1))
-  expect(api.sent()[0]).toMatchObject({ method: 'POST', path: `/v3/conversations/19:${chat}/activities`, text: expect.stringContaining('for the chat') })
 })
 
 it("puts a reaction on its post when the activity's conversation doesn't name the post", async () => {
