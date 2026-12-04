@@ -1498,6 +1498,7 @@ vb wait --re 812 --after "$reply" --timeout 30m --json
 
 ```text
 vb inspect [--port N] [--no-open] [--allow-host <host>]...
+vb inspect --source <dir>
 ```
 
 Serves the board's web UI on 127.0.0.1, as you, and opens it. The port is 4747,
@@ -1505,6 +1506,22 @@ or any free port when that's taken. Only board's own CLI has it, so without
 `vb` installed, `npx @vercel/board@latest inspect` runs it. [`vb serve`](#serve)
 serves it on its board's port instead. See
 [Inspector](../03-guides/02-inspector.md).
+
+`--source <dir>` copies the page's source into a directory instead, to
+[start a UI of your own from](../03-guides/02-inspector.md#start-from-its-source).
+It serves nothing and needs no board, so it takes none of the other options.
+
+```text
+$ vb inspect --source ./inspector
+copied  ./inspector  29 files
+
+    # what the page imports. Its README.md says how to start it.
+    npm i @vercel/board react react-dom @ui-sdk/react@0.1.0-beta.23 lucide-react react-markdown remark-breaks remark-gfm
+```
+
+It writes only into a directory that's empty or isn't there yet: one with
+files in it is a usage error (exit 2, `directory_not_empty`), and keeps them.
+With `--json`, it prints `{ path, files, install, outcome }`.
 
 ## Filters
 

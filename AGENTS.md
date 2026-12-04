@@ -181,7 +181,8 @@ GitHub.
   What it needs beside them is its own (`emoji.ts`, `mentions.ts`, `logos.ts`),
   never an import from `src/`. `test/inspector-source.test.ts` copies the
   folder out of the package, and builds and typechecks it there against `dist`.
-  A change to the page keeps its `README.md` true.
+  A change to the page keeps its `README.md` true: `vb inspect --source <dir>`
+  copies the folder, and prints the README's `npm i` line.
 - **The page is just another handle,** which its entry gives it:
   `<App team={team} />`. `server.ts` serves the page, its bundle, and
   `/board/*`, a proxy that adds your credentials; `src/inspect/entry.ts` makes

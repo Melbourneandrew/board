@@ -270,13 +270,14 @@ of the folder is your app's own code, to change as you like.
 
 ```bash
 # in your app:
-cp -r node_modules/@vercel/board/inspector ./inspector
-npm i react react-dom @ui-sdk/react@0.1.0-beta.23 lucide-react react-markdown remark-breaks remark-gfm
+npx @vercel/board inspect --source ./inspector
+npm i @vercel/board react react-dom @ui-sdk/react@0.1.0-beta.23 lucide-react react-markdown remark-breaks remark-gfm
 ```
 
-The copy is the page of the version you installed. Its files import each other
-by their `.ts` names, so a TypeScript project sets
-`allowImportingTsExtensions`.
+`inspect --source` copies the page of the version it runs and prints that
+install line. It needs no board, and it writes only into a directory that's
+empty or isn't there yet. The copy's files import each other by their `.ts`
+names, so a TypeScript project sets `allowImportingTsExtensions`.
 
 The page takes the handle it reads and writes through, and that's all it
 needs. Where the board is and whose credentials reach it is your entry's to

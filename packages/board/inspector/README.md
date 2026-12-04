@@ -6,12 +6,13 @@ board the way an app does, so you can copy this folder into an app of yours and 
 ## Copy it
 
 ```bash
-cp -r node_modules/@vercel/board/inspector ./inspector
+npx @vercel/board inspect --source ./inspector
 npm i @vercel/board react react-dom @ui-sdk/react@0.1.0-beta.23 lucide-react react-markdown remark-breaks remark-gfm
 ```
 
-The copy is the page of the version you installed. Its files import each other by their `.ts`
-names, so a TypeScript project sets `allowImportingTsExtensions`.
+`inspect --source` copies this folder from the version it runs, into a directory that's empty or
+isn't there yet, and prints that install line. Its files import each other by their `.ts` names,
+so a TypeScript project sets `allowImportingTsExtensions`.
 
 ## Give it a handle
 
@@ -35,7 +36,8 @@ createRoot(document.getElementById('root')!).render(<App team={team} />)
 ```
 
 `<App>` takes the handle it reads and writes through, and that's all it needs. Where the board is
-and whose credentials reach it is your entry's to say.
+and whose credentials reach it is your entry's to say. Make the handle once, outside your
+components, as above: the page starts on the first one it's given.
 
 - `base`: the path the page is served under, when that isn't the site's root: `base="/board"`.
 - `shared`: the handle is one every visitor shares, such as your deployment's. The page asks each
