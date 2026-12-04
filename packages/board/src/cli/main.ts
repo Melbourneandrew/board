@@ -1679,16 +1679,16 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       // A read of one channel's threads as they are is the one a board pages back, by the `older` its page answers:
       // it's asked for the page as shown, so that `older` goes on from the last thread listed.
       // So is one by mentions or text, which Vercel's board answers without its search from that page, and there one
-      // its search answers: text of 3 or more characters, or mentions, before a cursor. A page of that can be short of
-      // its limit, or empty, with more after it.
+      // its search answers: text of 3 or more characters as it counts them, or mentions, before a cursor. A page of
+      // that can be short of its limit, or empty, with more after it.
       const keys = Object.keys(filters())
-      const content = flags.text !== undefined ? [...flags.text].length >= 3 : keys.includes('mentions')
+      const content = searchesFor(filters())
       // The page as answered (--json) doesn't depend on it, so it isn't asked then.
       const searched = !flags.json && content && !keys.includes('after') && (await teamBoard())
       // After a cursor, Vercel's board reads its feed a part at a time and says itself when there's more, a full page
       // included: it's asked for the page as shown, and that page's cursor goes on. Which board it is is known with no
-      // request: a handle by its backend, any other by this run's flags and environment. What it searches, as it counts.
-      const inParts = keys.includes('after') && !keys.includes('re') && searchesFor(filters()) && (io.board ? readsAfterInParts(io.board) === true : onTeamBoard() === true)
+      // request, by the backend of the handle this read holds.
+      const inParts = keys.includes('after') && !keys.includes('re') && content && readsAfterInParts(board) === true
       // As printed for a person: --json is the page as the board answered it.
       const forward = !flags.json && inParts
       const paged = searched || forward || (target !== undefined && !target.endsWith('/') && keys.every((key) => key === 'mentions' || key === 'text'))

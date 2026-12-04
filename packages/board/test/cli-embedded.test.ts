@@ -884,6 +884,31 @@ describe('the embedded CLI', () => {
     }
   })
 
+  it("counts text as Vercel's board does to tell a latest read it searches, which goes on with a wait", async () => {
+    const home = await isolated()
+    const cwd = process.cwd()
+    process.chdir(home)
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({ slug: 'acme', inlineThreadMessages: true })
+    const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
+    await val.post('dev', { text: 'build 🚀a failed' })
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const app = createApp({ appName: 'vercel board' })
+    try {
+      // Two code points, three UTF-16 units: the search takes it, as it takes `failed`.
+      for (const text of ['failed', '🚀a']) {
+        const read = await capture(() => app.run(['read', 'dev', '--text', text, '--scope', 'acme']))
+        expect(read, text).toMatchObject({ code: 0, stderr: '' })
+        expect(read.stdout).toMatch(/^dev · 1 thread · cursor /)
+        expect(read.stdout).toMatch(/\nnew since then: vercel board wait dev --text \S+ --scope acme --after \S+\n$/)
+      }
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it("prints the read that goes on from an empty page that says more after a cursor, under a pattern of a channel with none under it", async () => {
     const home = await isolated()
     const cwd = process.cwd()
@@ -920,6 +945,46 @@ describe('the embedded CLI', () => {
       let page = JSON.parse(json.stdout) as { threads: unknown[]; cursor: string; more?: true }
       for (let runs = 0; runs < 5 && page.more === true; runs++) {
         const run = await capture(() => app.run(['read', 'dev/', '--text', 'failed', '--after', page.cursor, '--scope', 'acme', '--json']))
+        expect(run, `json run ${runs}`).toMatchObject({ code: 0, stderr: '' })
+        page = JSON.parse(run.stdout)
+      }
+      expect(page).toMatchObject({ threads: [], cursor: expect.any(String) })
+      expect(page.more).toBeUndefined()
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  }, 60_000)
+
+  it("reaches the end of a pattern of a channel with none under it after a cursor by a board's URL typed with trailing slashes", async () => {
+    const home = await isolated()
+    const cwd = process.cwd()
+    process.chdir(home)
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const api = fakeMessageboard({ slug: 'acme', boardFeed: true, feedLast: true })
+    const val = board({ backend: vercel({ team: 'team_test', api: 'http://localhost', fetch: as(api, 'user:u_val') }) })
+    await val.post('dev', { text: 'warm up' })
+    const { cursor: start } = await val.threads({ channel: 'dev/', text: 'failed' })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    for (let n = 0; n < 500; n += 50) await Promise.all(Array.from({ length: 50 }, (_, i) => val.post('dev', { text: `quiet ${n + i}` })))
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => api.fetch(input, init))
+    const app = createApp({ appName: 'vercel board' })
+    // The board's URL as typed, which reaches it as it does without the slashes.
+    const read = (after: string, ...more: string[]) => capture(() => app.run(['read', 'dev/', '--text', 'failed', '--after', after, '--url', 'https://api.vercel.com/v1/messageboard/boards/brd_test///', ...more]))
+    try {
+      let next = start
+      let last: Awaited<ReturnType<typeof read>> | undefined
+      for (let runs = 0; runs < 5 && (last === undefined || /\nmore since then: /.test(last.stdout)); runs++) {
+        last = await read(next)
+        expect(last, `run ${runs}`).toMatchObject({ code: 0, stderr: '' })
+        next = / · cursor (\S+)/.exec(last.stdout)![1]!
+      }
+      expect(last!.stdout).not.toMatch(/\nmore since then: /)
+      expect(last!.stdout).toMatch(/^dev\/ · 0 threads · cursor /)
+      let page: { threads: unknown[]; cursor: string; more?: true } = { threads: [], cursor: start, more: true }
+      for (let runs = 0; runs < 5 && page.more === true; runs++) {
+        const run = await read(page.cursor, '--json')
         expect(run, `json run ${runs}`).toMatchObject({ code: 0, stderr: '' })
         page = JSON.parse(run.stdout)
       }
