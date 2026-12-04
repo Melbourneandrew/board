@@ -2082,6 +2082,47 @@ describe('vercel()', () => {
       expect(await search('🚀'.repeat(101))).toEqual([200, null])
       expect(await search('a'.repeat(201))).toEqual([400, 'invalid_request'])
     })
+
+    /** `count` imported authors who all go by one handle on the board, and the handle. */
+    async function sameHandle(api: ReturnType<typeof fakeMessageboard>, count: number) {
+      const pong = handleOn(api, 'project:prj_pong:production')
+      await pong.register({ url: null, watch: {}, sync: [{ key: 'slack', platform: 'slack' }] })
+      for (let n = 0; n < count; n++) {
+        const author = { id: `slack:user:U${n}`, handle: 'sam', name: 'Sam', avatar: null, isBot: false }
+        await pong.syncImport({ op: 'post', author, from: 'slack', channel: 'dev', text: `build ${n} failed`, origin: { thread: `slack:C1:${n}`, subthread: null, message: String(n), context: null } })
+      }
+      const handles = new Set((await handleOn(api).actors()).filter((actor) => actor.id.includes('+slack:user:U')).map((actor) => actor.handle))
+      expect(handles.size).toBe(1)
+      return [...handles][0]!
+    }
+
+    it('refuses --by that names more than the 50 authors the search takes, before it asks, and sends 50', async () => {
+      const api = fakeMessageboard({ namesNarrowed: false })
+      const by = await sameHandle(api, 60)
+      const team = handleOn(api)
+      api.requests.length = 0
+      const refused = team.threads({ channel: 'dev', text: 'failed', by })
+      await expect(refused).rejects.toMatchObject({ status: 501, code: 'not_supported', message: expect.stringContaining('more than 50 authors') })
+      await expect(refused).rejects.toMatchObject({ message: expect.not.stringContaining(by) })
+      expect(searches(api)).toBe(0)
+      const fifty = fakeMessageboard({ namesNarrowed: false })
+      const named = await sameHandle(fifty, 50)
+      const { team: sending, bodies } = searchBodies(fifty)
+      expect(ids(await sending.threads({ channel: 'dev', text: 'failed', by: named }))).toHaveLength(50)
+      expect(bodies).toHaveLength(1)
+      expect((bodies[0]!.by as { actors: string[] }).actors).toHaveLength(50)
+    })
+
+    it('refuses --by that names more than 50 authors after a cursor too, before it searches', async () => {
+      const api = fakeMessageboard({ namesNarrowed: false, inlineThreadMessages: true })
+      const team = handleOn(api)
+      const start = await team.post('dev', { text: 'the cursor' })
+      await pause()
+      const by = await sameHandle(api, 60)
+      api.requests.length = 0
+      await expect(team.threads({ channel: 'dev', text: 'failed', by, after: start.id })).rejects.toMatchObject({ status: 501, code: 'not_supported', message: expect.stringContaining('more than 50 authors') })
+      expect(searches(api)).toBe(0)
+    })
   })
 
   describe('a read by mention', () => {

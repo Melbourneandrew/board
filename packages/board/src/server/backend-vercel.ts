@@ -381,6 +381,8 @@ const SEARCH_LABEL_VALUES_MAX = 10
 /** The most terms, and prefixes, a search's mentions take, and the longest of either. */
 const SEARCH_MENTIONS_MAX = 50
 const SEARCH_MENTION_MAX = 600
+/** The most actors, and principals, a search's `by` takes. */
+const SEARCH_AUTHORS_MAX = 50
 /** The most pages of a channel's threads a read by text or mention after a cursor lists: 1,000 threads. */
 const AFTER_PAGES_MAX = 10
 /** The most pages of its feed a read by text or mention after a cursor reads: 480 events. */
@@ -2273,10 +2275,12 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    * Who a read's `--by` names, as the API's search takes them: `me` as the caller's actor, and anyone else by the IDs
    * `idsBy` finds, each as an actor and as a principal, so a person covers their agents. A value that names nobody
    * (a profile name alone, a typo) is sent as written, which no actor's ID is, so the search still checks its cursor.
+   * More than the search takes is 501, as a mention of more is.
    */
   async function searchBy(who: Who, by: string): Promise<{ actors: string[]; principals: string[] } | { actors: string[] }> {
     if (by === 'me') return { actors: [await actorOf(who)] }
-    const ids = [...(await idsBy(who, by))].filter((id) => id.includes(':')).slice(0, 50)
+    const ids = [...(await idsBy(who, by))].filter((id) => id.includes(':'))
+    if (ids.length > SEARCH_AUTHORS_MAX) throw notSupported('reading threads by more than 50 authors', 'name one of them')
     const named = ids.length > 0 ? ids : [by]
     return { actors: named, principals: named }
   }
