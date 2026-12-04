@@ -884,15 +884,19 @@ describe('the conformance kit', () => {
     // A board with no index for either, as one on Vercel's API: its thread list says so.
     const unindexed: Fetch = async (request) => {
       const url = new URL(request.url)
-      if (!url.pathname.endsWith('/threads') || !(url.searchParams.has('text') || url.searchParams.get('channel')?.endsWith('/'))) return board.fetch(request)
+      if (!url.pathname.endsWith('/threads') || !(url.searchParams.has('text') || url.searchParams.has('mentions') || url.searchParams.get('channel')?.endsWith('/'))) return board.fetch(request)
       asked.push(url.search)
       return Response.json({ error: { code: 'not_supported', message: "this board doesn't find threads that way" } }, { status: 501 })
     }
     const report = await conformance(await clientOf(unindexed))
     expect(report.ok).toBe(true)
     const search = report.checks.filter((check) => check.group === 'search')
-    expect(search.map((check) => [check.status, check.detail])).toEqual(Array(9).fill(['skipped', "not kept here: this board doesn't find threads that way"]))
+    expect(search.map((check) => [check.status, check.detail])).toEqual(Array(11).fill(['skipped', "not kept here: this board doesn't find threads that way"]))
     expect(asked.length).toBeGreaterThan(0)
+    // A read by mention it answers 501 too: the core checks of a mention are a wait's, which it keeps.
+    const status = (name: string) => report.checks.find((check) => check.name === name)?.status
+    expect(status('finds a mention of an agent the board does not know under your actor ID by your handle, in a wait')).toBe('passed')
+    expect(status('finds your handle left as typed by your actor ID, in a wait')).toBe('passed')
   })
 
   it('fails a board whose reads ignore text', async () => {
@@ -956,10 +960,21 @@ describe('the conformance kit', () => {
     const status = (report: Awaited<ReturnType<typeof conformance>>, name: string) => report.checks.find((check) => check.name === name)?.status
     const unpatterned = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/threads') && url.searchParams.has('after') && url.searchParams.get('channel')?.endsWith('/') && url.searchParams.delete('channel')) })
     expect(status(await conformance(await clientOf(unpatterned)), 'finds threads by text active after a message under a pattern and in every channel, oldest first, and reads on from the cursor')).toBe('failed')
+    // A board that reads under the pattern as if from no start, on the check's first read after its message alone.
+    let ignored = false
+    const unstarted = broken(board.fetch, {
+      request: (url) => {
+        if (ignored || !url.pathname.endsWith('/threads') || !url.searchParams.has('after') || !url.searchParams.get('channel')?.endsWith('/') || !url.searchParams.get('text')?.startsWith('pqw')) return
+        ignored = true
+        url.searchParams.delete('after')
+      },
+    })
+    expect(status(await conformance(await clientOf(unstarted)), 'finds threads by text active after a message under a pattern and in every channel, oldest first, and reads on from the cursor')).toBe('failed')
+    expect(ignored).toBe(true)
     const unmentioned = broken(board.fetch, { request: (url) => void (url.pathname.endsWith('/events') && url.searchParams.delete('mentions')) })
     const report = await conformance(await clientOf(unmentioned))
-    expect(status(report, 'finds a mention of an agent the board does not know under your actor ID by your handle, in a read and in a wait alike')).toBe('failed')
-    expect(status(report, 'finds your handle left as typed by your actor ID, in a read and in a wait alike')).toBe('failed')
+    expect(status(report, 'finds a mention of an agent the board does not know under your actor ID by your handle, in a wait')).toBe('failed')
+    expect(status(report, 'finds your handle left as typed by your actor ID, in a wait')).toBe('failed')
   })
 
   it('fails a board whose read by text ignores the mention it also names', async () => {
