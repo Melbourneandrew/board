@@ -164,7 +164,7 @@ export class JiraProvider extends SyncProvider<JiraEvent> {
   async receive(key: string, request: Request, emit: Receive): Promise<Response> {
     // Nothing of the body is read before Connect's token is verified.
     try {
-      await forwardedBy(request, this.connector)
+      await this.forwarded(request)
     } catch (error) {
       if (error instanceof HttpError && error.status === 401) return new Response(error.message, { status: 401 })
       throw error
@@ -184,6 +184,15 @@ export class JiraProvider extends SyncProvider<JiraEvent> {
     for (const [part, event] of events.entries()) await emit({ dedupe: part === 0 ? delivery : `${delivery}:${part}`, raw: payload, event })
     // An event about no issue (a sprint, a version) is taken and dropped: Jira has nothing to send again.
     return new Response(null, { status: 200 })
+  }
+
+  /**
+   * Who vouches for a request. Here it is Connect, by its destination project's token. A host
+   * that takes Connect's events another way, and checked them before they got here, says so in
+   * its place.
+   */
+  protected async forwarded(request: Request): Promise<void> {
+    await forwardedBy(request, this.connector)
   }
 
   override inboxChannel(key: string): string {
