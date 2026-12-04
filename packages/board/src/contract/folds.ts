@@ -77,7 +77,8 @@ export type Message = {
   platformText?: true
   /**
    * Set on a message a sync brought in whose text its provider wrote itself, from data its
-   * platform vouched for: it carries blocks, as a message written on the board does.
+   * platform vouched for: it carries blocks, as a message written on the board does. An edit a
+   * sync brings in clears it: that text is a platform's.
    */
   boardText?: true
   /** The index of the last event that changed it. Folds from before it existed leave it out. */
@@ -146,6 +147,8 @@ function foldMessage(state: MessagesState, event: BoardEvent): Message | undefin
       message.editedAt = iso(event.createdAt)
       if (message.from === null && event.payload.from !== null) message.platformText = true
       else delete message.platformText
+      // An edit a sync brings in is a platform's text, whoever wrote the message first.
+      if (event.payload.from !== null) delete message.boardText
       return message
     }
     case 'message.deleted': {

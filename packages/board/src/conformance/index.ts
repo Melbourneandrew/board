@@ -2266,6 +2266,9 @@ const CHECKS: Check[] = [
         }
         same(canonical((await reply('4'))?.blocks), '[]', "the blocks of an import of a platform's text")
         same(canonical((await reply('5', { boardText: true }))?.blocks), canonical([{ schema: 'conformance-event', version: 1, data }]), 'the blocks of an import whose provider wrote its text')
+        // An edit a sync brings in is a platform's text again, whatever the message was.
+        const edited = await ctx.board.syncImport({ op: 'edit', author, from: key, origin: { thread, message: '5' }, text: `${fenced}\n\nedited on the platform` })
+        same(canonical((await ctx.board.thread(id!)).replies.find((found) => found.id === edited.message)?.blocks), '[]', "the blocks of that import after an edit a sync brought in")
         const found = await ctx.board.syncFind({ thread, message: '1' })
         same(found.message, id, 'the message found by its platform IDs')
         check(found.thread !== null, 'the thread found by its platform thread')

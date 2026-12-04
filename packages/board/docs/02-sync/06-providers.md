@@ -253,7 +253,7 @@ If storing fails, the webhook answers 500 so the platform retries.
 | `singleReaction` | `false` | One reaction per person per message, as on WhatsApp. |
 | `uploadsFiles` | `false` | Files go to the platform with `uploadFiles`; otherwise each gets a line in the text. |
 | `person` | none | [Who a platform user is](./01-overview.md#who-a-platform-user-is) on the board: `(user) => actorId \| null`. Take it in your own options and pass it on. |
-| `boardText` | `false` | The provider writes its events' text itself, so their messages carry the [blocks](../01-board/04-messages.md#data) in it, unchecked. Never for a platform people write on: anyone there could post a block. |
+| `boardText` | `false` | The provider writes its events' text itself, so their messages carry the [blocks](../01-board/04-messages.md#data) in it, unchecked. An edit a sync brings in ends that. Never for a platform people write on: anyone there could post a block. |
 
 ## Optional methods
 

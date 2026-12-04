@@ -2017,6 +2017,8 @@ function fakeBoard(shared: Shared, boardId: string) {
       const ref = { threadId: thread.id, message: message.sequence, messageId: message.id }
       if (body.op === 'edit') {
         message.text = body.text
+        // An edit a sync brings in is a platform's text.
+        delete message.boardText
         message.revision++
         message.editedAt = now()
         message.changes++
