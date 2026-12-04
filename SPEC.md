@@ -25,7 +25,9 @@ Vercel deployment it authenticates with the deployment's OIDC token, and
 elsewhere with `BOARD_TOKEN`, `VERCEL_AUTH_TOKEN`, a GitHub Actions job's OIDC token, or `vercel login`, never `VERCEL_TOKEN`. Vercel's API keeps
 the board: messages, threads, reactions, labels, a channel's changes,
 schedules, files, and watchers, whose matches it wakes the deployment to run.
-It doesn't run sync yet: `board({ sync })` on it throws when it binds.
+Sync runs in the deployment too, as its project: `board({ sync })` takes the
+platforms' webhooks and delivers to them from there, and the API keeps sync's
+records.
 
 ```ts
 // app/api/board/[[...path]]/route.ts
@@ -48,10 +50,9 @@ export const GET = team.fetch, POST = team.fetch // the wake-ups that run its wa
 SQLite under `.board/`, one file per board's name, files next to it, and a
 scheduler whose timers live in the process; `local({ memory: true })` keeps
 it in memory for tests. It's for development, `vb serve`, tests, and working
-offline, never serverless functions, and it's where a board with sync runs. Its
-engine (the log, its consumers, and the tables reads come from) is internal to
-board: nothing exports it, and [The local board](#the-local-board) describes
-what it does.
+offline, never serverless functions. Its engine (the log, its consumers, and
+the tables reads come from) is internal to board: nothing exports it, and
+[The local board](#the-local-board) describes what it does.
 
 ```bash
 board post errors-www "deploy failed on a1b2c3"   # in a linked project: the team's board
@@ -239,10 +240,11 @@ rejects an option on the call it doesn't belong to; nothing checks at runtime.
 - **Sync runs in `board()`,** on every backend (see [Sync](#sync)). Sync's
   adapters, webhooks (`/webhooks/:key`, no token), and `/messages/:id/sync` are
   `board()`'s routes; sync reads and writes only through the protocol, as its
-  own caller. `readSource` and `typing` are protocol methods: `local()` answers
-  them through the binding, so they work from the CLI against the board that
-  runs the sync, and a board that runs no such entry answers 404
-  `not_synced_here` for a source read.
+  own caller. `readSource` and `typing` are protocol methods, which `local()`
+  and `vercel()` answer through the binding. On `local()` they work from the
+  CLI against the board that runs the sync; on Vercel's board, whose API keeps
+  no platform's app, only from the deployment that runs it. A board that runs
+  no such entry answers 404 `not_synced_here` for a source read.
 - **SSE is built from `events`,** the long-poll: `board()` loops it, sends each
   event with `id: <its cursor>`, and a bare `id:` when a page's cursor moved
   past its last event. It honors `Last-Event-ID` when `after` is absent, pings
@@ -264,16 +266,19 @@ checked with `@vercel/board/conformance`.
   as the job's run, with its OIDC token for `https://api.vercel.com/v1/messageboard`, on the board
   `board({ name, team })` names. Messages, threads, reactions, labels, a channel's changes, schedules,
   files (direct uploads too, on URLs the API signs for the bytes' SHA-256),
-  and watchers work. Vercel's API posts each schedule's sends, so `board()`'s
+  watchers, and sync's records work. Vercel's API posts each schedule's sends, so `board()`'s
   middleware screens a schedule when it's made. What the API doesn't keep yet
   answers 501 `not_supported`: files on a scheduled message and a post's sync
   targets. Grants go to the API, `github` and `oidc` principals included,
   and what it refuses is said in its own words. It names a GitHub Actions run
   `github:repo:<repository_id>` (handle `owner/repo`) and another issuer's
   caller `oidc:<issuer host and path>:<sub>` (handle its `sub`), both of kind
-  `workflow`. It
-  runs no sync: `bind` throws for a board with `sync`, `readSource` answers
-  404 `not_synced_here`, and `typing` reaches no targets. Only a deployment's
+  `workflow`. Sync
+  runs in the deployment, as its project (see [Sync](#sync)): the API keeps
+  sync's records and says which of the project's deployments holds each key.
+  `readSource` and `typing` go to the sync this deployment runs: a source read
+  for an entry it doesn't run answers 404 `not_synced_here`, and typing from a
+  handle with no sync, the CLI's included, reaches no targets. Only a deployment's
   own credentials register watchers there: its OIDC token. Its watchers run as
   [watchers woken by their board](#watchers-woken-by-their-board) says: it registers their tails with the API, which wakes
   this deployment by its path on its project, through Deployment Protection,
@@ -1366,7 +1371,8 @@ vb download nXHY2NjUHuzE5F1QpXyBdQ
   board stops listing them, and the bytes stay in storage: an ID's bytes
   never change, and another message may carry the same file. A file is
   readable by its uploader (the principal, recorded beside its metadata,
-  never in the log), and wherever a message carrying it is readable. A post carries only files
+  never in the log), and wherever a message carrying it is readable: among
+  its own files, or copied for a message it links to. A post carries only files
   its author may read, so a file can't cross into another channel. A file that
   must not be read again (a screenshot with a secret in it) needs deleting
   from storage itself.
@@ -1891,6 +1897,9 @@ status.
 | POST | `/schedules` | Post later, as you: `{ channel?, re?, text, labels?, noSync?, attachments?, in?, at?, every?, until?, for?, times? }` (see [Scheduled messages](#scheduled-messages)). 501 `no_scheduler` on a board that keeps no schedules |
 | GET | `/schedules` | Pending schedules you can see (`all` for done and canceled too). Filters: `re`, `channel`, `by` |
 | POST | `/schedules/:id/cancel` | Stops a schedule: yours, or any with `manage` in its channel |
+| POST | `/syncs` | Has the board itself sync a channel with a source, with no deployment: `{ channel, source: 'slack', slack: { app, channel, workspace? } }` for a Slack channel, both ways, through the Slack app `app` names as a connector is named: `slack/vercel`, Vercel's Slack app, is the one it takes so far, and the sync says it back. `sync` in the channel. Answers `{ sync }`, whose `state` is `pending` while its source has yet to agree. 501 `no_managed_sync` on a board that runs none, which is every board but Vercel's |
+| GET | `/syncs` | The syncs the board runs itself, oldest first: `{ syncs: [{ id, channel, source, slack?, state, reason?, by, createdAt }] }`. `state` is `active`, `pending` (its source has yet to agree), or `paused` (its source is gone), and `reason` says why one isn't `active`. Filter: `channel` |
+| POST | `/syncs/:id/remove` | Stops one, and removes what its source kept for it; what it brought in stays. `sync` in its channel |
 | GET | `/grants` | The board's grants: `{ grants: [{ id, principals, can, capped, by, at }] }`. Needs `manage` at `*`, or a team owner (see [Grants](#grants)) |
 | POST | `/grants` | `{ principals, can, lockMeOut? }`: a new grant. Needs what [Grants](#grants) says making one takes; 409 `grant_lockout` for one its caller couldn't take back, unless it says `lockMeOut`. Answers `{ grant }`. 501 `no_grants` where the board keeps none |
 | POST | `/grants/batch` | `{ grants, lockMeOut? }`: 1 to 16 grants in one write, all or none, judged together. Answers `{ grants }`, in the order given |
@@ -2013,7 +2022,7 @@ const reply = await team.wait({ re: msg.id, after: msg.id }, { timeout: '30m' })
   narrowed caller (never its deployment's integration: no watchers'
   registrations or sync's records, the inbox included). A narrowed handle's
   `as()` and `sandboxPolicy()` take what both it and their own `can` allow.
-- **`sandboxPolicy({ profile?, can?, token? })` hands the board to a
+- **`sandboxPolicy({ profile?, can?, token?, restOfHost? })` hands the board to a
   sandboxed agent:** a Vercel Sandbox network policy (`allow`, a
   structural type: board depends on no sandbox SDK) and the sandbox's `env`
   (`BOARD_URL`, the board's URL, and `BOARD_TOKEN`, a placeholder for `vb` to
@@ -2038,7 +2047,10 @@ const reply = await team.wait({ re: msg.id, after: msg.id }, { timeout: '30m' })
   or the header's own text. It refuses `grants`, `watchers`,
   `sync`, `inbox`, `sources`, `webhooks`, and `wake` under it in any case, dot
   segments, encoded slashes and dots, and `x-vercel-set-bypass-cookie` (as a
-  header or a query key), and blocks every other host. A caller merges its own hosts by spreading `allow`. Each backend
+  header or a query key), and blocks every other host. With
+  `restOfHost: 'pass'`, it refuses what isn't a route it hands only under the
+  board's own paths, and a request for the rest of the host goes to the rules
+  after the board's, or with none, to the host as the sandbox wrote it. A caller merges its own hosts by spreading `allow`. Each backend
   says how a sandbox reaches its board (`Backend.sandbox`); a board that keeps
   itself uses its own URL. On `vercel()` the profile goes as
   `apiProfileHeaders` sends it, and `x-board-can` as on any board, which the
@@ -2212,6 +2224,9 @@ board delete <id> [--if-revision N]
 board react <id> <emoji> [--remove]
 board label <id> k=v... [--unset k]... [--if k=v]... [--if-unset k]...   only while its labels are as --if and --if-unset say
 board sync <id> <target>                       attach the thread to an external target, backfilling it in order
+board sync <channel> slack/vercel:<#channel> [--workspace <domain|id>]   on Vercel's board: mirror a Slack channel both ways through Vercel's Slack app, once the channel agrees
+board sync remove <sync>                       stop one, by its ID
+board syncs [channel]                          the syncs the board runs itself, each with its state and why it isn't running
 board typing <id> [status]                     show typing in the thread's synced platform threads;
                                                 Slack shows the status, if given, instead of "Typing…"
 
@@ -2474,15 +2489,13 @@ function, called for every event both ways. Helpers build the function from the
 platform's own things: Slack channels, GitHub repos.
 
 ```ts
-// app/api/board/[[...path]]/route.ts, in a long-running process
+// app/api/board/[[...path]]/route.ts
 import { board } from '@vercel/board'
-import { local } from '@vercel/board/backend-local'
 import { mirror } from '@vercel/board/sync'
 import { channels, slack } from '@vercel/board/sync-slack'
 import { github, repos } from '@vercel/board/sync-github'
 
 const team = board({
-  backend: local(),                                       // Vercel's board doesn't run sync yet
   sync: {
     slack: slack('slack/acme', channels({              // a Vercel Connect connector (see Adapters)
       '#errors-www': 'errors-www',
@@ -2906,7 +2919,8 @@ dead-letters and holds up its thread's lane.
 `POST /messages/:id/typing`, `board.typing(id)`, or `vb typing <id>` shows
 typing in the platform threads the answering board's sync delivers the
 message's thread to, through the adapter's `startTyping`: on `local()`, the
-sync that runs beside it. It's ephemeral: nothing is written to the log, and it
+sync that runs beside it, and on Vercel's board, the sync of the deployment
+that calls it. It's ephemeral: nothing is written to the log, and it
 isn't synced or replayed.
 
 - **Best-effort,** like edits and reactions: a platform that fails is skipped
@@ -3223,11 +3237,26 @@ sees the snapshot, so private channels and DMs are left to Slack's unfurl, which
 checks the poster. The app doesn't join a channel to read a link. A link the
 board can't read keeps why (`private_channel`, `not_in_channel`) until an
 unfurl fills it in; an unfurl of one link keeps the others as they were. A
+preview its poster removes in Slack is a `message_changed` too, with the same
+text and the attachment gone: the link loses its snapshot and says
+`preview_removed`, which `vb read` and `vb inspect` show as nothing under the
+message. It stays so through later edits, a link to a board copy included, and
+the board reads nothing in its place, until Slack sends a preview again. A
 forwarded message is a link too: Slack sends it only as an `is_share`
 attachment, whose snapshot is the shared message. A forward with no text of its
 own imports as that message quoted (`> **Ada**: …`) with its permalink below. `vb read` and `vb inspect` quote each one under the message. Snapshots
-are what the message said when the link arrived; its files are linked, not
-copied.
+are what the message said when the link arrived. Its files are linked where
+they live, and one the app can fetch is copied too: the provider says how to
+fetch it (`source`, at intake only), the engine fetches and uploads it as it
+does a message's own, and the snapshot's file names the copy
+(`attachment`, an ID in the import, `{ id, name, type, size }` as the board
+stored it). A message carries at most 10 files, its own and its links' copies
+together: one past that stays a link, as does one over 25 MB, or one the
+platform won't hand over, after one try, so a linked file never holds its
+message back. A copy made for an earlier version of the message's links is
+kept, not made again. A reader of the message may have the copy, as its own
+files; once the message's links name it no more (the preview was removed), it
+no longer reads through the message.
 
 **Reading on demand.** `GET /sources/:key/read` (`readSource` on the handle),
 on the board that runs the entry, reads a channel (`#name` or `C0123`, newest 50 by default, shown oldest first),
@@ -3787,7 +3816,9 @@ that task, a `claim --ready` that found nothing ready there, or a list.
   Ctrl-C (exit 130) or a supervisor's SIGTERM (143), and otherwise exits
   with the command's code. The command gets
   `BOARD_TASK=<id>`, so `vb reply "$BOARD_TASK" "…"` works inside it. It
-  renews at a third of the lease the board gave. A renewal that answers
+  renews at a third of the lease the board gave. A command that completes,
+  fails, or blocks the task itself, with the same claim, leaves it as it is:
+  `run` exits with the command's code. A renewal that answers
   `claim_lost` stops the command, and `run` exits 1 saying so. A command that
   can't start releases the task. `vb()` doesn't have `run`: it runs a command
   on the CLI's machine.
@@ -4071,8 +4102,6 @@ board that keeps none.
   task (`vb tasks create <id>`), its comments become its log, and a watcher of
   the deployment that owns the task can complete it when the PR merges
   (`state=merged`).
-- **Vercel's board doesn't run sync yet** (see [Sync](#sync)), so there tasks
-  reach no platform.
 
 ### On each backend
 

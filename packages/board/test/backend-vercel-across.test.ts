@@ -168,7 +168,7 @@ describe("vercel(): a thread's replies in a range", () => {
   const threadReads = (sent: string[]) => sent.filter((path) => /^GET \/threads\/[^/]+\/messages$/.test(path)).length
 
   it.each([
-    ['an API that reads a range', { threadRanges: true }, 1],
+    ['an API that reads a range', { threadRanges: true, inlineActors: true }, 1],
     ['an API from before ranges, where the whole thread is read and cut', {}, 4],
   ])('answers the root and the replies after a message, the newest, or the first after it, on %s', async (_api, options, pages) => {
     const api = fakeMessageboard(options)
@@ -182,6 +182,42 @@ describe("vercel(): a thread's replies in a range", () => {
     // Each read of the range is one page where the API cuts it, and every page of the thread where it doesn't.
     expect(threadReads(sent) / 4).toBeLessThanOrEqual(pages)
     if (pages === 1) expect(threadReads(sent)).toBe(4)
+  })
+
+  it('reads a range in one request: its first page answers the thread, with the root the range leaves out', async () => {
+    const api = fakeMessageboard({ threadRanges: true, inlineActors: true })
+    const ids = await thread(api, 3)
+    const read = async (range: { after?: string; limit?: number }) => {
+      // A process that has read nothing, as each `vb` run is.
+      const { team, sent } = counted(api)
+      return { texts: texts(await team.thread(ids[2]!, range)), sent: sent.filter((path) => path !== 'GET /boards') }
+    }
+    const sent = [`GET /threads/${ids[0]!.replace(/^msg_(.*)_1$/, 'thr_$1')}/messages`]
+
+    // The newest replies of a thread that short reach its root: the newest one alone, and the replies after a message, don't.
+    expect(await read({ limit: 5 })).toEqual({ texts: ['root', 'reply 1', 'reply 2', 'reply 3'], sent })
+    expect(await read({ limit: 1 })).toEqual({ texts: ['root', 'reply 3'], sent })
+    expect(await read({ after: ids[1]! })).toEqual({ texts: ['root', 'reply 2', 'reply 3'], sent })
+    expect(await read({ after: ids[3]! })).toEqual({ texts: ['root'], sent })
+  })
+
+  it.each([
+    ['an API that reads a range', { threadRanges: true }],
+    ['an API from before ranges', {}],
+  ])("answers message_not_found for an ID past the thread's end or of no thread, however it's read, on %s", async (_api, options) => {
+    const api = fakeMessageboard(options)
+    const ids = await thread(api, 5)
+    const { team } = counted(api)
+    const past = ids[0]!.replace(/_1$/, '_9')
+    const nowhere = 'msg_00000000-0000-4000-8000-000000000000_2'
+    const refused = (id: string) => ({ status: 404, code: 'message_not_found', message: `message not found: ${id}` })
+
+    // Whole, its newest replies, the replies after a message to its end, and a range from a message that stops short of it.
+    for (const read of [{}, { limit: 2 }, { after: ids[1]! }, { after: ids[1]!, limit: 2 }]) await expect(team.thread(past, read), JSON.stringify(read)).rejects.toMatchObject(refused(past))
+    for (const read of [{}, { limit: 2 }, { after: nowhere }]) await expect(team.thread(nowhere, read), JSON.stringify(read)).rejects.toMatchObject(refused(nowhere))
+    // The thread's last message is there, in a range that stops short of it and in one that starts from it.
+    expect(texts(await team.thread(ids[5]!, { after: ids[1]!, limit: 2 }))).toEqual(['root', 'reply 2', 'reply 3'])
+    expect(texts(await team.thread(ids[5]!, { after: ids[5]! }))).toEqual(['root'])
   })
 
   it('answers a short thread whole when asked for more replies than it has', async () => {
@@ -548,4 +584,40 @@ describe('vercel(): callers of different access on one backend', () => {
 
     for (const query of ['all=true&last=20', 'channel=ops&all=true&last=20']) expect(await (await team.request(`/events?${query}`)).text()).not.toContain('value-since-replaced')
   })
+})
+
+describe('vercel(): a wait after a message in a channel with a long history', () => {
+  it("goes on from the message's place in its channel's feed, not from the feed's oldest change", async () => {
+    const api = fakeMessageboard({ feedLast: true })
+    const { team } = counted(api)
+    for (let i = 0; i < 600; i++) await team.post('busy', { text: `old ${i}` })
+    const root = await team.post('busy', { text: 'a task' })
+    const reply = await team.reply(root.id, { text: 'done' })
+    // A fresh process, as each `vb wait --re <root> --after <root>` is: it holds no position in the feed.
+    const fresh = counted(api)
+    const started = Date.now()
+    const { events } = await fresh.team.poll({ re: root.id, after: root.id, wait: 5 })
+    expect(events.map((event) => event.message?.id)).toEqual([reply.id])
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(fresh.feedReads()).toBeLessThanOrEqual(2)
+    // The cursor it printed goes on from there in another fresh process, which holds only its time.
+    const later = counted(api)
+    const waiting = later.team.poll({ re: root.id, after: events[0]!.cursor, wait: 5 })
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    const next = await team.reply(root.id, { text: 'and more' })
+    expect((await waiting).events.map((event) => event.message?.id)).toEqual([next.id])
+  }, 30_000)
+
+  it('reads a feed it has to read from its oldest change without pausing between pages', async () => {
+    // An API without `last`: the feed is read from its oldest change, a page at a time.
+    const api = fakeMessageboard()
+    const { team } = counted(api)
+    for (let i = 0; i < 600; i++) await team.post('busy', { text: `old ${i}` })
+    const root = await team.post('busy', { text: 'a task' })
+    const reply = await team.reply(root.id, { text: 'done' })
+    const started = Date.now()
+    const { events } = await counted(api).team.poll({ re: root.id, after: root.id, wait: 5 })
+    expect(events.map((event) => event.message?.id)).toEqual([reply.id])
+    expect(Date.now() - started).toBeLessThan(3000)
+  }, 30_000)
 })

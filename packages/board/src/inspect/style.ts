@@ -88,11 +88,21 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
   gap: 8px;
 }
 /* Which board this is: its name, and where it is under it. */
-.brand .which { display: grid; min-width: 0; line-height: 1.3; }
+.brand .which { flex: 1; display: grid; min-width: 0; line-height: 1.3; }
+.brand-tools { flex-shrink: 0; display: flex; }
 .brand .name, .brand .at { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brand .at { color: var(--faint); font-size: 11px; font-weight: 400; }
 .sidebar h2 { display: flex; align-items: center; justify-content: space-between; height: 18px; margin: 16px 8px 4px; font-size: 11px; font-weight: 500; color: var(--faint); }
 .sidebar h2 .tool { min-width: 20px; height: 20px; margin-right: -6px; padding: 0; color: var(--faint); }
+/* A group of channels, under the start of their paths: its name folds what's under it. A group under another is a step in, and closer to what it's under than to the group after. */
+.sidebar .group .group { margin-left: 12px; }
+.sidebar .group .group > h2 { margin-top: 8px; }
+.group-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; height: 18px; text-align: left; }
+button.group-name:hover, .group-name.unread, .group-name[data-here] { color: var(--bright); }
+.group-name .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.group-name svg { flex-shrink: 0; }
+/* Folded, it says at its end what its rows would, where they say it. */
+.sidebar h2 .count, .sidebar h2 .dot { flex-shrink: 0; margin-left: 6px; }
 .sidebar .item.settings { gap: 8px; color: var(--faint); font-size: 12px; }
 .sidebar .item.settings:hover, .sidebar .item.settings[aria-current='page'] { color: var(--bright); }
 .new-channel { display: flex; align-items: center; gap: 2px; margin: 2px 0 4px; }
@@ -113,7 +123,7 @@ a:focus-visible, button:focus-visible, [role='separator']:focus-visible { outlin
 .sidebar .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .whoami-wrap { padding-top: 2px; }
 .whoami { width: 100%; display: flex; align-items: center; gap: 6px; padding: 6px 8px; color: var(--muted); font-size: 11px; text-align: left; }
-.whoami:hover, .whoami[data-popup-open] { background: var(--shade); color: var(--bright); }
+.whoami:hover, .whoami[data-open] { background: var(--shade); color: var(--bright); }
 .whoami .as { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .whoami.naming { flex-direction: column; align-items: stretch; }
 .whoami.naming .send { align-self: flex-end; }
@@ -329,13 +339,14 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
   color: var(--muted);
   font-size: 13px;
 }
-.tool:hover, .tool[data-popup-open] { background: var(--shade); color: var(--bright); }
+.tool:hover, .tool[data-open] { background: var(--shade); color: var(--bright); }
 .tool.on { color: var(--accent); }
 .tool .count, .tool .tool-label { font-size: 11px; }
 
 /* --- menus and popovers: square, a dim edge, an offset dot shadow --- */
-.positioner { z-index: 50; outline: none; }
-.frame { position: relative; isolation: isolate; }
+/* The popup itself is the frame: the box is inside it, the dots behind it, and nothing of its own shows,
+   not even the browser's border, padding, and background for a [popover]. */
+.popup { isolation: isolate; overflow: visible; outline: none; border: 0; padding: 0; background: none; color: inherit; }
 .dots {
   position: absolute;
   left: 6px;
@@ -451,7 +462,7 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
 .acts { display: flex; flex-wrap: wrap; gap: 4px; }
 .acts .act[aria-haspopup] { padding: 0 7px; }
 .act { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; background: var(--shade); color: var(--dim); font-size: 12px; white-space: nowrap; }
-.act:hover, .act[data-popup-open] { background: var(--shade-hover); color: var(--bright); }
+.act:hover, .act[data-open] { background: var(--shade-hover); color: var(--bright); }
 .act.primary, .act.primary:hover { background: var(--accent); color: var(--label); }
 .act.danger { color: var(--red); }
 /* A row's own control: there when you're on the row, and it says what it is only when you reach for it. */
@@ -630,6 +641,20 @@ button.file:hover { background: var(--shade-hover); color: var(--bright); }
   .composer-footer .hint { display: none; }
   .composer-footer .send { margin-left: auto; }
 }
+
+/* --- going somewhere by name: a field over the page, and what it finds under it --- */
+.jump-backdrop { position: fixed; inset: 0; z-index: 70; background: var(--accent-transparent); }
+.jump { position: fixed; inset: 14vh auto auto 50%; z-index: 71; width: min(560px, calc(100vw - 32px)); margin: 0; transform: translateX(-50%); }
+.jump::backdrop { background: none; }
+.jump > [data-slot='command'] { display: flex; flex-direction: column; max-height: 70vh; border: 1px solid var(--dim); background: var(--bg); color: var(--muted); }
+.jump-field { flex-shrink: 0; width: 100%; height: 42px; padding: 0 14px; border: 0; border-bottom: 1px solid var(--hairline); outline: 0; background: none; font-size: 14px; }
+.jump-field::placeholder { color: var(--faint); }
+.jump-list { min-height: 0; padding: 6px; overflow-y: auto; }
+.jump .item .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* What says nothing was found is there all along, for a screen reader to hear it: it takes no room until it says so. */
+.jump .empty-item:empty { padding: 0; }
+.jump .empty-item:not(:empty) { padding: 12px 14px; }
+.jump .item svg, .jump-view { flex-shrink: 0; width: 13px; color: var(--faint); }
 
 .toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 60; }
 .toast { max-width: 420px; padding: 8px 12px; border: 1px solid var(--dim); background: var(--bg); color: var(--bright); }

@@ -22,7 +22,7 @@ import {
   SentTaskNote,
   TaskState,
 } from '../contract/schemas.ts'
-import { ExternalAuthor, ExternalEvent, ExternalTarget, Link as LinkSchema, LINKS_PER_MESSAGE_MAX, MENTIONED_PER_MESSAGE_MAX, Origin } from '../contract/external.ts'
+import { ExternalAuthor, ExternalEvent, ExternalTarget, Link as LinkSchema, LinkFile, LinkSnapshot, LINKS_PER_MESSAGE_MAX, MENTIONED_PER_MESSAGE_MAX, Origin } from '../contract/external.ts'
 import type { BoardEvent } from '../contract/events.ts'
 import type { Link } from '../contract/external.ts'
 import type { Actor, Channel, ExternalCopy, Message, Task } from '../contract/folds.ts'
@@ -241,6 +241,41 @@ export const SchedulesQuery = z.object({
   by: z.string().optional(),
   /** Include done and canceled schedules. */
   all: flag.optional(),
+})
+
+/**
+ * The sources a board that runs syncs itself brings in: `slack`, a Slack channel mirrored both
+ * ways through Vercel's Slack app.
+ */
+export const MANAGED_SYNC_SOURCES = ['slack'] as const
+
+/**
+ * A sync the board runs itself: one source into one channel, with no deployment of yours.
+ *
+ * A `slack` sync names the Slack app it mirrors through and the Slack channel it mirrors: `slack`,
+ * with the `app` as a connector is named (`slack/vercel` is Vercel's Slack app, the one the board
+ * takes so far), the `channel`'s name or ID, and the `workspace`'s domain or ID for a team with
+ * more than one. It is `pending` until someone in that channel agrees.
+ */
+export const ManagedSyncBody = z
+  .object({
+    channel: ChannelPath,
+    source: z.enum(MANAGED_SYNC_SOURCES),
+    slack: z
+      .object({
+        // Any app's name is sent on: which ones the board mirrors through is the board's to say.
+        app: z.string().max(100).regex(/^slack\/[^\s/:]+$/, 'name the Slack app as a connector is named: slack/vercel'),
+        channel: z.string().min(1).max(100),
+        workspace: z.string().min(1).max(100).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+
+export const ManagedSyncsQuery = z.object({
+  /** One channel's syncs. */
+  channel: z.string().optional(),
 })
 
 /** A channel, or with a trailing `/` it and every channel under it: `work`, `work/`. As long as a grant's pattern for either. */
@@ -620,8 +655,11 @@ const SyncKey = z.string().min(1).max(64)
 /** A platform message an import changes, by its platform thread and ID; without a message, the root of the board thread the platform thread belongs to. */
 const ImportOrigin = z.object({ thread: ExternalTarget, message: z.string().min(1).max(300).optional() })
 
-/** A link as an import carries it: a board message it names is a ref. */
-const ImportLink = LinkSchema.extend({ message: Ref.nullable() })
+/** A link as an import carries it: a board message it names is a ref, and a file the importer copied is its attachment's ID, as a post's files are. */
+const ImportLink = LinkSchema.extend({
+  message: Ref.nullable(),
+  snapshot: LinkSnapshot.extend({ files: z.array(LinkFile.extend({ attachment: AttachmentId.optional() })).max(20) }).nullable(),
+})
 
 /**
  * A platform user, as sync names them to the board. Their avatar shows wherever they do, so one
@@ -854,6 +892,8 @@ export type PostInput = z.input<typeof PostBody>
 export type ScheduleInput = z.input<typeof ScheduleBody>
 export type ScheduleBodyOutput = z.output<typeof ScheduleBody>
 export type SchedulesQueryInput = z.input<typeof SchedulesQuery>
+export type ManagedSyncInput = z.input<typeof ManagedSyncBody>
+export type ManagedSyncsQueryInput = z.input<typeof ManagedSyncsQuery>
 /** A principal as `createGrant` and `updateGrant` take it. */
 /**
  * A principal as a handle takes it. A project's environments, and every project's, are production
@@ -877,6 +917,30 @@ export type UpdateGrantInput = { add?: readonly PrincipalInput[]; remove?: reado
 /** What `createSchema` takes: a version's name, its number, and its JSON Schema. */
 export type SchemaInput = z.input<typeof SchemaBody>
 export type SchedulesQueryOutput = z.output<typeof SchedulesQuery>
+
+/** A sync the board runs itself, as its board's people read it. */
+export type ManagedSyncView = {
+  id: string
+  channel: string
+  source: string
+  /**
+   * The Slack app a `slack` sync mirrors through, as a connector is named (`slack/vercel` is
+   * Vercel's Slack app), the Slack channel it mirrors, by ID, and that channel's name when the
+   * sync was made: a rename in Slack leaves it behind.
+   */
+  slack?: { app: string; workspace: string; channel: string; name?: string }
+  /**
+   * `active` while it runs. `pending` until its source agrees to it, as a Slack channel must, and
+   * `paused` once its source is gone, as a Slack channel Vercel's Slack app can no longer reach
+   * is: nothing syncs in either.
+   */
+  state: 'pending' | 'active' | 'paused'
+  /** Why one that isn't `active` isn't, in the board's words. */
+  reason?: string
+  /** The actor that made it. */
+  by: string
+  createdAt: string
+}
 
 /** A scheduled message. It posts as `by`, its creator; each message it posts carries `schedule: { id, n }`. */
 export type ScheduleView = {
@@ -1373,6 +1437,12 @@ export const routes = {
   schedules: { method: 'GET', path: '/schedules', query: SchedulesQuery },
   /** Its creator, or manage in its channel, may cancel a schedule. Canceling one that's done is a no-op. */
   cancelSchedule: { method: 'POST', path: '/schedules/:id/cancel' },
+  /** Brings a source's events into a channel, run by the board itself: `sync` where they land. Only a board that runs syncs takes one. */
+  createSync: { method: 'POST', path: '/syncs', body: ManagedSyncBody },
+  /** The syncs the board runs itself, oldest first. */
+  syncs: { method: 'GET', path: '/syncs', query: ManagedSyncsQuery },
+  /** Removes one, and what its source keeps for it: `sync` where its events land. What it brought in stays. */
+  removeSync: { method: 'POST', path: '/syncs/:id/remove' },
   /** Tasks, oldest first: open ones unless `state` says otherwise. */
   tasks: { method: 'GET', path: '/tasks', query: TasksQuery },
   /** Starts a thread as a task (`post` there, and `label` for its labels), or makes the thread `re` roots one (`label` there). */

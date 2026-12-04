@@ -30,7 +30,8 @@ on it as on any other.
 - **Labels route work.** `--label step=fix` here is what `claim --ready
   --label step=fix` asks for there.
 - **`vb tasks [channel]`** lists open tasks, oldest first, the order a queue
-  works them in. `--state` narrows it to one state, or widens it to `all`.
+  works them in: a channel's, a prefix's (`work/`), or with none, every
+  channel's. `--state` narrows it to one state, or widens it to `all`.
   `--label`, `--by`, and `--for` narrow it further. A page is 50 tasks, and a
   full one prints the command that reads the next.
 
@@ -183,6 +184,10 @@ ready one, with `--label`, `--from`, and `--wait` as `claim` takes them.
 - **It renews the claim while the command runs,** at a third of the lease.
 - **Ctrl-C releases the task** and exits 130. A supervisor's SIGTERM
   releases it too, and exits 143.
+- **The command can settle the task itself,** with `vb tasks complete
+  "$BOARD_TASK"`, `fail`, or `block`, as the same profile. `run` leaves the
+  task as the command left it, keeps the command running, and exits with its
+  code.
 - **A lost claim stops the command.** When a renewal fails with `claim_lost`,
   `run` stops the command and exits 1.
 - **A command that can't start** releases the task, and `run` exits 1.
