@@ -891,8 +891,10 @@ function doing(): string {
       return message ? `reply to ${ref(a)}` : `post to ${a ?? 'a channel'}`
     case 'reply':
       return `reply to ${ref(a)}`
-    case 'edit':
     case 'delete':
+      if (flags.board !== undefined) return `delete board ${flags.board}`
+      return `delete ${ref(a)}`
+    case 'edit':
     case 'label':
       return `${command} ${ref(a)}`
     case 'react':
@@ -916,8 +918,6 @@ function doing(): string {
       return "list the team's boards"
     case 'rename':
       return `rename board ${a ?? ''}`.trimEnd()
-    case 'destroy':
-      return `delete board ${a ?? ''}`.trimEnd()
     case 'tasks': {
       if (a === undefined || !TASK_VERBS.has(a)) return a === undefined ? 'list tasks' : `list tasks in ${a}`
       const one = b === undefined ? 'a task' : `task ${ref(b)}`
@@ -959,6 +959,7 @@ const ON_MESSAGE = new Set(['reply', 'edit', 'delete', 'react', 'label', 'typing
 function missing(): string | undefined {
   const { command = '', args } = current
   const [a, b] = args
+  if (command === 'delete' && flags.board !== undefined) return `board ${flags.board}`
   if (a === undefined) return undefined
   if (command === 'read' && /^https?:\/\//i.test(a)) return "that link's message on this board"
   if (command === 'sync' && a === 'remove') return b === undefined ? undefined : `sync ${b}`
@@ -971,7 +972,7 @@ function missing(): string | undefined {
   if (command === 'grants' && (a === 'revoke' || a === 'update') && b !== undefined) return `grant ${b}`
   if (command === 'schemas' && a === 'inspect' && b !== undefined) return `schema ${b}`
   if (command === 'download') return `attachment ${a}`
-  if (command === 'rename' || command === 'destroy') return `board ${a}`
+  if (command === 'rename') return `board ${a}`
   return undefined
 }
 
@@ -1322,7 +1323,7 @@ function connection(url: string | undefined = flags.url, options: { token?: stri
 }
 
 /**
- * The team's boards, in Vercel's API, for `list`, `rename`, and `destroy`: `--scope`'s team, the one `--url` or `BOARD_URL` names when
+ * The team's boards, in Vercel's API, for `list`, `rename`, and `delete --board`: `--scope`'s team, the one `--url` or `BOARD_URL` names when
  * it's a team's board there, or the one the environment finds. A board of its own (`vb serve`, a
  * deployment's) is one board, with no team's to list.
  */
@@ -1332,7 +1333,7 @@ function teamBoards(command: string) {
     throw usage(
       command === 'list'
         ? `list lists every board of the team, and --${flags.name !== undefined ? 'name' : 'ensure'} picks one: leave it out.`
-        : `${command} names its board as its first argument, and --${flags.name !== undefined ? 'name' : 'ensure'} picks one too: leave it out.`,
+        : `${command} names its board itself, and --${flags.name !== undefined ? 'name' : 'ensure'} picks one too: leave it out.`,
       { reason: 'conflicting_options' },
     )
   let team = flags.scope ?? flags.team
@@ -1630,16 +1631,6 @@ async function run(command: string | undefined, args: string[]): Promise<number>
       const board = await teamBoards('rename').renameBoard(given, name)
       if (flags.json) return result({ board }), 0
       out(`${board.name}  ${board.id}`)
-      return 0
-    }
-
-    case 'destroy': {
-      const [given, extra] = args
-      if (given === undefined) throw usage('destroy takes the board to delete: destroy <board>.', { reason: 'missing_arguments' })
-      if (extra !== undefined) throw usage(`destroy takes one board: ${extra} is one too many.`)
-      const deleted = await teamBoards('destroy').deleteBoard(given)
-      if (flags.json) return result(deleted), 0
-      out(`deleted ${deleted.name}  ${deleted.boardId}`)
       return 0
     }
 
@@ -2049,6 +2040,22 @@ async function run(command: string | undefined, args: string[]): Promise<number>
     }
 
     case 'delete': {
+      if (flags.board !== undefined || flags['confirm-name'] !== undefined) {
+        const given = flags.board
+        if (given === undefined) throw usage('--confirm-name approves deleting the board --board names: pass --board too.', { reason: 'missing_arguments' })
+        if (args[0] !== undefined) throw usage(`delete --board deletes a board, and ${args[0]} names a message: pass one of them.`, { reason: 'conflicting_options' })
+        if (flags['if-revision'] !== undefined) throw usage('--if-revision is for a message: a board has none.', { reason: 'conflicting_options' })
+        // Nothing to undo it with but Vercel support, so it takes its name twice, as `vercel project delete` does.
+        if (flags['confirm-name'] !== given)
+          throw usage(`Deleting board ${given} deletes every channel and message on it: approve it with --confirm-name ${given}.`, {
+            reason: 'confirmation_required',
+            next: [{ instruction: 'Once a person approves, delete it', argv: rerunWithout(['--confirm-name'], '--confirm-name', given) }],
+          })
+        const deleted = await teamBoards('delete --board').deleteBoard(given)
+        if (flags.json) return result(deleted), 0
+        out(`deleted ${deleted.name}  ${deleted.boardId}`)
+        return 0
+      }
       const id = messageId(args[0])
       await client().delete(id, ifRevision())
       printDone(id, 'deleted')

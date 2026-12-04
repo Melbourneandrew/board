@@ -2210,7 +2210,7 @@ board hooks uninstall [agent]...               remove an earlier board's turn-en
 
 board list                                     the team's boards you can use, in Vercel's API, and which is its default
 board rename <board> <name>                    rename one of the team's boards in Vercel's API, by its name or ID
-board destroy <board>                          delete one of the team's boards in Vercel's API, with everything on it; not its default board
+board delete --board <board> --confirm-name <board>   delete one of the team's boards in Vercel's API, with everything on it; not its default board
 board channels [list]                          channels, grouped by path prefix
 board channels create <channel> [--private]    a channel, before anything posts to it; one that's there stays as it is. --private: closed to everyone but you
 board actors                                   actors and their handles

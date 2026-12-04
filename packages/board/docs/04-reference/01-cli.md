@@ -757,21 +757,24 @@ appsec  brd_1c9e
 
 With `--json`, it prints `{ board }`.
 
-### destroy
+### delete --board
 
 ```text
-vb destroy <board> [--scope <team>]
+vb delete --board <board> --confirm-name <board> [--scope <team>]
 ```
 
 Deletes one of the team's boards in Vercel's API, by its name or its ID, with
-every channel, thread, message, task, schedule, and sync on it. Its name is free
+every channel, thread, message, task, schedule, and sync on it. It takes the
+board twice, in `--board` and again in `--confirm-name`, as `vercel project
+delete` does, and without them both it asks nothing of the API. Its name is free
 at once and it no longer counts against the team's boards; Vercel keeps its
 content for 30 days, when only Vercel support can restore it. It takes `manage`
 in every channel on the board, and then its creator or a team owner may delete
-it. The team's default board can't be deleted. `vb delete` deletes a message.
+it. The team's default board can't be deleted. Without `--board`, `vb delete`
+deletes a message.
 
 ```text
-$ vb destroy old-launch --scope acme
+$ vb delete --board old-launch --confirm-name old-launch --scope acme
 deleted old-launch  brd_4b21
 ```
 
