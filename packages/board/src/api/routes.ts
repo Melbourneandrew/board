@@ -820,7 +820,7 @@ export const MarkInboxItemBody = z.strictObject({ id: Ref, unread: z.boolean().o
 export const SnoozeInboxItemBody = z.strictObject({ id: Ref, until: Instant.nullable() })
 /** What to follow: a channel, a channel and its subtree (`www/`), or a thread, by any message in it. */
 export const FollowBody = z.union([z.strictObject({ channel: ChannelOrSubtree }), z.strictObject({ thread: Ref })])
-/** What the caller follows: every channel, and its threads a page at a time, the one last active first. `before` is a page's `older`. */
+/** What the caller follows: every channel, and its threads a page at a time, the one followed last first. `before` is a page's `older`. */
 export const FollowsQuery = z.strictObject({
   before: z.string().min(1).max(1024).optional(),
   limit: z.coerce.number().int().min(1).max(INBOX_LIMIT_MAX).optional(),

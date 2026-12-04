@@ -87,19 +87,9 @@ const CROSS_TEAM = ['lets a project on another team in, in its environments', "g
 const TASKS_OWNED = 'lets a profile change only the tasks it made, and its principal all of them'
 const OWN_PROFILES = ['keeps a task assigned to a profile for that actor alone', "this handle's profiles are principals of their own, so none is its principal's actor"]
 /** The inbox checks, which a board's own code skips too: what a run posts is kept on the board, and reaches only a profile's inbox. */
-const INBOX = [
-  "puts a thread in the inbox of whoever it mentions, as one item however many of its messages do, and not in its writer's",
-  'follows a thread for whoever a message in it mentions, from that message on, until they unfollow it',
-  "adds what's written in a channel its reader follows, and in a thread its reader posted in, but nothing its reader wrote",
-  'keeps an item until its reader removes it: reading leaves it, what arrives next brings a removed one back, and after unfollowing only a mention does',
-  'adds a thread, or a reply by itself, by hand: each is an item of its own, and adding follows nothing',
-  'hides a snoozed item until something arrives in it, or its reader ends the snooze',
-  "lists an inbox by its threads' labels, a page at a time, the item that changed last first",
-  'says what changed in an inbox after a cursor: an item as it is now with what happened to it, an arrival whatever its reader did since, and one its reader removed',
-  "keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own",
-  "names an item by any message of its thread, and answers 404 for a message that names none, or that its reader can't read",
-]
-const NO_PROFILES = "this handle's profiles are principals of their own, and what this run posts is kept on the board, which reaches only a profile's inbox"
+/** The inbox checks a board's own handle skips: its profiles are principals of their own, and it sends no headers. */
+const INBOX_NAMED = "names an item by any message of its thread, and answers 404 for a message that names none, or that its reader can't read"
+const INBOX_APART = ["keeps a profile's inbox apart from its principal's", "this handle's profiles are principals of their own, so none has an inbox beside its principal's"]
 /** And one no run can check: shut out by a lock, it couldn't lift the lock after. */
 /** The check a run nothing locks out skips: the board's own code here, and a board's owner. */
 const NEVER_LOCKED_OUT = ["refuses a grant its maker couldn't take back, unless it says lockMeOut", "nothing locks this run out of a channel, so no grant it makes is a lockout: it owns the board, or it's the board's own code"]
@@ -205,7 +195,8 @@ describe('the conformance kit', () => {
     const team = testBoard({ scheduler: fakeQueue().scheduler })
     const report = await conformance(team)
     // The board's own code needs no grant to keep it in what it closes, and no proxy narrows it. Each
-    // of its profiles is a principal of its own there, so none is an actor a task of its own could be for.
+    // of its profiles is a principal of its own there, so none is an actor a task of its own could be for,
+    // and none has an inbox beside its principal's. The rest of the inbox checks run: another actor reads.
     expect(skipped(report)).toEqual([
       [NARROWED[0], NO_CAN],
       ...HEADERS.map((name) => [name, NO_HEADERS]),
@@ -213,7 +204,8 @@ describe('the conformance kit', () => {
       [TASKS_OWNED, NO_HEADERS],
       [NARROWED[1], NO_CAN],
       [NARROWED[2], NO_CAN],
-      ...INBOX.map((name) => [name, NO_PROFILES]),
+      INBOX_APART,
+      [INBOX_NAMED, NO_HEADERS],
       NO_ROLES,
       NO_APPS,
       ...GRANTS_NARROWED.map((name) => [name, NO_CAN]),

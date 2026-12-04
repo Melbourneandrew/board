@@ -604,8 +604,11 @@ something unread, the snoozed ones aside, whatever the page holds.
 | `label=board.task=blocked` | the items whose thread's root has the label. Repeated labels are combined with AND |
 | `limit`, `before` | 50 items by default, 500 at most. `before` takes a page's `older`, which is null on the last. A page may hold fewer than `limit`, even none, and not be the last |
 
-**What reaches an inbox.** A message does when it's posted, for each of these
-that holds, and its item's `reasons` says which:
+**What reaches an inbox.** A post writes nothing to anyone's inbox. Each
+request for an inbox first goes through what was posted since its reader's
+last one, and takes in what's theirs: a message is, for each of these that
+holds, and its item's `reasons` says which. A reader's first request goes back
+to the first message they wrote or that names them.
 
 | Reason | When |
 | --- | --- |
@@ -621,16 +624,17 @@ that holds, and its item's `reasons` says which:
 - **Posting in a thread follows it.** `POST /me/inbox/unfollow` is the way
   out, and posting again follows again.
 - **A mention always arrives,** in a thread the reader left too, and follows
-  its thread for them from that message on. One that doesn't reach them
-  follows nothing.
+  its thread for them from that message on. It reaches whoever reads the
+  inbox of the actor it names, whenever they first ask.
 - **Only a post arrives.** A reaction, a label, an edit, a delete, and a
   task's changes add nothing.
-- **A message kept on the board (`noSync`) reaches profiles only:** an actor
-  with a profile, and no principal's own inbox.
-- **An item shows only where its reader may read.** A message from a channel
-  its reader can't read when the board next answers them is left out for
-  good, and moves no cursor of theirs. What a caller can't read is 404
-  `message_not_found` to add, read, snooze, remove, or follow.
+- **A message kept on the board (`noSync`) arrives like any other.** `noSync`
+  keeps it off synced platforms, and says nothing of whose inbox it's for.
+- **An item shows only where its reader may read.** A message that's theirs,
+  from a channel the request can't read, is set aside: it's in no answer and
+  moves no cursor of theirs, and their first request that may read it takes
+  it in. What a caller can't read is 404 `message_not_found` to add, read,
+  snooze, remove, or follow.
 - **Platform users have no inbox.**
 
 A server that answers this protocol itself reads who a text mentions as a
@@ -658,10 +662,9 @@ thread's otherwise. A thread's first message is never an item by itself. One tha
 `not_in_inbox` to read or snooze, and `removed: false` to remove.
 
 `GET /me/inbox/follows` answers every channel the caller follows, then their
-threads, the one last active first: `{ channel }` or `{ thread }`, each with
-`by` (`asked`, `posted`, or `mentioned`) and `at`. `limit` and `before` page
-the threads: a page counts the ones posted in, and the ones only asked for or
-mentioned in come with the page they're active in.
+threads, the one followed last first: `{ channel }` or `{ thread }`, each with
+`by` (`asked`, `posted`, or `mentioned`) and `at`, which for a thread posted
+in is the caller's newest post there. `limit` and `before` page the threads.
 
 **Changes.** `GET /me/inbox/events` answers what changed after `after`, a
 `cursor` any inbox read answered, or from now. It's a long-poll with
@@ -694,11 +697,9 @@ A request narrowed with `x-board-can` has the inbox of the profile it writes
 as. With no `x-board-profile` it would be reading its principal's own, and
 every route here answers 403 `forbidden`.
 
-Errors: 404 `message_not_found` and `not_in_inbox`, 400 `too_many_follows`
-past what a board lets one reader follow (200 channels and subtrees, and 500
-threads asked for, on `local()`), 400 `invalid_cursor`, and 501 on a board
-that keeps no inboxes:
-`no_inbox`, or `not_supported` on a team's board in Vercel's API, for now.
+Errors: 404 `message_not_found` and `not_in_inbox`, 400 `invalid_cursor`, and
+501 on a board that keeps no inboxes: `no_inbox`, or `not_supported` on a
+team's board in Vercel's API, for now. Nothing limits what a reader follows.
 
 ### Grants
 

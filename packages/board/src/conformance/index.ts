@@ -160,8 +160,6 @@ type Context = {
   principals: Principals
   /** The board's own Vercel team, as its discovery names it. */
   team: string | null
-  /** The message the inbox checks' reader wrote, so the board has met it: the reader's own to delete when the run ends. */
-  inboxReader?: string
   /** Set once an inbox didn't have what it was waited for: the checks after it look once, so a board that keeps none right is told so without a wait for each. */
   inboxLate?: true
 }
@@ -449,22 +447,17 @@ async function soon(found: () => Promise<boolean>, what: string) {
 }
 
 /**
- * The inbox checks' reader: this run's credential as its profile `conformance`, an actor of its own
- * under the run's principal, whose inbox the run writes to. What the run posts is kept on the
- * board (`noSync`), which reaches a profile's inbox and no one else's, so the reader has to be one.
+ * The inbox checks' reader: this run's credential as its profile `conformance`, an actor of its
+ * own, whose inbox the run writes to. It has to be another actor than the run: nobody's own writes
+ * reach their own inbox.
  */
-async function inboxOf(ctx: Context): Promise<{ reader: Board; actor: string } | string> {
+async function inboxOf(ctx: Context): Promise<{ reader: Board; actor: string; principal: string } | string> {
   const reader = ctx.board.as('conformance')
   // A board that keeps no inboxes says so first, whatever this run writes as.
   await reader.inbox.items({ limit: 1 })
   const who = await reader.me()
-  if (who.principal !== ctx.me.principal) return "this handle's profiles are principals of their own, and what this run posts is kept on the board, which reaches only a profile's inbox"
   if (who.actor === ctx.me.actor) return 'this credential writes as one actor only, so no other actor can write to its inbox'
-  // A mention reaches an actor the board has met: the reader writes once, so it has, on a board where it never did.
-  if (!ctx.inboxReader) {
-    ctx.inboxReader = (await reader.post(ctx.channel, { text: 'conformance: the reader of its inbox checks', labels: ctx.labels, noSync: true })).id
-  }
-  return { reader, actor: who.actor }
+  return { reader, actor: who.actor, principal: who.principal }
 }
 
 /** A reader's item for a thread, among its inbox's newest. */
@@ -2081,20 +2074,20 @@ const CHECKS: Check[] = [
   },
   {
     group: 'inbox',
-    name: "keeps a profile's inbox apart from its principal's, and what's kept on the board out of a principal's own",
+    name: "keeps a profile's inbox apart from its principal's",
     run: async (ctx) => {
       const inbox = await inboxOf(ctx)
       if (typeof inbox === 'string') return inbox
-      const { reader, actor } = inbox
+      const { reader, actor, principal } = inbox
       if (ctx.me.actor !== ctx.me.principal) return "this run writes as a profile, so its inbox is no principal's own"
-      // The reader starts a thread, kept on the board, that mentions the run: a note, which reaches no principal's own inbox.
-      const root = await reader.post(ctx.channel, { text: `conformance: a note for @[${ctx.me.actor}]`, labels: ctx.labels, noSync: true })
+      if (principal !== ctx.me.principal) return "this handle's profiles are principals of their own, so none has an inbox beside its principal's"
+      // The reader starts a thread, and the run answers it there with a mention of the reader: the profile's, and nothing of its principal's.
+      const root = await reader.post(ctx.channel, { text: 'conformance: a thread of a profile', labels: ctx.labels, noSync: true })
       try {
         const mine = (await ctx.board.inbox.items({ limit: 1 })).cursor
-        await reply(ctx, root.id, `conformance: and one back for @[${actor}]`)
-        // The reply came after the note, so once it has arrived, the note has too, wherever it was going.
+        await reply(ctx, root.id, `conformance: one for @[${actor}]`)
         await arrives(ctx, reader, root.id, () => true, `#${root.id} should be in the inbox of the profile it mentions`)
-        check(!(await inboxItem(ctx.board, root.id)), "a message kept on the board shouldn't reach the inbox of an actor with no profile")
+        check(!(await inboxItem(ctx.board, root.id)), "what reaches a profile's inbox shouldn't be in its principal's")
         // The profile's inbox is its own: what reached it is no change in its principal's.
         const { events } = await ctx.board.inbox.poll({ after: mine })
         check(!events.some((event) => (event.type === 'inbox.item' ? event.item.thread : event.thread) === root.id), "what reaches a profile's inbox shouldn't be told in its principal's")
@@ -3036,12 +3029,6 @@ export async function conformance(board: Board, options: ConformanceOptions = {}
   } finally {
     // What it posted goes, replies first. A failure here leaves a tombstone short, not a wrong report.
     for (const id of [...ctx.posted].reverse()) await board.delete(id).catch(() => {})
-    // And what its inbox's reader wrote, which follows the thread it started by having posted in it.
-    if (ctx.inboxReader) {
-      const reader = board.as('conformance')
-      await reader.inbox.unfollow({ thread: ctx.inboxReader }).catch(() => {})
-      await reader.delete(ctx.inboxReader).catch(() => {})
-    }
   }
   return { url, checks, ok: checks.every((c) => c.status !== 'failed') }
 }

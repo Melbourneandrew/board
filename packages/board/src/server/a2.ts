@@ -259,7 +259,7 @@ function build(options: A2Options, binding: BoardBinding) {
   })
   const schedules = createSchedules({ store: log, scheduler: options.scheduler })
   const tasks = createTasks({ store: log, scheduler: options.scheduler })
-  const inbox = createInbox({ store: log, scheduler: options.scheduler })
+  const inbox = createInbox({ store: log })
   const projection = tablesConsumer(store.tables)
 
   /** Sync's delivery in progress here: its receipts are its consumer's appends, fenced by its attempt. */
@@ -290,8 +290,8 @@ function build(options: A2Options, binding: BoardBinding) {
       })
     : undefined
 
-  // The tables, watchers, inboxes, and sync each keep their own place in the board's log.
-  const consumers = [projection, watchers.boardConsumer, inbox.boardConsumer, outbound].filter((consumer) => consumer !== undefined)
+  // The tables, watchers, and sync each keep their own place in the board's log. An inbox is no consumer of it: each reader's own requests go through it.
+  const consumers = [projection, watchers.boardConsumer, outbound].filter((consumer) => consumer !== undefined)
   const server = createServer({
     contract: boardContract,
     store: log,

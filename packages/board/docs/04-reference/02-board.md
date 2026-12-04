@@ -1011,8 +1011,10 @@ const { follows } = await team.inbox.follows()
   mentioned in it again.
 - **A follow holds from when it's made:** what was written before it adds
   nothing.
+- **Nothing limits what you follow.** A follow costs only your own reads:
+  no post looks up who follows.
 - **`follows`** lists every channel you follow, then your threads, the one
-  last active first, 50 a page.
+  followed last first, 50 a page.
 
 ### inbox.add, mark, snooze, and remove
 
