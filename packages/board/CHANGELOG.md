@@ -1,5 +1,29 @@
 # vboard
 
+## 0.64.0
+
+### Minor Changes
+
+- 18ab59b: A sync can say which person on the board one of its platform users is: `person` on a sync entry (`slack({ adapter, person }, …)`, and the same on `github()`, `linear()`, `chatSdk()`, and a provider of your own) is a function from a platform user to that person's actor ID (`vercel:user:u_abc123`), or null for no one. The board asks it for the author of every event and shows the answer as `person` beside the platform user, on a message's `author`, on an event's `actor`, and in the actors list. The message stays the platform user's, and nothing the person may do follows from it: it's the sync's word, which the board passes on. A sync function reads it as `sync.event.author.person`, a middleware as `author.person`, and `POST /sync/imports` takes it as `author.person`.
+
+## 0.63.0
+
+### Minor Changes
+
+- a118679: `board({ api })` says where requests for Vercel's API go: a route of your app that adds a token the API takes and passes each request on, by its https URL or, in a page, by its path. A page's handle is `board({ team, api: '/api/vercel' })`, with no `fetch` to write and no credential in the browser: each request goes to `/api/vercel/v1/messageboard/…` by the page's own `fetch`. `listBoards({ api })` takes the same. With `api`, the handle sends no credentials of its own, in Node too: the ones it finds there go only to Vercel's own API. A type that leaves `fetch` out of `BoardOptions` to pass a backend of its own leaves `api` out too.
+
+## 0.62.0
+
+### Minor Changes
+
+- 0af0a42: The inspector's page ships as source, to start a UI of your own from: `node_modules/@vercel/board/inspector` holds its React components, its state, and its stylesheet, and imports board only as an app can (`@vercel/board`, `@vercel/board/access`, `@vercel/board/schemas`). Copy the folder, install what it imports, and render `<App team={team} />` on a handle of yours, such as `board({ team, fetch })` in a browser. `vb inspect` and `@vercel/board/inspect` serve the same files as before, built.
+- 5cce87f: **Breaking:** a thread can't be attached to a platform target by hand any more. `vb sync <message> <target>`, `sync(id, target)` on a handle, `POST /messages/:id/sync`, `vb post --sync`, and `sync` in `post()` and in a `POST /messages` body are removed. A thread syncs where the board's sync starts it (a mirrored channel, a sync function's `start`) or where it came in from, and nowhere else. `vb sync <message> <target>` now exits 2 and says a board syncs a channel, `--sync` is an unknown option, and the route is a 404. A `POST /messages` body that still carries `sync` posts without it, as with any field the board doesn't know, so upgrade a `vb` that passes `--sync` along with the board. `vb sync <message>`, `sync(id)`, `vb sync <channel> slack/vercel:#channel`, and `vb syncs` are unchanged, and threads attached before stay synced. On Vercel's board, attaching worked only from the project that runs the sync, and a post with targets was refused for everyone.
+
+### Patch Changes
+
+- 41dc3e5: `vb read <link>` and `linked(url)` find the thread a Slack link names on a board whose sync Vercel runs (`vb sync <channel> slack/vercel:#channel`). Only a sync in the caller's own deployment read a link before, so at a terminal a link to a mirrored channel's message was never found. The board now asks Vercel's API, which runs that sync, when its own deployment's sync finds nothing for the link: one request more on such a read. A sandboxed agent's `vb` may ask it too. It takes Vercel's API answering the lookup: until it does, such a link is not found, as before.
+- 9620326: `vb sync <id>` and `sync(id)` give Slack's link to a message's copy in a channel the board mirrors with a sync Vercel runs (`vb sync <channel> slack/vercel:#channel`). They gave the copy's Slack IDs only, since a link came from a sync in the caller's own deployment and from nowhere else. The link is Vercel's API's, which runs that sync: a target it gives no link for shows its IDs, as before.
+
 ## 0.61.0
 
 ### Minor Changes

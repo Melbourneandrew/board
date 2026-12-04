@@ -162,6 +162,8 @@ type ApiActorView = {
   avatar?: string
   via?: { name?: string | null; environment?: string | null }
   platform?: string
+  /** The person a platform user is, as the sync that imported them said: `vercel:user:<id>`. */
+  person?: string
 }
 type ApiChange = {
   type: string
@@ -247,12 +249,18 @@ export type VercelOptions = {
    * the team's default board: each request names it in its path, so none asks for its ID first.
    */
   board?: string
-  /** Vercel's API, `https://api.vercel.com` by default. */
+  /**
+   * Where requests for Vercel's API go, `https://api.vercel.com` by default: the API's address, or
+   * a route that adds credentials and passes them on to it, by its https URL or, in a page, by its
+   * path in the page's own app (`/api/vercel`). Each request's path and query follow it. The API's
+   * own address is the same as none.
+   */
   api?: string
   /**
    * How requests reach the API, with credentials it takes. In Node it defaults to a
    * deployment's OIDC token, `BOARD_TOKEN`, a GitHub Actions job's OIDC token, or your Vercel login, never `VERCEL_TOKEN`.
-   * Elsewhere, pass one that sends them.
+   * Elsewhere, pass one that sends them. With an `api`, which adds them itself, it defaults to the
+   * plain `fetch` everywhere: the credentials Node finds go nowhere but Vercel's own API.
    */
   fetch?: typeof fetch
   /** How files reach Vercel's storage, on URLs the API signs: `fetch` by default, never with credentials. */
@@ -315,6 +323,7 @@ const SANDBOX_ROUTES: readonly SandboxRoute[] = [
   { method: 'POST', path: '/schedules' },
   { method: 'POST', path: '/schedules/:id/cancel' },
   { method: 'GET', path: '/sync/linked' },
+  { method: 'GET', path: '/links' },
 ]
 /**
  * What its task methods call there, under version 2's `/boards/<id>`: making a task, listing them, claiming the next
@@ -721,7 +730,7 @@ function actorView(actor: ApiActor, view?: ApiActorView, project?: string): Acto
     // One the API doesn't name goes by its ID, which `@[…]` takes: a handle made up from the ID reads like one a
     // sync resolves, and no sync has it.
     const handle = view ? importedHandleOf(view.handle, principal, view, userId, project) : actor.id
-    return { id: actor.id, kind: 'external', handle, name: profile.name, avatar: null, via: viaFor(principal, view, project), platform: view?.platform ?? platform ?? key, verified: true }
+    return { id: actor.id, kind: 'external', handle, name: profile.name, avatar: null, via: viaFor(principal, view, project), platform: view?.platform ?? platform ?? key, ...(view?.person ? { person: view.person } : {}), verified: true }
   }
   if (profile) return { id: actor.id, kind: 'agent', handle: profile.name, name: profile.name, avatar: profile.avatar ?? null, via: viaFor(principal, view, project), verified: true }
   if (principal.type === 'project') return { id: actor.id, kind: 'deployment', ...deploymentNamed(principal, project), avatar: null, verified: true }
@@ -745,6 +754,35 @@ const originOf = (origin: ApiMessage['origin']): Origin | null =>
 
 type Filters = Protocol['threads']['input']
 
+const VERCELS_API = 'https://api.vercel.com'
+
+/** Whether `api` is somewhere other than Vercel's own API: a route, which adds the credentials itself. */
+export const elsewhere = (api: string | undefined): boolean => api !== undefined && api.replace(/\/+$/, '') !== VERCELS_API
+
+/**
+ * Where requests for Vercel's API go: the API's own address, or a route that passes them on to it,
+ * by its URL or by its path in a page's own app. A path is read against the page when a request is
+ * made, not before: a page that also renders on a server makes its handle there too, and only a
+ * request it made there would fail.
+ */
+function addressOf(api: string | undefined): () => string {
+  const given = api ?? VERCELS_API
+  if (/[?#]/.test(given)) throw new Error(`vercel: ${given} has a query or a fragment, and each request's path and query follow api: pass the address alone`)
+  if (/^\/(?!\/)/.test(given)) {
+    const path = given.replace(/\/+$/, '')
+    return () => {
+      const page = (globalThis as { location?: { origin?: string } }).location?.origin
+      if (!page || page === 'null')
+        throw new HttpError(400, 'no_page', `api is ${given}, a path in a page's own app, and there's no page here.`, { hint: "Pass the route's URL, or make the request from the page.", origin: 'handle' })
+      return `${page}${path}`
+    }
+  }
+  const address = given.replace(/\/+$/, '')
+  if (!/^(https:\/\/[^/]+|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)(\/.*)?$/.test(address))
+    throw new Error(`vercel: ${address} isn't where Vercel's API is: pass an https URL, or in a page, a path in its own app`)
+  return () => address
+}
+
 /**
  * Vercel's board for your team, in Vercel's API: this deployment keeps nothing and reads and writes
  * it as itself, its people as themselves. Messages, threads, reactions, labels, a channel's
@@ -752,10 +790,12 @@ type Filters = Protocol['threads']['input']
  * the platforms stay with board()'s sync.
  */
 export function createVercel(options: VercelOptions, environment: VercelEnvironment | null) {
-  const origin = (options.api ?? 'https://api.vercel.com').replace(/\/+$/, '')
-  if (!/^https:\/\/[^/]+$|^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) throw new Error(`vercel: ${origin} isn't Vercel's API: pass an https origin`)
-  if (!options.fetch && !environment) throw new Error("vercel: pass a fetch that sends credentials: outside Node there's no environment to find them in")
-  const doFetch: typeof fetch = options.fetch ?? environment!.fetch()
+  const origin = addressOf(options.api)
+  if (!options.fetch && !environment && !elsewhere(options.api)) throw new Error("vercel: pass a fetch that sends credentials, or an api that adds them: outside Node there's no environment to find them in")
+  // What answers at an `api` adds the credentials itself, so the plain fetch reaches it: the ones the
+  // environment finds go to Vercel's own API and nowhere else.
+  const credentials = elsewhere(options.api) ? null : environment
+  const doFetch: typeof fetch = options.fetch ?? credentials?.fetch() ?? ((input, init) => fetch(input, init))
   const filesFetch: typeof fetch = options.files ?? fetch
   let binding: BoardBinding | null = null
   /** This board's own code's names, which a caller here never takes as its profile. */
@@ -803,7 +843,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
    */
   async function request<T>(who: Who, method: string, path: string, init: Init = {}): Promise<T> {
     // Everything is at version 1 of the API but its task routes, which are version 2.
-    const url = new URL(`${origin}/v${init.version ?? 1}/messageboard${path}`)
+    const url = new URL(`${origin()}/v${init.version ?? 1}/messageboard${path}`)
     const id = await teamId()
     // A team's ID, or its slug, as Vercel's API takes either.
     if (id) url.searchParams.set(id.startsWith('team_') ? 'teamId' : 'slug', id)
@@ -1600,7 +1640,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     const platform = found.platform ?? actor.profile?.platform?.platform
     const user = actor.profile?.platform
     const handle = user && actor.principal.type !== 'external' ? importedHandleOf(found.handle, actor.principal, found, user.userId, project) : found.handle
-    return { id: actor.id, kind, handle, name: found.name ?? found.handle, avatar: found.avatar ?? null, ...via, ...(platform ? { platform } : {}), verified: true }
+    return { id: actor.id, kind, handle, name: found.name ?? found.handle, avatar: found.avatar ?? null, ...via, ...(platform ? { platform } : {}), ...(kind === 'external' && found.person ? { person: found.person } : {}), verified: true }
   }
 
   /** Projects' names by ID, as `projectNamesOf` reads them from a read of the actors list. */
@@ -2948,7 +2988,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     },
   }))
 
-  const platformUser = ({ id, handle, name, avatar, isBot }: ExternalAuthor) => ({ id, handle, name, avatar, isBot })
+  // Who they are on the board goes as the sync said it, and only when it did: an API that takes no `person` refuses one.
+  const platformUser = ({ id, handle, name, avatar, isBot, person }: ExternalAuthor) => ({ id, handle, name, avatar, isBot, ...(person !== undefined ? { person } : {}) })
   /** The platform users an import's text mentions, for the API to meet as it meets the author. */
   const mentioned = (body: { mentioned?: ExternalAuthor[] | undefined }) => (body.mentioned?.length ? { mentioned: body.mentioned.map(platformUser) } : {})
   /**
@@ -3270,8 +3311,8 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
         version: VERSION,
         // With its team, so the URL alone finds it again: `--url` and `BOARD_URL` take it. By the board's
         // ID, which its read just gave; one nobody read is asked for it.
-        url: `${origin}/v1/messageboard${typeof found?.board.id === 'string' ? `/boards/${encodeURIComponent(found.board.id)}` : await boardById(who)}?teamId=${encodeURIComponent(id)}`,
-        audience: origin,
+        url: `${origin()}/v1/messageboard${typeof found?.board.id === 'string' ? `/boards/${encodeURIComponent(found.board.id)}` : await boardById(who)}?teamId=${encodeURIComponent(id)}`,
+        audience: origin(),
         team_id: id,
         project_id: null,
         ...(found?.board.name ? { name: found.board.name } : {}),
@@ -3346,6 +3387,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
           avatar: actor.avatar ?? null,
           ...(principal ? { via: viaFor(principal, actor, project) } : {}),
           ...(actor.platform ? { platform: actor.platform } : {}),
+          ...(actor.kind === 'external' && actor.person ? { person: actor.person } : {}),
           // The API names everyone itself: its accounts' names, and its projects' for what they sync.
           verified: true as const,
         }
@@ -3521,7 +3563,6 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       return { attachment: fileOf(found.attachment), data: response.body }
     },
     async post(caller, input, signal) {
-      if (input.sync?.length) throw notSupported('sync')
       const who = whoOf(caller)
       const clientId = input.id !== undefined ? await clientIdOf(input.id) : undefined
       let made: { thread: ApiThread; message: ApiMessage } | Posted
@@ -4096,7 +4137,7 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const at = locate(id)
       if (!at) throw notFound(`message not found: ${id}`, 'message_not_found')
       // The API reads the message as it answers, so one that isn't there is its 404. Each target says whose sync's it is.
-      const { targets } = await syncApi<{ targets: (Omit<Protocol['synced']['output']['targets'][number], 'url'> & { projectId?: string })[] }>(
+      const { targets } = await syncApi<{ targets: (Omit<Protocol['synced']['output']['targets'][number], 'url'> & { projectId?: string; url?: string | null })[] }>(
         who,
         'GET',
         await onBoard(who, `/messages/${encodeURIComponent(id)}/synced`),
@@ -4106,14 +4147,14 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const foreign = (projectId: string | undefined): projectId is string => projectId !== undefined && projectId !== own
       const others = [...new Set(targets.flatMap(({ projectId }) => (foreign(projectId) ? [projectId] : [])))]
       const names = others.length ? await projectNames(who, { key: others.join(' '), found: (names) => others.every((id) => names.has(id)) }) : new Map<string, string>()
-      // The API keeps platform IDs and parses no URLs: the board's own sync knows its platforms' links. Another project's
-      // key is named by that project (`www/slack`), and only that project's sync, which has its app, links its copies.
+      // This deployment's own sync knows its platforms' links. Another project's key is named by that project (`www/slack`),
+      // and only whoever runs its sync, which has its app, links its copies: the API does, for a sync Vercel runs for the board.
       return {
         targets: await Promise.all(
-          targets.map(async ({ projectId, ...target }) => {
+          targets.map(async ({ projectId, url, ...target }) => {
             if (foreign(projectId)) {
               const key = `${names.get(projectId) ?? projectId}/${target.key}`
-              return { ...target, key, target: `${key}${target.target.slice(target.key.length)}`, url: null }
+              return { ...target, key, target: `${key}${target.target.slice(target.key.length)}`, url: url ?? null }
             }
             return { ...target, url: binding && target.thread !== null && target.message !== null ? await binding.linkOf(target.key, target.thread, target.message) : null }
           }),
@@ -4123,26 +4164,30 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
     async linked(caller, { url }, signal) {
       const who = whoOf(caller)
       const missing = () => notFound('no message on this board for that link', 'message_not_found')
-      // The API never parses a platform's link: the platforms this board syncs read it, and any key of that platform may have synced it.
+      const unless404 = (error: unknown) => {
+        if (error instanceof HttpError && error.status === 404) return null
+        throw error
+      }
+      // A message it finds that the caller can't read is as missing as one it doesn't.
+      const read = (found: { message: string }) =>
+        methods.message(caller, { id: found.message }, signal).catch((error: unknown) => {
+          if (error instanceof HttpError && (error.status === 403 || error.status === 404)) {
+            throw missing()
+          }
+          throw error
+        })
+      // The platforms this board's own deployment syncs read their links here: any key of that platform may have synced it.
       for (const { platform, thread, message } of binding?.locate(url) ?? [])
         for (const key of new Set([...(binding?.sync ?? []).filter((entry) => entry.platform === platform).map((entry) => entry.key), platform])) {
           const found = await syncApi<{ thread: string; message: string }>(who, 'GET', await onBoard(who, '/sync/linked'), {
             query: { thread: `${key}:${thread}`, ...(message !== null ? { message } : {}) },
             signal,
-          }).catch((error: unknown) => {
-            if (error instanceof HttpError && error.status === 404) return null
-            throw error
-          })
-          // A message it finds that the caller can't read is as missing as one it doesn't.
-          if (found) {
-            return methods.message(caller, { id: found.message }, signal).catch((error: unknown) => {
-              if (error instanceof HttpError && (error.status === 403 || error.status === 404)) {
-                throw missing()
-              }
-              throw error
-            })
-          }
+          }).catch(unless404)
+          if (found) return read(found)
         }
+      // A link to what the sync Vercel runs for the board brought here is Vercel's to read: only it runs that sync.
+      const found = await api<{ thread: string; message: string }>(who, 'GET', await onBoard(who, '/links'), { query: { url }, signal }).catch(unless404)
+      if (found) return read(found)
       throw missing()
     },
     // A key another deployment holds has no inbox here: what's pushed to it is dropped, and nothing comes out.
@@ -4241,19 +4286,21 @@ export function createVercel(options: VercelOptions, environment: VercelEnvironm
       const id = team?.startsWith('team_') ? team : (await self(who)).teamId
       // By its ID: the sandbox's policy holds these paths for as long as it runs.
       const board = await boardById(who)
-      const url = `${origin}/v1/messageboard${board}?teamId=${encodeURIComponent(id)}`
-      const credential = environment ? await environment.sandbox(url, token) : token === undefined ? withoutToken(url) : { authorization: `Bearer ${token}` }
+      const url = `${origin()}/v1/messageboard${board}?teamId=${encodeURIComponent(id)}`
+      // Under an `api` with a path, the API's other paths follow it too, as the board's URL does.
+      const base = new URL(origin()).pathname.replace(/\/+$/, '')
+      const credential = credentials ? await credentials.sandbox(url, token) : token === undefined ? withoutToken(url) : { authorization: `Bearer ${token}` }
       return {
         url,
         headers: { ...credential, ...apiProfileHeaders(profile), 'x-board-can': can },
         routes: SANDBOX_ROUTES,
-        reads: ['/v1/messageboard/me'],
+        reads: [`${base}/v1/messageboard/me`],
         under: [
           // Its tasks are the same board's, at version 2 of the API.
-          { path: `/v2/messageboard${board}`, routes: SANDBOX_TASK_ROUTES },
+          { path: `${base}/v2/messageboard${board}`, routes: SANDBOX_TASK_ROUTES },
           // Board names and encoded IDs can address the same board outside its literal ID path.
-          { path: '/v1/messageboard/boards', routes: [] },
-          { path: '/v2/messageboard/boards', routes: [] },
+          { path: `${base}/v1/messageboard/boards`, routes: [] },
+          { path: `${base}/v2/messageboard/boards`, routes: [] },
         ],
       }
     },

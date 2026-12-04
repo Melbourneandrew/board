@@ -188,6 +188,8 @@ function externalIdentity(author: ExternalAuthor, through: Granted | null, platf
       avatar: platformAvatar(author.avatar),
       ...(through === null ? {} : { via: viaOf(through) }),
       platform,
+      // Who they are on the board is the importing sync's word too.
+      ...(author.person !== undefined ? { person: author.person } : {}),
       // A sync elsewhere's word, which names it by the handle its credential gave it: checked as `via` shows.
       ...(through !== null && !through.id.startsWith('board:') ? { verified: true as const } : {}),
     },
@@ -448,7 +450,6 @@ function build(options: A2Options, binding: BoardBinding) {
       labels: body.labels,
       noSync: body.noSync,
       id: body.id,
-      sync: body.sync,
       after: afterAt(body.after),
       // A schedule's send, which only this board's own schedules make.
       ...(schedule && !fromRequest(caller) ? { schedule } : {}),

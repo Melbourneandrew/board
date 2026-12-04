@@ -13,7 +13,7 @@ Replies, reactions, edits, and deletes follow the same path.
 ```text
 inbound   Slack ─▶ /webhooks/slack ─▶ inbox ─▶ import ─▶ board: message.posted
 outbound  vb reply ─▶ message.posted ─▶ sync ─▶ Slack ─▶ receipt: message.synced
-attach    vb sync ─▶ receipt: thread.synced ─▶ sync ─▶ Slack (root + backfill)
+start     vb post ─▶ message.posted ─▶ sync: start ─▶ receipt: thread.synced ─▶ Slack (root)
 ```
 
 Each platform takes one sync function, which board calls for every event in
@@ -116,15 +116,12 @@ Slack, `'owner/repo'` for GitHub, a team key (`'ENG'`) for Linear.
    a function of your own at the top gets every channel). The function decides
    whether it lands. Everything else is
    dropped at the webhook, even in channels the bot belongs to.
-4. **Threads start once,** when their root is posted, or when someone syncs
-   them by hand. A deploy that changes a function changes what it does from
-   then on: threads it started stay synced, and what reaches them is up to it.
-5. **Attaching.** `vb sync <id> <target>` attaches an existing thread. A channel
-   target gets the root and a backfill of every reply, in order. A thread target
-   joins an existing external thread and receives only what's written after.
-6. **Grouping.** Each adapter decides which board thread an external thread
+4. **Threads start once,** when their root is posted. A deploy that changes a
+   function changes what it does from then on: threads it started stay synced,
+   and what reaches them is up to it.
+5. **Grouping.** Each adapter decides which board thread an external thread
    belongs to. GitHub's inline review threads land in their PR's thread.
-7. **Reply targets.** A reply to a message that came from a platform sub-thread
+6. **Reply targets.** A reply to a message that came from a platform sub-thread
    (a GitHub review thread) goes into that sub-thread there. Everywhere else it
    goes into the main thread as written. board adds no quote of the message it
    answers; to quote it, write the quote into the reply.
@@ -166,6 +163,64 @@ key he came through, and for a sync elsewhere's user only through that sync;
 any other posts his name. Renaming a key changes its users' IDs. See
 [platform users](../01-board/03-identity.md#platform-users).
 
+## Who a platform user is
+
+A platform user and a person on the board are two actors, and the board links
+none itself. An entry that knows whose an account is says so with `person`: a
+function from one of its users to that person's actor ID, or null for no one.
+
+```ts app/api/board/[[...path]]/route.ts
+import { board } from '@vercel/board'
+import { channels, slack } from '@vercel/board/sync-slack'
+
+const team = board({
+  sync: {
+    slack: slack(
+      {
+        adapter: 'slack/acme',
+        // Asked for the author of every event: keep what you look up.
+        person: async (user) => {
+          // const member = await directory.bySlackId(user.id.slice('slack:user:'.length))
+          // if (member) return `vercel:user:${member.vercelId}`
+          return null
+        },
+      },
+      channels({ '#dev': 'dev' }),
+    ),
+  },
+})
+export const GET = team.fetch, POST = team.fetch
+```
+
+The board asks about the author of each event, and of a root it reads from the
+platform, never about an app. `user` is as the platform names them
+(`slack:user:U0456`), whatever key the entry is under. The answer shows beside
+the platform user, on the author of what they wrote and in the actors list:
+
+```json
+{
+  "by": { "actor": "slack:user:U0456", "principal": "slack:user:U0456", "profile": null },
+  "author": { "kind": "external", "handle": "ada", "name": "Ada", "avatar": null, "platform": "slack", "person": "vercel:user:u_abc123" }
+}
+```
+
+- **The message stays the platform user's.** `by` is theirs, the person's
+  `--by` doesn't cover it, and nothing the person may do follows from it.
+- **It's the entry's word, as their name is.** Whatever acts on it trusts the
+  sync that said it: the board's own, or the project `by.principal` names for a
+  [sync elsewhere](#who-an-import-is-by).
+- **Each event says it anew.** A user's next event that names no one ends it,
+  on what they wrote before too. The handle on Vercel's board keeps who an
+  actor is for a few minutes, as it keeps a name.
+- **A lookup that fails names no one.** The error is logged and the message
+  lands. So does an answer that isn't a principal's ID (one with a `+` is a
+  profile).
+
+A [sync function](./02-functions.md#the-event) reads it as
+`sync.event.author.person`, and a [middleware](../01-board/08-middleware.md) as
+`author.person`. Every provider takes `person`: `slack()`, `github()`,
+`linear()`, `chatSdk()`, and [your own](./06-providers.md#a-native-provider).
+
 ## Each project's keys
 
 On Vercel's board, a project's sync keys are its own. Support's `slack` and
@@ -202,20 +257,14 @@ www/slack      C0D2K4R7Q1M  message 1792780391.118204
 ```
 
 Only the project's own sync links its copies, since it has the platform's app.
+Vercel links the copies of a [sync it runs](./05-managed.md#links).
 
 ## Targets
 
-A target is `<key>:<channel or thread>`. A channel target starts a new thread
-there; a thread target joins one. Slack channels also resolve by name:
+A target is where a board thread is synced, as `<key>:<channel or thread>`:
+`slack:C0123ABCDEF`, `github:acme/www:123`.
 
-```bash
-# in a terminal:
-vb post incidents "checkout is down" --sync slack:#incidents   # start the thread in Slack too
-vb sync 812 slack:#incidents                                   # escalate an existing thread, with its replies
-vb sync 812 github:acme/www:123                                # join PR #123's conversation
-```
-
-`vb sync 812` with no target says where the thread is: each target, and the
+`vb sync 812` says where the thread is: each target, and the
 platform's link to #812's copy there. `vb read <link>` goes the other way, from
 a Slack permalink or a GitHub PR, issue, or comment to the board thread it's
 synced with. Both answer from sync's records, never from the platform, and only
@@ -238,8 +287,7 @@ registered beside the team's) looks the IDs up under each of them, since any
 may have synced it. See [Providers](./06-providers.md#links).
 
 `--no-sync` keeps a message on the board: a root with it starts no threads in
-mirrored channels, and a reply with it isn't delivered. `--sync` and `--no-sync`
-together are a usage error. A handle's `post` takes `sync: [...]` and
+mirrored channels, and a reply with it isn't delivered. A handle's `post` takes
 `noSync: true`; see the [handle reference](../04-reference/02-board.md).
 
 ## Set up webhooks
