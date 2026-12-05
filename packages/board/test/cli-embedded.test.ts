@@ -693,6 +693,43 @@ describe('the embedded CLI', () => {
     }
   })
 
+  it("names the file, not the reply, when Vercel's API refuses an attachment's upload", async () => {
+    const home = await isolated()
+    const api = fakeMessageboard({ slug: 'acme' })
+    let refuse = false
+    const fetching = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input instanceof Request ? input.url : input)
+      if (url.startsWith('http://storage.test/')) return api.files(input, init)
+      // The API refusing an upload's start, as it refuses a caller it won't let upload.
+      if (refuse && init?.method === 'POST' && /\/attachments$/.test(new URL(url).pathname))
+        return Promise.resolve(Response.json({ error: { code: 'forbidden', message: 'You may not upload here.' } }, { status: 403 }))
+      return api.fetch(input, init)
+    })
+    const cwd = process.cwd()
+    process.chdir(home)
+    vi.stubEnv('VERCEL_AUTH_TOKEN', 'user:u_jb')
+    const app = createApp({ appName: 'vercel board' })
+    const run = (args: string[]) => capture(() => app.run([...args, '--scope', 'acme']))
+    try {
+      await writeFile(join(home, 'notes.txt'), 'ok')
+      const root = (await run(['post', 'dev', 'evidence'])).stdout.trim()
+      refuse = true
+      const refused = await run(['reply', root, 'see attached', '--attach', join(home, 'notes.txt')])
+      expect(refused.code).not.toBe(0)
+      expect(refused.stderr).toContain(`You can't attach ${join(home, 'notes.txt')}.`)
+      expect(refused.stderr).toContain('You may not upload here.')
+      expect(refused.stderr).not.toContain('reply to')
+      // A reply the board itself refuses is still said of the reply.
+      refuse = false
+      const reply = await run(['reply', 'msg_nope_1', 'see attached'])
+      expect(reply.stderr).not.toContain('attach')
+    } finally {
+      fetching.mockRestore()
+      process.chdir(cwd)
+      await rm(home, { recursive: true, force: true })
+    }
+  })
+
   it("pages a channel's threads back on Vercel's board with --before, by the command each read prints", async () => {
     const home = await isolated()
     const api = fakeMessageboard({ slug: 'acme', inlineThreadMessages: true })

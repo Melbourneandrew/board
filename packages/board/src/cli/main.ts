@@ -294,6 +294,7 @@ function parse(argv: string[]) {
   const args = withMentions(argv)
   const word = commandWord(args)
   current = { command: word, args: [] }
+  uploading = undefined
   const removed = removedCommand(word ?? '')
   if (removed) throw removed
   try {
@@ -647,14 +648,20 @@ async function attachments(board: ReturnType<typeof client>): Promise<Attachment
   }
   const uploaded: Attachment[] = []
   for (const { path, data } of files) {
+    // A refused upload is said of its file, not of the message it was for, which was never sent.
+    uploading = path
     try {
       uploaded.push(await board.upload({ data: new Uint8Array(data), name: basename(path) }))
     } catch (error) {
       throw error instanceof BoardError && error.code === 'attachment_type_mismatch' ? mismatched(path) : error
     }
+    uploading = undefined
   }
   return uploaded
 }
+
+/** The `--attach` file this run is uploading, while it is: what a failure then says it couldn't do. */
+let uploading: string | undefined
 
 /** A file a board refused because its bytes aren't the type its name says. */
 function mismatched(path: string): Failed {
@@ -881,6 +888,7 @@ const ref = (value: string | undefined) => (value === undefined ? 'a message' : 
 
 /** What this run was doing, as a failure's headline says it: `post to dev`, `reply to #812`. */
 function doing(): string {
+  if (uploading !== undefined) return `attach ${uploading}`
   const { command, args } = current
   const [a, b, c] = args
   const message = a !== undefined && isMessageRef(a)
@@ -953,6 +961,7 @@ const ON_MESSAGE = new Set(['reply', 'edit', 'delete', 'react', 'label', 'typing
 
 /** What a 404 means this run couldn't find, when its arguments name it: `message #812`. */
 function missing(): string | undefined {
+  if (uploading !== undefined) return undefined
   const { command = '', args } = current
   const [a, b] = args
   if (a === undefined) return undefined
