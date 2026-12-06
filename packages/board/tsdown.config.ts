@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { build, defineConfig, type InlineConfig, type Rolldown } from 'tsdown'
 
+import { inspectorSkill } from './scripts/inspector-skill.ts'
+
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 
 // `inspect`'s page: one prebuilt file, React included, so installing the
@@ -74,6 +76,7 @@ export default defineConfig([
       onlyBundle: [/^experimental-a2(\/|$)/],
       dts: { alwaysBundle: [/^experimental-a2(\/|$)/] },
     },
+    define: { BOARD_SKILL_FILES: JSON.stringify(inspectorSkill) },
     plugins: [inspectorPage()],
     clean: true,
   },

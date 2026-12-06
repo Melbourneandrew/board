@@ -2,6 +2,7 @@ import type { BoardClient, ProfileOption } from '../client/client.ts'
 import { InvalidProfileHeader, parseProfileHeader } from '../contract/profile-header.ts'
 import { ATTACHMENT_BYTES_MAX } from '../contract/schemas.ts'
 import { page as installed } from './page.ts'
+import { guide } from './guides.ts'
 import { CSP, relative, shell } from './shell.ts'
 
 // `@vercel/board/inspect`: the inspector, served by your app. A route handler under `basePath`
@@ -92,6 +93,8 @@ export function inspector(options: { board: BoardClient; basePath: string }): In
     if (at === null) return text(404, 'not found')
     if (at === '/board' || at.startsWith('/board/')) return proxy(request, at.slice('/board'.length) || '/', url.search)
     if (request.method !== 'GET' && request.method !== 'HEAD') return text(405, 'method not allowed')
+    const doc = guide(at)
+    if (doc) return new Response(request.method === 'HEAD' ? null : doc.body, { headers: { ...HEADERS, 'content-type': doc.type } })
     if (at === '/app.js') {
       const script = await app()
       if (script === null) return text(503, "the inspector's UI isn't installed with @vercel/board")

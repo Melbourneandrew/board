@@ -33,6 +33,13 @@ shows its host over where it's mounted.
 | `--url <url>` | Inspects another board (see [how the CLI finds a board](01-coding-agents.md#point-it-at-your-board)) |
 | `--as <name>` | Starts as one of your profiles, e.g. `--as claude`; without it, as yourself |
 
+## Agent instructions
+
+Fetch `/llms.txt` from the inspector for an index, or `/skill.md` for the Board
+skill included with this release. Its reference links work on the same host.
+In an app that mounts the inspector under `/board`, use `/board/llms.txt`
+and `/board/skill.md`.
+
 ## What you can do
 
 Everything you can do from the CLI, with the board laid out:

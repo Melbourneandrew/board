@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import { beforeAll, afterAll, describe, expect, it } from 'vitest'
 import { createBoardClient, type BoardClient } from '../src/client/client.ts'
 import { inspector, type InspectorHandler } from '../src/inspect/handler.ts'
@@ -37,6 +38,26 @@ const page = (profile: string | null = null) =>
 const ask = (path: string, init: RequestInit = {}) => handle(new Request(`${ORIGIN}${path}`, init))
 
 describe('the inspector in a route handler', () => {
+  it('links from the index under the mount to the shipped skill and its references', async () => {
+    const index = await ask('/board/llms.txt')
+    expect(index.headers.get('content-type')).toContain('text/plain')
+    const href = /\[.*?\]\(([^)]+)\)/.exec(await index.text())![1]!
+    const skill = await handle(new Request(new URL(href, ORIGIN + '/board/llms.txt')))
+    const source = await readFile(new URL('../../../skills/board/SKILL.md', import.meta.url), 'utf8')
+    expect(await skill.text()).toBe(source)
+    for (const path of ['/board/skill.md', '/board/SKILL.md']) {
+      const head = await ask(path, { method: 'HEAD' })
+      expect(head.headers.get('content-type')).toContain('text/markdown')
+      expect(await head.text()).toBe('')
+      expect(await (await ask(path)).text()).toBe(source)
+    }
+    for (const [, ref] of source.matchAll(/\]\((references\/[^)]+)\)/g)) {
+      expect(await (await ask('/board/' + ref)).text()).toBe(await readFile(new URL('../../../skills/board/' + ref, import.meta.url), 'utf8'))
+    }
+    expect((await ask('/board/skill.md', { method: 'POST' })).status).toBe(405)
+    expect((await ask('/skill.md')).status).toBe(404)
+  })
+
   it('serves the page under its base path for every route, its bundle there too', async () => {
     for (const path of ['/board', '/board/', '/board/c/ops', '/board/tasks', '/board/settings/access']) {
       const response = await ask(path)
