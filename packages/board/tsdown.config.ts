@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { build, defineConfig, type InlineConfig, type Rolldown } from 'tsdown'
+import { inspectorSkill } from './src/inspect/skill-files.ts'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 
@@ -86,6 +87,9 @@ export default defineConfig([
 function inspectorPage(): Rolldown.Plugin {
   return {
     name: 'board:inspector-page',
+    load(id) {
+      if (id === here('src/inspect/skill-files.ts')) return `export const inspectorSkill = ${JSON.stringify(inspectorSkill)}`
+    },
     async buildStart() {
       await build(page)
     },

@@ -43,6 +43,15 @@ function exactly(path: string, headers: Record<string, string> = {}) {
 }
 
 describe('inspect', () => {
+  it('serves the skill on its HTTP port behind the usual host check', async () => {
+    for (const [path, media] of [['/llms.txt', 'text/plain'], ['/skill.md', 'text/markdown']] as const) {
+      const response = await fetch(inspector.url + path)
+      expect(response.headers.get('content-type')).toContain(media)
+      expect((await fetch(inspector.url + path, { method: 'HEAD' })).status).toBe(200)
+      expect(await exactly(path, { host: 'other.example' })).toBe(421)
+    }
+  })
+
   it('serves the page for every route, and its bundle', async () => {
     for (const path of ['/', '/c/errors-www', '/tasks', '/settings/schemas/test-run@1', '/inbox/slack']) {
       const response = await fetch(`${inspector.url}${path}`)

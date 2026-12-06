@@ -5,6 +5,7 @@ import type { Me } from '../api/routes.ts'
 import type { BoardClient, ProfileOption } from '../client/client.ts'
 import { InvalidProfileHeader, parseProfileHeader } from '../contract/profile-header.ts'
 import { ATTACHMENT_BYTES_MAX } from '../contract/schemas.ts'
+import { guide } from './guides.ts'
 import { CSP, relative, shell } from './shell.ts'
 
 /** A browser UI for one board, on this machine, reading and writing as the client's identity. */
@@ -142,6 +143,10 @@ export async function createInspector(options: {
       return void proxy(request, response, url).catch(() =>
         response.headersSent ? response.end() : send(response, 500, 'text/plain; charset=utf-8', 'error'),
       )
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const doc = guide(url.pathname)
+      if (doc) return send(response, 200, doc.type, request.method === 'HEAD' ? '' : doc.body)
+    }
     if (request.method !== 'GET') return send(response, 405, 'text/plain; charset=utf-8', 'method not allowed')
     if (url.pathname === '/app.js')
       return app
